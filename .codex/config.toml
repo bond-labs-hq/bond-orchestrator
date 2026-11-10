@@ -1,0 +1,8 @@
+# >>> bond >>> generado por `bond sync`; no editar
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"
+
+[mcp_servers.duckduckgo]
+command = "uvx"
+args = ["duckduckgo-mcp-server==0.7.0"]
+# <<< bond <<<

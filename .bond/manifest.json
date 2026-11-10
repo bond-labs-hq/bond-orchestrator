@@ -1,0 +1,92 @@
+{
+  "files": {
+    ".agents/skills/code-context/SKILL.md": "876a66b19f0235803bf0773488e2e53853bbe3496a76f133c30c6c32bf588cb5",
+    ".agents/skills/code-context/scripts/repo-map": "7790b2f69bfa04d80fd8d75b1cd0e6ffb3c7d28e9a390a3c4d10ce127883ec84",
+    ".agents/skills/git-conventional-commit/LICENSE": "e9a6a5b0fc0dd43dac8d92d5f812df9c5c09782091d78aa1819ea2747dcae721",
+    ".agents/skills/git-conventional-commit/SKILL.md": "8f065caef56ca834f1459119261062e0ba98689b47e8eaadf6238f223471d426",
+    ".agents/skills/git-conventional-commit/references/commit-messages.md": "ad9ba0cb98cf9ada79305d8ce57e169cde9b79fa50849a1e98af24be0586aa0d",
+    ".agents/skills/plan-create/LICENSE": "e9a6a5b0fc0dd43dac8d92d5f812df9c5c09782091d78aa1819ea2747dcae721",
+    ".agents/skills/plan-create/SKILL.md": "537d3bba822074e44a99e630c6133d304e4ad8586ea16e95a1ab3a835d1c6355",
+    ".agents/skills/plan-create/references/plan-template.md": "c9fa80c40f0cf6a6c1bbdabf64b049a1d5b3a4b38845bfedf51b5935b4d8959e",
+    ".agents/skills/decision-record/SKILL.md": "88246c3e8975ea60d031845900b5299b67f39d3d601203f2ac1a4a70e150d68d",
+    ".agents/skills/decision-record/references/decision-template.md": "51cf19c694929b78ac4c5f1ca495cb0eebc645971556f127847746050630e196",
+    ".agents/skills/decision-record/references/run-template.md": "bb9332a5f27f7fa9444823dbdbb4ec1c872fbc169ce2d4ffae879b706df84b1e",
+    ".agents/skills/plan-execute/LICENSE": "e9a6a5b0fc0dd43dac8d92d5f812df9c5c09782091d78aa1819ea2747dcae721",
+    ".agents/skills/plan-execute/SKILL.md": "fd46ccdd68c6e4a4637b2d5832d63feef41d93e0830660a222515c0d4a503bb2",
+    ".agents/skills/plan-execute/references/execution.md": "9b2d0bd91bbc55a7afa46663d647daaeaf8e880a405bcd055867d227df355c66",
+    ".agents/skills/plan-execute/references/progress.md": "eda5ad5178c9e289ec063e2db230fd9d142072fd744aadd892e120b85b39eb34",
+    ".claude/commands/accept.md": "484f4085c8d4d74f159ec0d2de28d7bf26585cafc130566afc7dbfdb5fbf9c26",
+    ".claude/commands/commit.md": "242baf393b4748ebd266962b44e40813c35d4ffdd89558f0d34fe7c9db0321ae",
+    ".claude/commands/handoff.md": "a89d6969aba465aa31ffef540afeb7344c3e06a24ea25a609c98c4d1cdddfecd",
+    ".claude/commands/review.md": "22bcec81ce5c048d207f7d0d9005cc38c967197907b69cb27b4c5e28686089a4",
+    ".opencode/commands/accept.md": "484f4085c8d4d74f159ec0d2de28d7bf26585cafc130566afc7dbfdb5fbf9c26",
+    ".opencode/commands/commit.md": "242baf393b4748ebd266962b44e40813c35d4ffdd89558f0d34fe7c9db0321ae",
+    ".opencode/commands/handoff.md": "a89d6969aba465aa31ffef540afeb7344c3e06a24ea25a609c98c4d1cdddfecd",
+    ".opencode/commands/review.md": "22bcec81ce5c048d207f7d0d9005cc38c967197907b69cb27b4c5e28686089a4",
+    ".agents/plugins/bond/plugin.json": "2c565688c8ff549364b38d43eeb66396788ef5e19418b83174fbd41f2de1793c",
+    ".agents/plugins/bond/mcp_config.json": "05bd1087fff5c04d61b47a39c390902884a523a26a936cb606a8c08b214a54bf",
+    ".agents/plugins/bond/skills/accept/SKILL.md": "4b0d6b3ba90a68dead5d68d7e26ab16e1a2c99f4a8bb3af68114470bbaf5c6ba",
+    ".agents/plugins/bond/skills/commit/SKILL.md": "b9152ee5a880ffe287aa1a7d50700b154ffd56afbb426aa2ae898a3940340640",
+    ".agents/plugins/bond/skills/handoff/SKILL.md": "bd8afe7df1cf6f25ce2f58f841b68c6a99a7da04c0b78c0b3b364c0ea197d8ee",
+    ".agents/plugins/bond/skills/review/SKILL.md": "e22112f73b8c692aeead4269635a3c26efd9f94db53271035588dd1103fb80a4"
+  },
+  "links": {
+    ".claude/skills/code-context": "../../.agents/skills/code-context",
+    ".claude/skills/git-conventional-commit": "../../.agents/skills/git-conventional-commit",
+    ".claude/skills/plan-create": "../../.agents/skills/plan-create",
+    ".claude/skills/decision-record": "../../.agents/skills/decision-record",
+    ".claude/skills/plan-execute": "../../.agents/skills/plan-execute"
+  },
+  "json": {
+    ".pi/mcp.json": [
+      {
+        "parent": "mcpServers",
+        "keys": [
+          "context7",
+          "duckduckgo"
+        ]
+      }
+    ],
+    ".pi/settings.json": [
+      {
+        "parent": null,
+        "keys": [
+          "defaultTools",
+          "packages"
+        ]
+      }
+    ],
+    ".mcp.json": [
+      {
+        "parent": "mcpServers",
+        "keys": [
+          "context7",
+          "duckduckgo"
+        ]
+      }
+    ],
+    "opencode.json": [
+      {
+        "parent": "mcp.servers",
+        "keys": [
+          "context7",
+          "duckduckgo"
+        ]
+      }
+    ],
+    ".crush.json": [
+      {
+        "parent": "mcp",
+        "keys": [
+          "context7",
+          "duckduckgo"
+        ]
+      }
+    ]
+  },
+  "blocks": {
+    "CLAUDE.md": "md",
+    ".codex/config.toml": "hash"
+  },
+  "lang": "es"
+}

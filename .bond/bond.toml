@@ -1,0 +1,30 @@
+# bond: configuración de los agentes de este repo. Tras editarla: bond sync
+# Catálogo disponible: bond init --list
+
+agents = ["pi", "claude", "copilot", "opencode", "crush", "agy", "codex"]          # pi, claude, copilot, codex, opencode, crush, agy
+default_agent = "pi"   # el que abre `bond`
+mcp = ["context7", "duckduckgo"]                # servidores MCP del catálogo
+skills = ["code-context", "git-conventional-commit", "plan-create", "decision-record", "plan-execute"]          # se copian a .agents/skills/
+commands = ["accept", "commit", "handoff", "review"]      # comandos del catálogo
+
+# Servidores MCP propios del repo (claves: command/args/env, o url/headers). Usa ${VAR}
+# para secretos, nunca el valor:
+# [mcp_servers.postgres]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-postgres", "${DATABASE_URL}"]
+
+# Comandos propios: ficheros Markdown en .bond/commands/ ($ARGUMENTS, $1, $2...).
+# Skills propios: carpetas con SKILL.md en .agents/skills/ (bond los enlaza para Claude).
+
+# Memoria de decisiones de los agentes (skill decision-record): las decisiones no triviales
+# quedan en ficheros de esta carpeta (bond decisions add) y los commits pueden llevar los
+# trailers Agent: y Decision:. bond sync crea el README con el formato si falta; a partir de
+# ahí es tuyo. Para no usarla, quita esta sección.
+[decisions]
+dir = "docs/decisions"           # carpeta dentro del repo, ajustable
+
+# Catálogos de tu equipo, además del de bond (se crean con bond catalog create). Lo suyo se
+# elige igual, por nombre; si un nombre está en dos catálogos: "catalogo:nombre".
+# [[catalog]]
+# name = "equipo"
+# path = "../skills-equipo"
