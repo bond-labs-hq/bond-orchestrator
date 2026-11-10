@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Ticket, CreateTicketInput, RunState } from '../types.ts';
+import { validateGitHubUrl, type Ticket, type CreateTicketInput, type RunState } from '../types.ts';
 
 export class TicketRepository {
   private db: DatabaseSync;
@@ -10,12 +10,33 @@ export class TicketRepository {
   }
 
   create(input: CreateTicketInput): Ticket {
+    if (!input.title || typeof input.title !== 'string' || !input.title.trim()) {
+      throw new Error("Ticket 'title' is required");
+    }
+
+    if (!validateGitHubUrl(input.repo_url)) {
+      throw new Error(`Invalid repo_url '${input.repo_url}'. Only https://github.com/<owner>/<repo>[.git] URLs are allowed.`);
+    }
+
     const id = input.id || `ticket-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const baseBranch = input.base_branch || 'main';
     const targetBranch = input.target_branch || `feat/${id}`;
-    const budgetUsd = input.budget_usd !== undefined ? input.budget_usd : 1.0;
-    const timeoutMinutes = input.timeout_minutes !== undefined ? input.timeout_minutes : 20;
+
+    if (targetBranch.startsWith('-') || !/^[a-zA-Z0-9_./-]+$/.test(targetBranch)) {
+      throw new Error(`Invalid target_branch '${targetBranch}'`);
+    }
+
+    const budgetUsd = input.budget_usd !== undefined ? Number(input.budget_usd) : 1.0;
+    if (isNaN(budgetUsd) || budgetUsd <= 0 || !isFinite(budgetUsd)) {
+      throw new Error("Field 'budget_usd' must be a positive finite number");
+    }
+
+    const timeoutMinutes = input.timeout_minutes !== undefined ? Number(input.timeout_minutes) : 20;
+    if (isNaN(timeoutMinutes) || timeoutMinutes <= 0 || !isFinite(timeoutMinutes)) {
+      throw new Error("Field 'timeout_minutes' must be a positive finite number");
+    }
+
     const agent = input.agent || 'pi';
     const status: RunState = 'ready';
 
@@ -28,9 +49,9 @@ export class TicketRepository {
 
     stmt.run(
       id,
-      input.title,
+      input.title.trim(),
       input.description || null,
-      input.repo_url,
+      input.repo_url.trim(),
       baseBranch,
       targetBranch,
       budgetUsd,
@@ -69,7 +90,24 @@ export class TicketRepository {
     const existing = this.get(id);
     if (!existing) return null;
 
-    const merged = { ...existing, ...updates, updated_at: new Date().toISOString() };
+    if (updates.repo_url !== undefined && !validateGitHubUrl(updates.repo_url)) {
+      throw new Error(`Invalid repo_url '${updates.repo_url}'`);
+    }
+    if (updates.budget_usd !== undefined) {
+      const b = Number(updates.budget_usd);
+      if (isNaN(b) || b <= 0 || !isFinite(b)) {
+        throw new Error("Field 'budget_usd' must be a positive finite number");
+      }
+    }
+    if (updates.timeout_minutes !== undefined) {
+      const t = Number(updates.timeout_minutes);
+      if (isNaN(t) || t <= 0 || !isFinite(t)) {
+        throw new Error("Field 'timeout_minutes' must be a positive finite number");
+      }
+    }
+
+    // Preserve status: status is managed via run lifecycle, not arbitrary ticket patch
+    const merged = { ...existing, ...updates, status: existing.status, updated_at: new Date().toISOString() };
     const stmt = this.db.prepare(`
       UPDATE tickets SET
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,

@@ -15,10 +15,12 @@ import { describe, it } from 'node:test';
  *   3. Execute: npm run test:integration
  */
 describe('Criterion 3: Paid Agent Run (Pending)', () => {
-  it.skip(
+  const shouldRun = process.env.RUN_PAID_TESTS === '1';
+
+  (shouldRun ? it : it.skip)(
     'executes a real agent run against a paid provider with 0.50 USD budget limit',
     async () => {
-      // Intentionally skipped to avoid spending user money or subscriptions.
+      // Intentionally skipped by default to avoid spending user money or subscriptions.
       // Logic is fully verified via fakes and Docker integration tests in:
       // - tests/unit/watchdog.test.ts
       // - tests/integration/fake-agent-budget-timeout.test.ts

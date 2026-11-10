@@ -49,6 +49,16 @@ export class SettingsRepository {
     };
   }
 
+  getSummary(agent: string): AgentCredentialSummary {
+    const cred = this.getCredential(agent);
+    return {
+      agent,
+      provider: cred?.provider,
+      configured: Boolean(cred),
+      updated_at: cred?.updated_at,
+    };
+  }
+
   listSummaries(): AgentCredentialSummary[] {
     const stmt = this.db.prepare('SELECT agent, provider, updated_at FROM agent_credentials');
     const rows = stmt.all() as unknown as Array<Record<string, unknown>>;

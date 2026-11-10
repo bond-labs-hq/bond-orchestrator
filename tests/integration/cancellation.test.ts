@@ -11,9 +11,10 @@ import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
 
-describe('Integration: Cancellation (Criterion 5)', () => {
+describe('Integration: Cancellation (Criterion 5, H3)', () => {
   let orchestrator: Orchestrator;
   let dockerClient: DockerClient;
+  const instanceId = `test-cancel-${Date.now()}`;
 
   before(async () => {
     const db = initDatabase(':memory:');
@@ -23,7 +24,7 @@ describe('Integration: Cancellation (Criterion 5)', () => {
     const settingsRepo = new SettingsRepository(db);
     const eventBus = new EventBus(eventRepo);
     dockerClient = new DockerClient();
-    const config = loadConfig({ dbPath: ':memory:' });
+    const config = loadConfig({ dbPath: ':memory:', instanceId });
 
     orchestrator = new Orchestrator(
       ticketRepo,
@@ -69,7 +70,7 @@ describe('Integration: Cancellation (Criterion 5)', () => {
     const inspected = await dockerClient.inspectContainer(runningRun.container_name!);
     assert.strictEqual(inspected, null, 'Container should be completely removed from Docker');
 
-    const networks = await dockerClient.listManagedNetworks();
+    const networks = await dockerClient.listManagedNetworks(instanceId);
     const runNet = networks.find((n) => n.name === `bond-net-${run.id}`);
     assert.strictEqual(runNet, undefined, 'Dedicated network must be removed from Docker upon cancellation');
   });

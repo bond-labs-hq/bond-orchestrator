@@ -44,7 +44,8 @@ export class Watchdog {
 
   async checkRun(runId: string): Promise<boolean> {
     const run = this.runRepo.get(runId);
-    if (!run || (run.state !== 'running' && run.state !== 'verifying' && run.state !== 'queued')) {
+    // H4: Check running, verifying, queued and blocked runs
+    if (!run || (run.state !== 'running' && run.state !== 'verifying' && run.state !== 'queued' && run.state !== 'blocked')) {
       return false;
     }
 
@@ -93,18 +94,26 @@ export class Watchdog {
     }
 
     const oldState = run.state;
+
+    // M3, M4: Stop and remove container first before marking failed in DB
+    const cName = containerName || `bond-app-${runId}`;
+    const nName = `bond-net-${runId}`;
+    try {
+      await this.dockerClient.stopAndRemoveContainer(cName, nName);
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string };
+      const msg = (e.stderr || e.message || '').toLowerCase();
+      if (!msg.includes('no such container') && !msg.includes('not found')) {
+        throw err;
+      }
+    }
+
     this.runRepo.update(runId, {
       state: 'failed',
       failure_reason: reason,
       finished_at: new Date().toISOString(),
     });
     this.ticketRepo.updateStatus(ticketId, 'failed');
-
-    if (containerName) {
-      await this.dockerClient.stopAndRemoveContainer(containerName, `bond-net-${runId}`);
-    } else {
-      await this.dockerClient.removeNetwork(`bond-net-${runId}`);
-    }
 
     this.eventBus.publish(runId, ticketId, 'run.state_changed', {
       run_id: runId,

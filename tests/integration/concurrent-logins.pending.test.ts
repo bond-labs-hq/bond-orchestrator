@@ -19,10 +19,12 @@ import { describe, it } from 'node:test';
  *   3. Execute: npm run test:integration
  */
 describe('Criterion 9: Concurrent Agent Logins (Pending)', () => {
-  it.skip(
+  const shouldRun = process.env.RUN_SUBSCRIPTION_TESTS === '1';
+
+  (shouldRun ? it : it.skip)(
     'executes three concurrent runs sharing subscription credentials via per-run copies without session revocation',
     async () => {
-      // Intentionally skipped to avoid spending user subscriptions.
+      // Intentionally skipped by default to avoid spending user subscriptions.
       // Logic for multi-run container isolation, bridge networks, and separate per-run
       // credential copies is fully verified via fakes and Docker integration tests in:
       // - tests/integration/multi-run-isolation.test.ts

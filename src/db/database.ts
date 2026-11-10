@@ -6,7 +6,13 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
     const dir = path.dirname(dbPath);
     if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } else {
+      try {
+        fs.chmodSync(dir, 0o700);
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -15,6 +21,15 @@ export function initDatabase(dbPath: string): DatabaseSync {
   // Enable WAL mode for file-based databases for fast concurrency
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
+    try {
+      if (fs.existsSync(dbPath)) fs.chmodSync(dbPath, 0o600);
+      const walPath = `${dbPath}-wal`;
+      if (fs.existsSync(walPath)) fs.chmodSync(walPath, 0o600);
+      const shmPath = `${dbPath}-shm`;
+      if (fs.existsSync(shmPath)) fs.chmodSync(shmPath, 0o600);
+    } catch {
+      // ignore chmod errors
+    }
   }
   db.exec('PRAGMA foreign_keys = ON;');
 
@@ -44,7 +59,6 @@ export function initDatabase(dbPath: string): DatabaseSync {
       container_id TEXT,
       container_name TEXT,
       ssh_port INTEGER,
-      ssh_private_key TEXT,
       cost_usd REAL NOT NULL DEFAULT 0.0,
       started_at TEXT,
       finished_at TEXT,

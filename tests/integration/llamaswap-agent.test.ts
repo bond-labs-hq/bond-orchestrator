@@ -13,9 +13,10 @@ import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
 
-describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation)', () => {
+describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3)', () => {
   let orchestrator: Orchestrator;
   let dockerClient: DockerClient;
+  const instanceId = `test-llama-${Date.now()}`;
   let runId: string | null = null;
 
   before(async () => {
@@ -26,7 +27,7 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation)', () =>
     const settingsRepo = new SettingsRepository(db);
     const eventBus = new EventBus(eventRepo);
     dockerClient = new DockerClient();
-    const config = loadConfig({ dbPath: ':memory:' });
+    const config = loadConfig({ dbPath: ':memory:', instanceId });
 
     orchestrator = new Orchestrator(
       ticketRepo,
@@ -53,7 +54,11 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation)', () =>
 
   after(async () => {
     if (runId) {
-      await orchestrator.cancelRun(runId);
+      try {
+        await orchestrator.cancelRun(runId);
+      } catch {
+        // ignore
+      }
     }
     await orchestrator.stop();
   });
@@ -129,9 +134,9 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation)', () =>
     const fileRes = await dockerClient.exec(containerName, ['cat', '/workspace/ORCH_TASK.md'], 'runner');
     assert.ok(fileRes.stdout.includes('orch ok'));
 
-    // Transition run to verifying -> pr_ready
-    orchestrator.transitionRun(run.id, 'verifying');
-    orchestrator.transitionRun(run.id, 'pr_ready');
+    // Transition run to verifying -> pr_ready (awaiting async transitions)
+    await orchestrator.transitionRun(run.id, 'verifying');
+    await orchestrator.transitionRun(run.id, 'pr_ready');
 
     const finalRun = orchestrator.runRepo.get(run.id)!;
     assert.strictEqual(finalRun.state, 'pr_ready');

@@ -5,6 +5,7 @@
 # live in the environment of this script's git process (and its credential helper) for
 # the duration of the clone: the helper reads it from there.
 set -uo pipefail
+[ "${1:-}" = "--" ] && shift
 url="${1:?url}"; dest="${2:?dest}"
 # Remove the destination on failure only if this script created it.
 dest_existed=0; [ -e "$dest" ] && dest_existed=1

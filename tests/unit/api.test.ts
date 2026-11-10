@@ -65,18 +65,22 @@ describe('HTTP REST API & SSE', () => {
 
   const request = async (
     path: string,
-    options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}
-  ): Promise<{ status: number; body: any; rawBody: string }> => {
+    options: { method?: string; body?: unknown; headers?: Record<string, string>; rawBody?: string } = {}
+  ): Promise<{ status: number; body: any; rawBody: string; headers: http.IncomingHttpHeaders }> => {
     return new Promise((resolve, reject) => {
       const url = new URL(path, baseUrl);
+      const reqHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${orchestrator.config.authToken}`,
+        Host: `127.0.0.1:${port}`,
+        ...(options.headers || {}),
+      };
+
       const req = http.request(
         url,
         {
           method: options.method || 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(options.headers || {}),
-          },
+          headers: reqHeaders,
         },
         (res) => {
           let rawBody = '';
@@ -88,22 +92,59 @@ describe('HTTP REST API & SSE', () => {
             } catch {
               body = rawBody;
             }
-            resolve({ status: res.statusCode || 500, body, rawBody });
+            resolve({ status: res.statusCode || 500, body, rawBody, headers: res.headers });
           });
         }
       );
       req.on('error', reject);
-      if (options.body) {
+      if (options.rawBody !== undefined) {
+        req.write(options.rawBody);
+      } else if (options.body) {
         req.write(JSON.stringify(options.body));
       }
       req.end();
     });
   };
 
-  it('responds to GET /health', async () => {
-    const res = await request('/health');
+  it('responds to GET /health without auth token', async () => {
+    const res = await request('/health', { headers: { Authorization: '' } });
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.status, 'ok');
+  });
+
+  it('rejects unauthorized API requests without Bearer token (D13 negative)', async () => {
+    const res = await request('/api/v1/tickets', { headers: { Authorization: '' } });
+    assert.strictEqual(res.status, 401);
+    assert.ok(res.body.error.includes('Bearer token required'));
+  });
+
+  it('rejects requests with invalid Host header (D13 Host check)', async () => {
+    const res = await request('/health', { headers: { Host: 'evil.attacker.com' } });
+    assert.strictEqual(res.status, 403);
+    assert.ok(res.body.error.includes('Host header must be loopback'));
+  });
+
+  it('enforces CORS origin restrictions (D13 CORS)', async () => {
+    // Matching boardOrigin receives CORS headers
+    const allowed = await request('/api/v1/tickets', {
+      headers: { Origin: orchestrator.config.boardOrigin },
+    });
+    assert.strictEqual(allowed.headers['access-control-allow-origin'], orchestrator.config.boardOrigin);
+
+    // Malicious origin does not receive Access-Control-Allow-Origin
+    const blocked = await request('/api/v1/tickets', {
+      headers: { Origin: 'http://malicious.example.com' },
+    });
+    assert.strictEqual(blocked.headers['access-control-allow-origin'], undefined);
+  });
+
+  it('rejects malformed JSON with 400 Bad Request (M10)', async () => {
+    const res = await request('/api/v1/tickets', {
+      method: 'POST',
+      rawBody: '{"invalid-json":',
+    });
+    assert.strictEqual(res.status, 400);
+    assert.strictEqual(res.body.error, 'Invalid JSON');
   });
 
   it('manages ticket lifecycle via API', async () => {
@@ -176,6 +217,27 @@ describe('HTTP REST API & SSE', () => {
     assert.strictEqual(trans4.body.state, 'pr_ready');
   });
 
+  it('rejects concurrent active runs for the same ticket (M10 negative)', async () => {
+    const ticket = orchestrator.ticketRepo.create({
+      title: 'Single active run test',
+      repo_url: 'https://github.com/org/repo.git',
+    });
+
+    const run1 = await request('/api/v1/runs', {
+      method: 'POST',
+      body: { ticket_id: ticket.id },
+    });
+    assert.strictEqual(run1.status, 201);
+
+    // Second active run for same ticket should fail
+    const run2 = await request('/api/v1/runs', {
+      method: 'POST',
+      body: { ticket_id: ticket.id },
+    });
+    assert.strictEqual(run2.status, 400);
+    assert.ok(run2.body.error.includes('already has an active run'));
+  });
+
   it('rejects invalid state transitions with 400 Bad Request (Criterion 2 negative)', async () => {
     const ticket = orchestrator.ticketRepo.create({
       title: 'Negative transition test',
@@ -204,8 +266,8 @@ describe('HTTP REST API & SSE', () => {
       repo_url: 'https://github.com/org/repo.git',
     });
     const run = orchestrator.createRun(ticket.id);
-    orchestrator.transitionRun(run.id, 'queued');
-    orchestrator.transitionRun(run.id, 'running');
+    await orchestrator.transitionRun(run.id, 'queued');
+    await orchestrator.transitionRun(run.id, 'running');
 
     const res = await request(`/api/v1/runs/${run.id}/cancel`, { method: 'POST' });
     assert.strictEqual(res.status, 200);
@@ -214,7 +276,7 @@ describe('HTTP REST API & SSE', () => {
     assert.ok(typeof res.body.durationMs === 'number');
   });
 
-  it('manages settings and agent credentials via API (D7)', async () => {
+  it('manages settings and agent credentials safely returning summaries only (D13, D7)', async () => {
     const listBefore = await request('/api/v1/settings/credentials');
     assert.strictEqual(listBefore.status, 200);
     const piBefore = listBefore.body.find((a: any) => a.agent === 'pi');
@@ -224,15 +286,19 @@ describe('HTTP REST API & SSE', () => {
       method: 'PUT',
       body: {
         provider: 'llamaswap',
-        config_json: JSON.stringify({ key: 'secret-xyz' }),
+        config_json: JSON.stringify({ key: 'super-secret-xyz' }),
       },
     });
     assert.strictEqual(putRes.status, 200);
+    assert.strictEqual(putRes.body.configured, true);
+    assert.strictEqual(putRes.body.config_json, undefined); // D13: never exposes clear config_json
 
     const getRes = await request('/api/v1/settings/credentials/pi');
     assert.strictEqual(getRes.status, 200);
     assert.strictEqual(getRes.body.agent, 'pi');
     assert.strictEqual(getRes.body.provider, 'llamaswap');
+    assert.strictEqual(getRes.body.configured, true);
+    assert.strictEqual(getRes.body.config_json, undefined); // D13: returns summary only
 
     const listAfter = await request('/api/v1/settings/credentials');
     const piAfter = listAfter.body.find((a: any) => a.agent === 'pi');
@@ -240,19 +306,56 @@ describe('HTTP REST API & SSE', () => {
     assert.strictEqual(piAfter.provider, 'llamaswap');
   });
 
-  it('streams SSE events over GET /api/v1/events', async () => {
+  it('ensures GET /api/v1/runs/:id/ssh returns connection info without private_key (D13, H1)', async () => {
+    const ticket = orchestrator.ticketRepo.create({
+      title: 'SSH endpoint test',
+      repo_url: 'https://github.com/org/repo.git',
+    });
+    const run = orchestrator.createRun(ticket.id);
+    orchestrator.runRepo.update(run.id, { ssh_port: 2222 });
+
+    const res = await request(`/api/v1/runs/${run.id}/ssh`);
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.body.host, '127.0.0.1');
+    assert.strictEqual(res.body.port, 2222);
+    assert.strictEqual(res.body.user, 'runner');
+    assert.strictEqual(res.body.private_key, undefined); // D13: no private key returned
+  });
+
+  it('rejects invalid cost updates (M10 negative)', async () => {
+    const ticket = orchestrator.ticketRepo.create({
+      title: 'Cost test',
+      repo_url: 'https://github.com/org/repo.git',
+    });
+    const run = orchestrator.createRun(ticket.id);
+
+    const res = await request(`/api/v1/runs/${run.id}/cost`, {
+      method: 'POST',
+      body: { cost_usd: -5 },
+    });
+    assert.strictEqual(res.status, 400);
+    assert.ok(res.body.error.includes('non-negative finite number'));
+  });
+
+  it('streams SSE events over GET /api/v1/events with token authentication', async () => {
     const eventPromise = new Promise<string>((resolve) => {
-      const req = http.get(`${baseUrl}/api/v1/events`, (res) => {
-        assert.strictEqual(res.statusCode, 200);
-        assert.strictEqual(res.headers['content-type'], 'text/event-stream');
-        res.on('data', (chunk) => {
-          const text = chunk.toString();
-          if (text.includes('run.cost_updated')) {
-            resolve(text);
-            req.destroy();
-          }
-        });
-      });
+      const req = http.get(
+        `${baseUrl}/api/v1/events?token=${orchestrator.config.authToken}`,
+        {
+          headers: { Host: `127.0.0.1:${port}` },
+        },
+        (res) => {
+          assert.strictEqual(res.statusCode, 200);
+          assert.strictEqual(res.headers['content-type'], 'text/event-stream');
+          res.on('data', (chunk) => {
+            const text = chunk.toString();
+            if (text.includes('run.cost_updated')) {
+              resolve(text);
+              req.destroy();
+            }
+          });
+        }
+      );
     });
 
     // Wait 50ms for SSE connection

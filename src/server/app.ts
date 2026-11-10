@@ -6,10 +6,28 @@ import type { CreateTicketInput, RunState } from '../types.ts';
 
 export function createServer(orchestrator: Orchestrator): Server {
   return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    // CORS headers for local tools and tests
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    const sendJson = (statusCode: number, data: unknown) => {
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+
+    // D13 & H1: Loopback Host header validation
+    const hostHeader = req.headers.host || '';
+    const isLoopbackHost = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader);
+    if (!isLoopbackHost) {
+      sendJson(403, { error: 'Access forbidden: Host header must be loopback (D13)' });
+      return;
+    }
+
+    // D13 & H1: CORS restricted to configured board origin (no wildcard)
+    const origin = req.headers.origin;
+    const boardOrigin = orchestrator.config.boardOrigin;
+    if (origin && origin === boardOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Vary', 'Origin');
+    }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -22,15 +40,32 @@ export function createServer(orchestrator: Orchestrator): Server {
     const pathname = parsedUrl.pathname;
     const method = req.method?.toUpperCase();
 
-    const sendJson = (statusCode: number, data: unknown) => {
-      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(data));
-    };
+    // D13 & H1: Per-install Bearer token validation for API and SSE endpoints
+    const isHealthEndpoint = (pathname === '/health' || pathname === '/api/v1/health') && method === 'GET';
+    if (!isHealthEndpoint && (pathname.startsWith('/api/') || pathname.startsWith('/events'))) {
+      const authHeader = req.headers.authorization;
+      const tokenFromHeader = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+      const tokenFromQuery = parsedUrl.searchParams.get('token');
+      const providedToken = tokenFromHeader || tokenFromQuery;
 
-    const readJson = async (): Promise<Record<string, unknown>> => {
+      if (!providedToken || providedToken !== orchestrator.config.authToken) {
+        sendJson(401, { error: 'Unauthorized: valid Bearer token required (D13)' });
+        return;
+      }
+    }
+
+    // M10: 1MB size limit and structured JSON parsing
+    const readJson = async (maxBytes = 1024 * 1024): Promise<Record<string, unknown>> => {
       return new Promise((resolve, reject) => {
         let body = '';
+        let bytes = 0;
         req.on('data', (chunk) => {
+          bytes += chunk.length;
+          if (bytes > maxBytes) {
+            req.destroy();
+            reject(new Error('Payload too large'));
+            return;
+          }
           body += chunk.toString();
         });
         req.on('end', () => {
@@ -39,8 +74,13 @@ export function createServer(orchestrator: Orchestrator): Server {
             return;
           }
           try {
-            resolve(JSON.parse(body));
-          } catch (e) {
+            const parsed = JSON.parse(body);
+            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+              reject(new Error('JSON body must be an object'));
+              return;
+            }
+            resolve(parsed);
+          } catch {
             reject(new Error('Invalid JSON'));
           }
         });
@@ -50,13 +90,13 @@ export function createServer(orchestrator: Orchestrator): Server {
 
     try {
       // 1. Health
-      if ((pathname === '/health' || pathname === '/api/v1/health') && method === 'GET') {
+      if (isHealthEndpoint) {
         sendJson(200, { status: 'ok', timestamp: new Date().toISOString() });
         return;
       }
 
       // 2. SSE Events stream
-      if (pathname === '/api/v1/events' && method === 'GET') {
+      if ((pathname === '/api/v1/events' || pathname === '/events') && method === 'GET') {
         const runIdFilter = parsedUrl.searchParams.get('run_id') || undefined;
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
@@ -91,8 +131,12 @@ export function createServer(orchestrator: Orchestrator): Server {
             sendJson(400, { error: "Fields 'title' and 'repo_url' are required" });
             return;
           }
-          const ticket = orchestrator.ticketRepo.create(body);
-          sendJson(201, ticket);
+          try {
+            const ticket = orchestrator.ticketRepo.create(body);
+            sendJson(201, ticket);
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
+          }
           return;
         }
       }
@@ -111,12 +155,16 @@ export function createServer(orchestrator: Orchestrator): Server {
         }
         if (method === 'PATCH') {
           const body = await readJson();
-          const updated = orchestrator.ticketRepo.update(ticketId, body);
-          if (!updated) {
-            sendJson(404, { error: 'Ticket not found' });
-            return;
+          try {
+            const updated = orchestrator.ticketRepo.update(ticketId, body);
+            if (!updated) {
+              sendJson(404, { error: 'Ticket not found' });
+              return;
+            }
+            sendJson(200, updated);
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
           }
-          sendJson(200, updated);
           return;
         }
         if (method === 'DELETE') {
@@ -142,8 +190,17 @@ export function createServer(orchestrator: Orchestrator): Server {
             sendJson(400, { error: "'ticket_id' is required" });
             return;
           }
-          const run = orchestrator.createRun(ticketId);
-          sendJson(201, run);
+          try {
+            const run = orchestrator.createRun(ticketId);
+            sendJson(201, run);
+          } catch (err: unknown) {
+            const msg = (err as Error).message;
+            if (msg.includes('not found')) {
+              sendJson(404, { error: msg });
+            } else {
+              sendJson(400, { error: msg });
+            }
+          }
           return;
         }
       }
@@ -151,6 +208,11 @@ export function createServer(orchestrator: Orchestrator): Server {
       const runStartMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/start$/);
       if (runStartMatch && method === 'POST') {
         const runId = runStartMatch[1];
+        const existingRun = orchestrator.runRepo.get(runId);
+        if (!existingRun) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
         const body = await readJson();
         const githubToken = body.github_token ? String(body.github_token) : undefined;
         const run = await orchestrator.startRun(runId, { githubToken });
@@ -161,6 +223,11 @@ export function createServer(orchestrator: Orchestrator): Server {
       const runCancelMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/cancel$/);
       if (runCancelMatch && method === 'POST') {
         const runId = runCancelMatch[1];
+        const existingRun = orchestrator.runRepo.get(runId);
+        if (!existingRun) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
         const resObj = await orchestrator.cancelRun(runId, 'cancelled');
         sendJson(200, resObj);
         return;
@@ -169,6 +236,11 @@ export function createServer(orchestrator: Orchestrator): Server {
       const runTransitionMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/transition$/);
       if (runTransitionMatch && method === 'POST') {
         const runId = runTransitionMatch[1];
+        const existingRun = orchestrator.runRepo.get(runId);
+        if (!existingRun) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
         const body = await readJson();
         const newState = body.state as RunState;
         const reason = body.reason ? String(body.reason) : undefined;
@@ -176,7 +248,7 @@ export function createServer(orchestrator: Orchestrator): Server {
           sendJson(400, { error: "'state' is required" });
           return;
         }
-        const run = orchestrator.transitionRun(runId, newState, reason);
+        const run = await orchestrator.transitionRun(runId, newState, reason);
         sendJson(200, run);
         return;
       }
@@ -184,10 +256,15 @@ export function createServer(orchestrator: Orchestrator): Server {
       const runCostMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/cost$/);
       if (runCostMatch && method === 'POST') {
         const runId = runCostMatch[1];
+        const existingRun = orchestrator.runRepo.get(runId);
+        if (!existingRun) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
         const body = await readJson();
         const costUsd = Number(body.cost_usd);
-        if (isNaN(costUsd)) {
-          sendJson(400, { error: "'cost_usd' must be a valid number" });
+        if (isNaN(costUsd) || !isFinite(costUsd) || costUsd < 0) {
+          sendJson(400, { error: "'cost_usd' must be a non-negative finite number" });
           return;
         }
         orchestrator.costTracker.recordCost(runId, costUsd);
@@ -196,6 +273,7 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
+      // D13 & H1: SSH connection info returns only connection details, never private key
       const runSshMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/ssh$/);
       if (runSshMatch && method === 'GET') {
         const runId = runSshMatch[1];
@@ -208,7 +286,6 @@ export function createServer(orchestrator: Orchestrator): Server {
           host: '127.0.0.1',
           port: run.ssh_port,
           user: 'runner',
-          private_key: run.ssh_private_key,
         });
         return;
       }
@@ -225,7 +302,7 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
-      // 6. Settings / Agent Credentials (D7)
+      // 6. Settings / Agent Credentials (D13: returns summary only)
       if (pathname === '/api/v1/settings/credentials') {
         if (method === 'GET') {
           const summaries = orchestrator.settingsRepo.listSummaries();
@@ -238,12 +315,8 @@ export function createServer(orchestrator: Orchestrator): Server {
       if (credMatch) {
         const agent = credMatch[1];
         if (method === 'GET') {
-          const cred = orchestrator.settingsRepo.getCredential(agent);
-          if (!cred) {
-            sendJson(404, { error: `Credential for '${agent}' not configured` });
-            return;
-          }
-          sendJson(200, cred);
+          const summary = orchestrator.settingsRepo.getSummary(agent);
+          sendJson(200, summary);
           return;
         }
         if (method === 'PUT') {
@@ -254,8 +327,9 @@ export function createServer(orchestrator: Orchestrator): Server {
             sendJson(400, { error: "'config_json' is required" });
             return;
           }
-          const saved = orchestrator.settingsRepo.setCredential(agent, configJson, provider);
-          sendJson(200, saved);
+          orchestrator.settingsRepo.setCredential(agent, configJson, provider);
+          const summary = orchestrator.settingsRepo.getSummary(agent);
+          sendJson(200, summary);
           return;
         }
       }
@@ -272,6 +346,14 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
       const e = err as Error;
+      if (e.message === 'Invalid JSON' || e.message === 'JSON body must be an object') {
+        sendJson(400, { error: e.message });
+        return;
+      }
+      if (e.message === 'Payload too large') {
+        sendJson(413, { error: e.message });
+        return;
+      }
       sendJson(500, { error: e.message || 'Internal server error' });
     }
   });

@@ -87,6 +87,21 @@ describe('Database Repositories (SQLite)', () => {
     assert.strictEqual(runRepo.listActive().length, 0);
   });
 
+  it('never stores ssh_private_key in SQLite runs table (H2)', () => {
+    const tableInfo = db.prepare('PRAGMA table_info(runs)').all() as unknown as Array<{ name: string }>;
+    const columnNames = tableInfo.map((col) => col.name);
+    assert.strictEqual(columnNames.includes('ssh_private_key'), false);
+
+    const ticket = ticketRepo.create({
+      id: 'ticket-h2',
+      title: 'H2 test',
+      repo_url: 'https://github.com/org/repo.git',
+    });
+    const run = runRepo.create(ticket.id, 'run-h2');
+    const row = db.prepare('SELECT * FROM runs WHERE id = ?').get(run.id) as Record<string, unknown>;
+    assert.strictEqual('ssh_private_key' in row, false);
+  });
+
   it('records and lists events in order', () => {
     const ticket = ticketRepo.create({
       id: 'ticket-303',

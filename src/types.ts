@@ -49,6 +49,11 @@ export interface CreateTicketInput {
   prompt?: string;
 }
 
+export function validateGitHubUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  return /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.git)?$/.test(url.trim());
+}
+
 export interface Run {
   id: string;
   ticket_id: string;
@@ -57,7 +62,6 @@ export interface Run {
   container_id?: string | null;
   container_name?: string | null;
   ssh_port?: number | null;
-  ssh_private_key?: string | null;
   cost_usd: number;
   started_at?: string | null;
   finished_at?: string | null;
@@ -103,6 +107,13 @@ export interface AgentCredential {
   provider?: string;
   config_json: string;
   updated_at: string;
+}
+
+export interface AgentCredentialSummary {
+  agent: string;
+  provider?: string;
+  configured: boolean;
+  updated_at?: string;
 }
 
 export interface EphemeralSSHKey {

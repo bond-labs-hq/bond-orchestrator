@@ -1,17 +1,18 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import net from 'node:net';
 
 const execFileAsync = promisify(execFile);
 
 export interface ContainerStartOptions {
   runId: string;
   ticketId: string;
+  instanceId?: string;
   image: string;
   network?: string;
   publicKey: string;
   cpus?: number;
   memory?: string;
+  pidsLimit?: number;
   securityProfile?: boolean;
 }
 
@@ -28,47 +29,47 @@ export interface DockerContainerSummary {
   status: string;
   runId?: string;
   ticketId?: string;
+  instanceId?: string;
 }
 
 export interface DockerNetworkSummary {
   id: string;
   name: string;
   runId?: string;
+  instanceId?: string;
 }
 
 export class DockerClient {
-  async findFreePort(): Promise<number> {
-    return new Promise<number>((resolve, reject) => {
-      const server = net.createServer();
-      server.listen(0, '127.0.0.1', () => {
-        const address = server.address();
-        if (address && typeof address === 'object') {
-          const port = address.port;
-          server.close(() => resolve(port));
-        } else {
-          server.close(() => reject(new Error('Failed to obtain ephemeral port')));
-        }
-      });
-      server.on('error', reject);
-    });
-  }
-
-  async createNetwork(runId: string): Promise<string> {
+  async createNetwork(runId: string, instanceId?: string): Promise<string> {
     const networkName = `bond-net-${runId}`;
+    const args = [
+      'network',
+      'create',
+      '--driver',
+      'bridge',
+      '--label',
+      'bond-app=true',
+      '--label',
+      `bond-app-run-id=${runId}`,
+    ];
+    if (instanceId) {
+      args.push('--label', `bond-app-instance=${instanceId}`);
+    }
+    args.push(networkName);
+
     try {
-      await execFileAsync('docker', [
-        'network',
-        'create',
-        '--driver',
-        'bridge',
-        '--label',
-        'bond-app=true',
-        '--label',
-        `bond-app-run-id=${runId}`,
-        networkName,
-      ]);
-    } catch {
-      // If already exists or created concurrently, proceed
+      await execFileAsync('docker', args);
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string };
+      const msg = (e.stderr || e.message || '').toLowerCase();
+      if (msg.includes('already exists')) {
+        const { stdout } = await execFileAsync('docker', ['network', 'inspect', networkName]);
+        if (!stdout.includes('"bond-app": "true"') && !stdout.includes('"bond-app":"true"')) {
+          throw new Error(`Pre-existing network '${networkName}' exists but is not managed by bond-app (L4)`);
+        }
+      } else {
+        throw err;
+      }
     }
     return networkName;
   }
@@ -76,45 +77,51 @@ export class DockerClient {
   async removeNetwork(networkName: string): Promise<void> {
     try {
       await execFileAsync('docker', ['network', 'rm', networkName]);
-    } catch {
-      // already removed or not found
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string };
+      const msg = (e.stderr || e.message || '').toLowerCase();
+      if (!msg.includes('no such network') && !msg.includes('not found')) {
+        throw err;
+      }
     }
   }
 
-  async listManagedNetworks(): Promise<DockerNetworkSummary[]> {
-    try {
-      const { stdout } = await execFileAsync('docker', [
-        'network',
-        'ls',
-        '--filter',
-        'label=bond-app=true',
-        '--format',
-        '{{.ID}}\t{{.Name}}\t{{.Labels}}',
-      ]);
-
-      const lines = stdout.trim().split('\n').filter(Boolean);
-      return lines.map((line) => {
-        const [id, name, labelsStr] = line.split('\t');
-        const labels = labelsStr ? labelsStr.split(',') : [];
-        let runId: string | undefined;
-
-        for (const l of labels) {
-          if (l.startsWith('bond-app-run-id=')) {
-            runId = l.slice('bond-app-run-id='.length);
-          }
-        }
-
-        return { id, name, runId };
-      });
-    } catch {
-      return [];
+  async listManagedNetworks(instanceId?: string): Promise<DockerNetworkSummary[]> {
+    const args = [
+      'network',
+      'ls',
+      '--filter',
+      'label=bond-app=true',
+    ];
+    if (instanceId) {
+      args.push('--filter', `label=bond-app-instance=${instanceId}`);
     }
+    args.push('--format', '{{.ID}}\t{{.Name}}\t{{.Labels}}');
+
+    const { stdout } = await execFileAsync('docker', args);
+    const lines = stdout.trim().split('\n').filter(Boolean);
+
+    return lines.map((line) => {
+      const [id, name, labelsStr] = line.split('\t');
+      const labels = labelsStr ? labelsStr.split(',') : [];
+      let runId: string | undefined;
+      let instId: string | undefined;
+
+      for (const l of labels) {
+        if (l.startsWith('bond-app-run-id=')) {
+          runId = l.slice('bond-app-run-id='.length);
+        } else if (l.startsWith('bond-app-instance=')) {
+          instId = l.slice('bond-app-instance='.length);
+        }
+      }
+
+      return { id, name, runId, instanceId: instId };
+    });
   }
 
   async createAndStartContainer(options: ContainerStartOptions): Promise<ContainerInfo> {
-    const port = await this.findFreePort();
     const containerName = `bond-app-${options.runId}`;
-    const network = options.network || (await this.createNetwork(options.runId));
+    const network = options.network || (await this.createNetwork(options.runId, options.instanceId));
 
     const args: string[] = [
       'run',
@@ -127,14 +134,16 @@ export class DockerClient {
       `bond-app-run-id=${options.runId}`,
       '--label',
       `bond-app-ticket-id=${options.ticketId}`,
-      '--network',
-      network,
-      '-p',
-      `127.0.0.1:${port}:2222`,
     ];
 
+    if (options.instanceId) {
+      args.push('--label', `bond-app-instance=${options.instanceId}`);
+    }
+
+    // Atomic dynamic host port allocation on loopback only (M5)
+    args.push('--network', network, '-p', '127.0.0.1:0:2222');
+
     // Security options: criterion 12
-    // --cap-drop=ALL plus minimal capabilities needed for sshd and entrypoint privilege dropping
     if (options.securityProfile !== false) {
       args.push(
         '--cap-drop=ALL',
@@ -151,13 +160,12 @@ export class DockerClient {
       );
     }
 
-    // Resource limits
-    if (options.cpus) {
-      args.push(`--cpus=${options.cpus}`);
-    }
-    if (options.memory) {
-      args.push(`--memory=${options.memory}`);
-    }
+    // Resource limits (M2)
+    const cpus = options.cpus ?? 2;
+    const memory = options.memory ?? '2g';
+    const pidsLimit = options.pidsLimit ?? 200;
+
+    args.push(`--cpus=${cpus}`, `--memory=${memory}`, `--pids-limit=${pidsLimit}`);
 
     // Ephemeral SSH environment
     args.push(
@@ -174,6 +182,14 @@ export class DockerClient {
 
     const { stdout } = await execFileAsync('docker', args);
     const containerId = stdout.trim();
+
+    // Read the dynamically allocated host port atomically (M5)
+    const portRes = await execFileAsync('docker', ['port', containerName, '2222']);
+    const match = portRes.stdout.trim().match(/:(\d+)$/);
+    if (!match) {
+      throw new Error(`Failed to read published port for container '${containerName}': ${portRes.stdout}`);
+    }
+    const port = parseInt(match[1], 10);
 
     return {
       containerId,
@@ -203,7 +219,8 @@ export class DockerClient {
     containerName: string,
     command: string[],
     inputData: string,
-    user?: string
+    user?: string,
+    timeoutMs: number = 30000
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     return new Promise((resolve, reject) => {
       const args = ['exec', '-i'];
@@ -215,6 +232,24 @@ export class DockerClient {
       const child = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          reject(new Error(`injectStdin timed out after ${timeoutMs} ms`));
+        }
+      }, timeoutMs);
+
+      // Handle stdin error to prevent EPIPE from crashing Node (H5)
+      child.stdin.on('error', (err) => {
+        stderr += `\nstdin error: ${err.message}`;
+      });
 
       child.stdout.on('data', (d) => {
         stdout += d.toString();
@@ -223,17 +258,37 @@ export class DockerClient {
         stderr += d.toString();
       });
 
-      child.on('error', reject);
-      child.on('close', (code) => {
-        resolve({
-          stdout,
-          stderr,
-          exitCode: code ?? 0,
-        });
+      child.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
       });
 
-      child.stdin.write(inputData);
-      child.stdin.end();
+      child.on('close', (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({
+            stdout,
+            stderr,
+            exitCode: code ?? 0,
+          });
+        }
+      });
+
+      try {
+        child.stdin.write(inputData, () => {
+          try {
+            child.stdin.end();
+          } catch {
+            // ignore
+          }
+        });
+      } catch (err: unknown) {
+        stderr += `\nwrite error: ${(err as Error).message}`;
+      }
     });
   }
 
@@ -265,8 +320,12 @@ export class DockerClient {
     const t0 = Date.now();
     try {
       await execFileAsync('docker', ['rm', '-f', '-v', containerName]);
-    } catch {
-      // already removed or not found
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string };
+      const msg = (e.stderr || e.message || '').toLowerCase();
+      if (!msg.includes('no such container') && !msg.includes('not found')) {
+        throw err;
+      }
     }
     if (networkName) {
       await this.removeNetwork(networkName);
@@ -274,37 +333,40 @@ export class DockerClient {
     return Date.now() - t0;
   }
 
-  async listManagedContainers(): Promise<DockerContainerSummary[]> {
-    try {
-      const { stdout } = await execFileAsync('docker', [
-        'ps',
-        '-a',
-        '--filter',
-        'label=bond-app=true',
-        '--format',
-        '{{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Labels}}',
-      ]);
-
-      const lines = stdout.trim().split('\n').filter(Boolean);
-      return lines.map((line) => {
-        const [id, name, status, labelsStr] = line.split('\t');
-        const labels = labelsStr ? labelsStr.split(',') : [];
-        let runId: string | undefined;
-        let ticketId: string | undefined;
-
-        for (const l of labels) {
-          if (l.startsWith('bond-app-run-id=')) {
-            runId = l.slice('bond-app-run-id='.length);
-          } else if (l.startsWith('bond-app-ticket-id=')) {
-            ticketId = l.slice('bond-app-ticket-id='.length);
-          }
-        }
-
-        return { id, name, status, runId, ticketId };
-      });
-    } catch {
-      return [];
+  async listManagedContainers(instanceId?: string): Promise<DockerContainerSummary[]> {
+    const args = [
+      'ps',
+      '-a',
+      '--filter',
+      'label=bond-app=true',
+    ];
+    if (instanceId) {
+      args.push('--filter', `label=bond-app-instance=${instanceId}`);
     }
+    args.push('--format', '{{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Labels}}');
+
+    const { stdout } = await execFileAsync('docker', args);
+    const lines = stdout.trim().split('\n').filter(Boolean);
+
+    return lines.map((line) => {
+      const [id, name, status, labelsStr] = line.split('\t');
+      const labels = labelsStr ? labelsStr.split(',') : [];
+      let runId: string | undefined;
+      let ticketId: string | undefined;
+      let instId: string | undefined;
+
+      for (const l of labels) {
+        if (l.startsWith('bond-app-run-id=')) {
+          runId = l.slice('bond-app-run-id='.length);
+        } else if (l.startsWith('bond-app-ticket-id=')) {
+          ticketId = l.slice('bond-app-ticket-id='.length);
+        } else if (l.startsWith('bond-app-instance=')) {
+          instId = l.slice('bond-app-instance='.length);
+        }
+      }
+
+      return { id, name, status, runId, ticketId, instanceId: instId };
+    });
   }
 
   async inspectContainer(containerName: string): Promise<Record<string, unknown> | null> {
@@ -312,8 +374,13 @@ export class DockerClient {
       const { stdout } = await execFileAsync('docker', ['inspect', containerName]);
       const data = JSON.parse(stdout);
       return Array.isArray(data) && data.length > 0 ? (data[0] as Record<string, unknown>) : null;
-    } catch {
-      return null;
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string };
+      const msg = (e.stderr || e.message || '').toLowerCase();
+      if (msg.includes('no such object') || msg.includes('no such container') || msg.includes('not found')) {
+        return null;
+      }
+      throw err;
     }
   }
 }

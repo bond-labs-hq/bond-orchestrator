@@ -17,11 +17,11 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       INSERT INTO runs (
         id, ticket_id, state, failure_reason, container_id, container_name,
-        ssh_port, ssh_private_key, cost_usd, started_at, finished_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ssh_port, cost_usd, started_at, finished_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    stmt.run(id, ticketId, state, null, null, null, null, null, 0.0, null, null, now, now);
+    stmt.run(id, ticketId, state, null, null, null, null, 0.0, null, null, now, now);
 
     return this.get(id)!;
   }
@@ -55,7 +55,7 @@ export class RunRepository {
   listActive(): Run[] {
     const stmt = this.db.prepare(`
       SELECT * FROM runs
-      WHERE state IN ('ready', 'queued', 'running', 'verifying')
+      WHERE state IN ('ready', 'queued', 'running', 'verifying', 'blocked')
       ORDER BY created_at ASC
     `);
     const rows = stmt.all() as unknown as Array<Record<string, unknown>>;
@@ -70,7 +70,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
-        ssh_port = ?, ssh_private_key = ?, cost_usd = ?,
+        ssh_port = ?, cost_usd = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -81,7 +81,6 @@ export class RunRepository {
       merged.container_id || null,
       merged.container_name || null,
       merged.ssh_port !== undefined ? merged.ssh_port : null,
-      merged.ssh_private_key || null,
       merged.cost_usd,
       merged.started_at || null,
       merged.finished_at || null,
@@ -101,7 +100,6 @@ export class RunRepository {
       container_id: row.container_id ? String(row.container_id) : undefined,
       container_name: row.container_name ? String(row.container_name) : undefined,
       ssh_port: row.ssh_port !== null && row.ssh_port !== undefined ? Number(row.ssh_port) : undefined,
-      ssh_private_key: row.ssh_private_key ? String(row.ssh_private_key) : undefined,
       cost_usd: Number(row.cost_usd),
       started_at: row.started_at ? String(row.started_at) : undefined,
       finished_at: row.finished_at ? String(row.finished_at) : undefined,

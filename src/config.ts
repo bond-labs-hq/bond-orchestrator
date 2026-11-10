@@ -1,9 +1,12 @@
 import path from 'node:path';
 import os from 'node:os';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
 
 export interface AppConfig {
   port: number;
   host: string;
+  dataDir: string;
   dbPath: string;
   runnerImage: string;
   network: string;
@@ -12,14 +15,65 @@ export interface AppConfig {
   reconcileIntervalMs: number;
   watchdogIntervalMs: number;
   scratchDir: string;
+  boardOrigin: string;
+  authToken: string;
+  instanceId: string;
+  cpus: number;
+  memory: string;
+  pidsLimit: number;
+}
+
+export function getOrCreateAuthToken(dataDir: string): string {
+  if (dataDir === ':memory:') {
+    return 'test-token-in-memory-mode';
+  }
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  } else {
+    try {
+      fs.chmodSync(dataDir, 0o700);
+    } catch {
+      // ignore chmod error if already restricted
+    }
+  }
+
+  const tokenPath = path.join(dataDir, 'token');
+  if (fs.existsSync(tokenPath)) {
+    try {
+      fs.chmodSync(tokenPath, 0o600);
+    } catch {
+      // ignore
+    }
+    return fs.readFileSync(tokenPath, 'utf8').trim();
+  }
+
+  const token = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(tokenPath, token, { encoding: 'utf8', mode: 0o600 });
+  return token;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
-  const baseDir = process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
+  const dataDir = overrides.dataDir || process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
+  const host = overrides.host || process.env.BOND_APP_HOST || '127.0.0.1';
+
+  // D13: refuse to start on non-loopback interface
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  if (!isLoopback) {
+    throw new Error(`Refusing to start on non-loopback interface '${host}'. bond-app only allows local loopback (D13).`);
+  }
+
+  const dbPath = overrides.dbPath || process.env.BOND_APP_DB_PATH || path.join(dataDir, 'bond-app.sqlite');
+  const authToken = overrides.authToken || process.env.BOND_APP_AUTH_TOKEN || getOrCreateAuthToken(dataDir);
+  const instanceId =
+    overrides.instanceId ||
+    process.env.BOND_APP_INSTANCE_ID ||
+    crypto.createHash('sha256').update(dbPath).digest('hex').slice(0, 12);
+
   return {
     port: parseInt(process.env.BOND_APP_PORT || '3000', 10),
-    host: process.env.BOND_APP_HOST || '127.0.0.1',
-    dbPath: process.env.BOND_APP_DB_PATH || path.join(baseDir, 'bond-app.sqlite'),
+    host,
+    dataDir,
+    dbPath,
     runnerImage: process.env.RUNNER_IMAGE || process.env.SPIKE_IMAGE || 'bond-app-spike:p0',
     network: process.env.RUNNER_NETWORK || 'bridge',
     defaultTimeoutMinutes: 20,
@@ -27,6 +81,12 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     reconcileIntervalMs: 5000,
     watchdogIntervalMs: 1000,
     scratchDir: process.env.BOND_APP_SCRATCH_DIR || (process.env.XDG_RUNTIME_DIR || os.tmpdir()),
+    boardOrigin: process.env.BOND_APP_BOARD_ORIGIN || 'http://localhost:5173',
+    authToken,
+    instanceId,
+    cpus: parseFloat(process.env.BOND_APP_CPUS || '2'),
+    memory: process.env.BOND_APP_MEMORY || '2g',
+    pidsLimit: parseInt(process.env.BOND_APP_PIDS_LIMIT || '200', 10),
     ...overrides,
   };
 }

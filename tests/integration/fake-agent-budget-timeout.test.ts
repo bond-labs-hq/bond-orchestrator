@@ -11,9 +11,10 @@ import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
 
-describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4)', () => {
+describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H3)', () => {
   let orchestrator: Orchestrator;
   let dockerClient: DockerClient;
+  const instanceId = `test-bto-${Date.now()}`;
 
   before(async () => {
     const db = initDatabase(':memory:');
@@ -23,7 +24,7 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4)',
     const settingsRepo = new SettingsRepository(db);
     const eventBus = new EventBus(eventRepo);
     dockerClient = new DockerClient();
-    const config = loadConfig({ dbPath: ':memory:' });
+    const config = loadConfig({ dbPath: ':memory:', instanceId });
 
     orchestrator = new Orchestrator(
       ticketRepo,
@@ -71,7 +72,7 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4)',
     const inspectAfter = await dockerClient.inspectContainer(containerName);
     assert.strictEqual(inspectAfter, null, 'Container must be removed after budget exceeded');
 
-    const networks = await dockerClient.listManagedNetworks();
+    const networks = await dockerClient.listManagedNetworks(instanceId);
     assert.strictEqual(
       networks.find((n) => n.name === `bond-net-${run.id}`),
       undefined,
@@ -108,7 +109,7 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4)',
     const inspectAfter = await dockerClient.inspectContainer(containerName);
     assert.strictEqual(inspectAfter, null, 'Container must be removed after timeout');
 
-    const networks = await dockerClient.listManagedNetworks();
+    const networks = await dockerClient.listManagedNetworks(instanceId);
     assert.strictEqual(
       networks.find((n) => n.name === `bond-net-${run.id}`),
       undefined,
