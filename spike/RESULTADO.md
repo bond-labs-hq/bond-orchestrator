@@ -125,3 +125,45 @@ instrucción del equipo es no escribir en él desde la rama. Fila propuesta:
 
 Siguiente paso: revisión de P0 (pi · `flash-halogen`) y aceptación de las decisiones; repetir
 con `SPIKE_NETWORK=bridge` tras reiniciar. P1 no empieza hasta esa revisión.
+
+## Correcciones tras la revisión (2026-11-10)
+
+Revisión de P0 (pi · `flash-halogen`): «aceptar con cambios». Corregido en esta rama:
+
+- **El criterio 4 podía pasar sin mirar nada.** `count_token` imprime `0` con entrada vacía, y
+  no se comprobaba si `docker inspect`, `docker export`, `docker save`, `docker logs` o la
+  lectura de `.git/config` fallaban. Ahora `count_from` devuelve error si la fuente falla, y
+  esa fuente cuenta como `ERR`, nunca como `0`: el criterio solo pasa con las seis fuentes
+  leídas. Probado aparte: una fuente que falla y `docker inspect` de un contenedor
+  inexistente dan `ERR` (antes, `0`).
+- **Fallos mal atribuidos al agente en el criterio 3.** La copia de la config del proveedor,
+  `herdr workspace create`, `herdr pane run` y `herdr pane wait-output` comprueban ya su
+  salida, y cada fallo se informa como lo que es.
+- **Bajas:** `spike-clone` borra el destino al fallar (solo si lo creó él); el comentario de
+  `spike-clone.sh` ya no dice que el token nunca pasa por el entorno (vive en el entorno del
+  proceso git durante el clon); la cabecera de `run-spike.sh` avisa de que `SPIKE_TOKEN_CMD`
+  se ejecuta con `eval`.
+- **Sin corregir:** la carrera al elegir puerto libre (ventana pequeña; P1 asignará puertos
+  desde el orquestador), y el criterio 4 sigue buscando solo el token de GitHub (la
+  credencial del agente la cubre el criterio 10 de P1).
+- **Sin resolver en esta rama:** la propuesta P-D7 de autenticar con API key contradice D7
+  (aceptada en el hub). Solo el usuario puede rechazarla o sustituirla.
+
+Nueva ejecución con el código corregido: `SPIKE_BUILD=1 SPIKE_NETWORK=host spike/run-spike.sh`,
+salida 0, run `20261110T113158Z-3178040`, imagen
+`sha256:888ff01ac9ab8de8ea0fe5fd3aacbab9ebf1845544ff3d5d02a17395506fd102`. Criterios 1 a 6
+PASS; el 4 con las seis fuentes leídas (`inspect=0 logs=0 container_fs=0 image=0
+git_config=0 proc_environ=0; mounts=0`). Tiempos dentro de los rangos anteriores (healthy en
+890 ms, healthcheck 62 ms, clon 1,1 s, agente 2,8 s). Sin contenedores sobrantes.
+
+Ficheros probados (sha256 completos, iguales a los commiteados con esta corrección):
+
+```
+c1ec826f3412bc00f7888cab6fc59c34abb8e0d1430e1c5673eb183ac92e0afd  spike/Dockerfile
+0d276e3ff6b650e4093a6e096c2f4d4ea1241c6703423832a906e4b9f27873eb  spike/entrypoint.sh
+992d2cfcdc05630b74baa20b8f45ac5f83be1f256e10708426656c478bf057c4  spike/healthcheck.sh
+de8c2efa14d6fcde3a58f8f39ff07dd8d88f634a5bd63c92648a3419d3e10332  spike/run-spike.sh
+62f6d40f15b1455bcc52384614bf441a378ab0b71c656b5603267831d6691933  spike/spike-clone.sh
+```
+
+Pendiente: repetir con `SPIKE_NETWORK=bridge` tras reiniciar.

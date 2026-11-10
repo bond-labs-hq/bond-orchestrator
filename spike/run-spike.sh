@@ -11,7 +11,8 @@
 #   SPIKE_NETWORK      bridge (default) or host. `host` is a fallback for machines where
 #                      Docker cannot create veth pairs; sshd then binds to 127.0.0.1 only.
 #   SPIKE_REPO         repo to clone (default https://github.com/jmanuelcorral/bond-app.git)
-#   SPIKE_TOKEN_CMD    command that prints the GitHub token (default: gh auth token)
+#   SPIKE_TOKEN_CMD    command that prints the GitHub token (default: gh auth token).
+#                      It is run as shell code (eval): set it only to a command you trust.
 #   SPIKE_PI_MODELS    pi models.json to take the provider from (default ~/.pi/agent/models.json)
 #   SPIKE_PI_PROVIDER  provider name in that file (default llamaswap)
 #   SPIKE_PI_MODEL     model passed to pi --model (default llamaswap/flash-halogen)
@@ -42,6 +43,13 @@ ms_now() { date +%s%3N; }
 token() { eval "$SPIKE_TOKEN_CMD"; }
 # Count occurrences of the real token in stdin without the token touching argv or disk.
 count_token() { grep -a -c -F -f <(token) || true; }
+# Print the token count in the output of "$@" and fail if "$@" itself fails, so that a
+# source that could not be read never counts as "0 hits".
+count_from() {
+  local n
+  n="$("$@" | count_token; exit "${PIPESTATUS[0]}")" || return 1
+  printf '%s' "$n"
+}
 rexec() { docker exec -u runner -e HOME=/home/runner -w /workspace "$name" "$@"; }
 
 cleanup() {
@@ -127,17 +135,26 @@ unset fake bad_out
 
 # ---- C3: an agent (pi) authenticates and completes a minimal task in the clone ----------
 # Provider config (API key) is copied on stdin into the runner's home, never via env.
+# Each setup step is checked, so a failure here is reported as itself and not blamed on
+# the agent.
+prov_ok=1
 python3 -c '
 import json,sys
 d=json.load(open(sys.argv[1])); p=sys.argv[2]
 print(json.dumps({"providers":{p:d["providers"][p]}}))' "$SPIKE_PI_MODELS" "$SPIKE_PI_PROVIDER" \
-  | docker exec -i -u runner "$name" sh -c 'umask 077; cat > /home/runner/.pi/agent/models.json'
-if [ "$cloned" = 1 ]; then
-  rexec herdr workspace create --cwd /workspace/repo --label spike --no-focus >/dev/null
-  prompt='Create a file named SPIKE_TASK.md in the current directory whose only content is the line: spike ok. Use your write tool. Do not modify any other file.'
-  a0="$(ms_now)"
-  rexec herdr pane run w1:p1 "pi -p --no-session --model $SPIKE_PI_MODEL \"$prompt\"; echo SPIKE_AGENT_EXIT=\$?" >/dev/null
-  rexec herdr pane wait-output w1:p1 --regex 'SPIKE_AGENT_EXIT=[0-9]+' --timeout "$SPIKE_AGENT_TIMEOUT_MS" >/dev/null
+  | docker exec -i -u runner "$name" sh -c 'umask 077; cat > /home/runner/.pi/agent/models.json' || prov_ok=0
+prompt='Create a file named SPIKE_TASK.md in the current directory whose only content is the line: spike ok. Use your write tool. Do not modify any other file.'
+if [ "$cloned" != 1 ]; then
+  fail 3 "no clone to work on"
+elif [ "$prov_ok" != 1 ]; then
+  fail 3 "setup: could not copy the $SPIKE_PI_PROVIDER provider config into the container"
+elif ! rexec herdr workspace create --cwd /workspace/repo --label spike --no-focus >/dev/null; then
+  fail 3 "setup: herdr workspace create failed"
+elif ! { a0="$(ms_now)"; rexec herdr pane run w1:p1 "pi -p --no-session --model $SPIKE_PI_MODEL \"$prompt\"; echo SPIKE_AGENT_EXIT=\$?" >/dev/null; }; then
+  fail 3 "setup: herdr pane run failed"
+elif ! rexec herdr pane wait-output w1:p1 --regex 'SPIKE_AGENT_EXIT=[0-9]+' --timeout "$SPIKE_AGENT_TIMEOUT_MS" >/dev/null; then
+  fail 3 "agent did not finish within ${SPIKE_AGENT_TIMEOUT_MS} ms (or herdr pane wait-output failed)"
+else
   t_agent=$(( $(ms_now) - a0 ))
   pane="$(rexec herdr pane read w1:p1 --source recent-unwrapped 2>/dev/null)"
   printf '%s\n' "$pane" | tail -6 | sed 's/^/    | /'
@@ -149,8 +166,6 @@ if [ "$cloned" = 1 ]; then
   else
     fail 3 "agent exit/content/changes unexpected after ${t_agent} ms: content='$content' changes='$changes'"
   fi
-else
-  fail 3 "no clone to work on"
 fi
 
 # ---- C2: the host attaches to the container's herdr session over the local network ------
@@ -198,18 +213,23 @@ else
 fi
 
 # ---- C4: the GitHub token is not in docker inspect, logs, image or container filesystem --
-n_inspect="$(docker inspect "$name" | count_token)"
-n_logs="$(docker logs "$name" 2>&1 | count_token)"
-n_cfs="$(docker export "$name" | count_token)"
-n_img="$(docker save "$SPIKE_IMAGE" | count_token)"
-n_gitcfg="$(rexec cat /workspace/repo/.git/config | count_token)"
-n_env="$(docker exec "$name" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | count_token)"
+# Every source must be read successfully: a source that fails is "ERR", never "0".
+logs_all()    { docker logs "$name" 2>&1; }
+# cat may fail on processes that exit mid-read; `true` keeps that from failing the scan,
+# while a failure of docker exec itself (container gone) still does.
+proc_environ() { docker exec "$name" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null; true'; }
+n_inspect="$(count_from docker inspect "$name")"                   || n_inspect=ERR
+n_logs="$(count_from logs_all)"                                    || n_logs=ERR
+n_cfs="$(count_from docker export "$name")"                        || n_cfs=ERR
+n_img="$(count_from docker save "$SPIKE_IMAGE")"                   || n_img=ERR
+n_gitcfg="$(count_from rexec cat /workspace/repo/.git/config)"     || n_gitcfg=ERR
+n_env="$(count_from proc_environ)"                                 || n_env=ERR
 mounts="$(docker inspect "$name" --format '{{len .Mounts}}')"
 log "token hits: inspect=$n_inspect logs=$n_logs container_fs=$n_cfs image=$n_img git_config=$n_gitcfg proc_environ=$n_env; mounts=$mounts"
 if [ "$n_inspect$n_logs$n_cfs$n_img$n_gitcfg$n_env" = "000000" ] && [ "$mounts" = 0 ]; then
   pass 4 "token absent from docker inspect, docker logs, container filesystem (docker export), image (docker save), .git/config and process environments; no mounts"
 else
-  fail 4 "token found somewhere (counts above)"
+  fail 4 "token found, or a source could not be read (ERR), or mounts present (counts above)"
 fi
 
 # ---- C5: the container is removed and no run file remains on the host --------------------
