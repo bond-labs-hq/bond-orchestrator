@@ -1,6 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import http, { Server } from 'node:http';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,8 @@ import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { createServer } from '../../src/server/app.ts';
+import { renderBoardPage } from '../../src/server/board.ts';
+import { rebuildRunnerImage } from '../../src/runner/image-builder.ts';
 import { loadConfig } from '../../src/config.ts';
 
 /**
@@ -78,6 +81,18 @@ describe('P2 board (served page + API)', () => {
   let orchestrator: Orchestrator;
   let tempDir: string;
   let fakeDocker: FakeDockerClient;
+  // Review M4: the REAL image-builder and the REAL orchestrator guard run in these tests;
+  // only the docker binary is replaced (no real build in tests).
+  const rebuildExecCalls: { args: string[]; options: Record<string, unknown> }[] = [];
+  const fakeRebuildExec = async (
+    file: string,
+    args: string[],
+    options: Record<string, unknown>
+  ): Promise<unknown> => {
+    rebuildExecCalls.push({ args, options });
+    await new Promise((r) => setTimeout(r, 120));
+    return { stdout: '', stderr: '' };
+  };
 
   const request = (
     pathname: string,
@@ -120,13 +135,15 @@ describe('P2 board (served page + API)', () => {
       dbPath: ':memory:',
       reconcileIntervalMs: 100,
     });
-    orchestrator = new Orchestrator(ticketRepo, runRepo, settingsRepo, eventBus, fakeDocker, config);
-    // Never let the UI test touch the real docker binary (criterion 7 test patches this).
-    orchestrator.rebuildRunnerImage = async () => ({
-      image: config.runnerImage,
-      rebuilt_at: new Date().toISOString(),
-      credentials_touched: false as const,
-    });
+    orchestrator = new Orchestrator(
+      ticketRepo,
+      runRepo,
+      settingsRepo,
+      eventBus,
+      fakeDocker,
+      config,
+      (image, versions) => rebuildRunnerImage(image, versions, fakeRebuildExec)
+    );
 
     await orchestrator.start();
     server = createServer(orchestrator);
@@ -167,9 +184,25 @@ describe('P2 board (served page + API)', () => {
   });
 
   it('never lets another origin read the page or its token (D17/D13)', async () => {
-    const evil = await request('/', { token: null, headers: { Origin: 'http://evil.example.com' } });
-    assert.strictEqual(evil.status, 200);
-    assert.strictEqual(evil.headers['access-control-allow-origin'], undefined);
+    // Review H1 regression: NO origin gets any Access-Control-* header on any surface,
+    // including the old boardOrigin default (http://localhost:5173, Vite's port) and the
+    // API. boardOrigin no longer exists (D17: the board is same-origin).
+    const noCors = (headers: http.IncomingHttpHeaders) => {
+      for (const key of Object.keys(headers)) {
+        assert.ok(
+          !key.toLowerCase().startsWith('access-control-'),
+          `no CORS header expected, found ${key}`
+        );
+      }
+    };
+    for (const origin of ['http://localhost:5173', 'http://evil.example.com']) {
+      for (const path of ['/', '/board.js', '/api/v1/tickets']) {
+        const res = await request(path, { token: null, headers: { Origin: origin } });
+        noCors(res.headers);
+        if (path === '/api/v1/tickets') assert.strictEqual(res.status, 401);
+        else assert.strictEqual(res.status, 200);
+      }
+    }
     // Loopback Host check kept for the page too (D13)
     const badHost = await request('/', { token: null, headers: { Host: 'evil.example.com' } });
     assert.strictEqual(badHost.status, 403);
@@ -181,6 +214,18 @@ describe('P2 board (served page + API)', () => {
     assert.strictEqual(css.status, 200);
     const noAuth = await request('/api/v1/tickets', { token: null });
     assert.strictEqual(noAuth.status, 401);
+  });
+
+  it('escapes a hostile token when injecting it into the page (review L2)', () => {
+    // A custom BOND_APP_AUTH_TOKEN must not escape the inline <script> that carries it
+    // nor corrupt the substitution through string-replace special patterns ($&, $', $$).
+    const hostile = "T0K$&EnA</script><img src=x onerror=pwned>0123456789";
+    const cfg = loadConfig({ dataDir: tempDir, dbPath: ':memory:', authToken: hostile });
+    const { html } = renderBoardPage(cfg);
+    assert.ok(!html.includes('__BOARD_TOKEN__'), 'placeholder fully substituted');
+    assert.ok(!html.includes('A</script>'), 'token cannot break out of the script element');
+    assert.ok(html.includes('T0K$&EnA\\u003c/script>'), '$& kept literal and < escaped');
+    assert.ok(!html.includes('<img src=x onerror'), 'no raw injected markup');
   });
 
   // ---------- Criterion 1: drag Ready -> Running starts a run; Ready never starts alone ----------
@@ -279,12 +324,70 @@ describe('P2 board (served page + API)', () => {
     assert.ok(!ssh.rawBody.includes('PRIVATE KEY'));
 
     const js = await request('/board.js', { token: null });
-    assert.ok(js.rawBody.includes('herdr --remote ssh://'), 'board shows the herdr --remote command (P0)');
+    // herdr --remote rejects targets starting with '-', so the key reaches ssh through
+    // an ssh_config stanza (P0 mechanism), never inline and never the key itself.
+    assert.ok(js.rawBody.includes('herdr --remote'), 'board shows the herdr --remote command (P0)');
+    assert.ok(js.rawBody.includes('bond-run-'), 'herdr attaches via the run alias');
+    assert.ok(js.rawBody.includes('IdentityFile'), 'herdr command carries the key via ssh_config IdentityFile');
+    assert.ok(js.rawBody.includes('IdentitiesOnly yes'), 'only the run key is offered');
     assert.ok(js.rawBody.includes('private_key_path'), 'board builds the command from the key PATH');
     assert.ok(!js.rawBody.includes('PRIVATE KEY'), 'board never handles key bytes');
     // The page itself must not leak key contents either
     const page = await request('/', { token: null });
     assert.ok(!page.rawBody.includes('PRIVATE KEY'));
+  });
+
+  it('built Attach command works as copied: ssh resolves the run key via the ssh_config (review M3)', async () => {
+    const js = await request('/board.js', { token: null });
+    const src = js.rawBody;
+    const from = src.indexOf('function shq', src.indexOf('// attach-command:begin'));
+    const to = src.indexOf('// attach-command:end');
+    assert.ok(from > 0 && to > from, 'attach-command block is extractable from the served script');
+    const factory = new Function(
+      `${src.slice(from, to)}; return { buildAttachCommand, buildPlainSshCommand, shq };`
+    );
+    const { buildAttachCommand, buildPlainSshCommand, shq } = factory() as {
+      buildAttachCommand: (i: { runId: string; host: string; port: number; user: string; privateKeyPath: string }) => string;
+      buildPlainSshCommand: (i: { host: string; port: number; user: string; privateKeyPath: string }) => string;
+      shq: (v: string) => string;
+    };
+
+    const info = {
+      runId: 'r_1.x',
+      host: '127.0.0.1',
+      port: 2201,
+      user: "run'ner",
+      privateKeyPath: "/ke y/id_'1'",
+    };
+    const plain = buildPlainSshCommand(info);
+    assert.ok(plain.includes(`-i ${shq(info.privateKeyPath)}`), 'plain ssh quotes the key path (L7)');
+
+    const cmd = buildAttachCommand(info);
+    const lines = cmd.split('\n');
+    // Shell-hostile values never leave their quoted words: build the real ssh_config
+    // in bash and let ssh itself (-G, no connection) confirm the run identity applies.
+    const harnessFile = path.join(tempDir, 'attach-harness.sh');
+    const script =
+      lines.slice(0, 4).join('\n') +
+      '\necho "CFG:"; cat "$d/ssh_config"\necho "SHIM:"; cat "$d/ssh"\n' +
+      (fs.existsSync('/usr/bin/ssh')
+        ? 'echo "G:"; PATH="$d:$PATH" /usr/bin/ssh -F "$d/ssh_config" -G bond-run-r-1-x 2>/dev/null | grep -E "^hostname|^port|^identityfile|^user "\n'
+        : '') +
+      'rm -rf "$d"\n';
+    fs.writeFileSync(harnessFile, script);
+    const out = execFileSync('bash', [harnessFile], { encoding: 'utf8' });
+    assert.ok(out.includes('IdentityFile "/ke y/id_\'1\'"'), 'config keeps the exact key path, quoted');
+    assert.ok(out.includes('User "run\'ner"'), 'config keeps the user, quoted');
+    assert.ok(out.includes('IdentitiesOnly yes'), 'only the run identity is used');
+    assert.ok(out.includes('/usr/bin/ssh -F "/tmp/'), 'shim calls ssh -F with the concrete path');
+    if (fs.existsSync('/usr/bin/ssh')) {
+      assert.match(out, /hostname 127\.0\.0\.1/);
+      assert.match(out, /port 2201/);
+      assert.match(out, /identityfile \/ke y\/id_'1'/);
+    }
+    assert.ok(cmd.includes('herdr --remote bond-run-r-1-x'), 'herdr attaches via the alias');
+    assert.ok(cmd.includes('manage_ssh_config = false'), 'isolated herdr client config (P0)');
+    assert.ok(cmd.includes('TMPDIR="$d/tmp"'), 'client socket stays in the run dir');
   });
 
   // ---------- Criterion 4: UI keeps working if SSE drops, with auto-reconnect ----------
@@ -350,6 +453,54 @@ describe('P2 board (served page + API)', () => {
 
     const rebuildNoAuth = await request('/api/v1/system/rebuild', { method: 'POST', token: null });
     assert.strictEqual(rebuildNoAuth.status, 401);
+  });
+
+  it('rebuild runs the real builder (classic builder, --pull, pinned versions, 409 on concurrency) (review M4)', async () => {
+    // Plain rebuild: argv and options of the REAL rebuildRunnerImage with a fake execFile.
+    rebuildExecCalls.length = 0;
+    const plain = await request('/api/v1/system/rebuild', { method: 'POST' });
+    assert.strictEqual(plain.status, 200);
+    assert.strictEqual(rebuildExecCalls.length, 1);
+    const { args, options } = rebuildExecCalls[0];
+    assert.strictEqual(args[0], 'build');
+    assert.ok(args.includes('--pull'), 'base image re-resolved (M4)');
+    assert.ok(!args.some((a) => String(a).startsWith('--build-arg')), 'no pins sent by default');
+    assert.ok(args.includes(`-t`) && args.includes(orchestrator.config.runnerImage));
+    assert.ok(String(args.at(-1)).endsWith('spike'), 'context is the runner build context');
+    const opts = options as { env: Record<string, string>; timeout: number };
+    assert.strictEqual(opts.env.DOCKER_BUILDKIT, '0', 'classic builder on this machine (P0)');
+    assert.ok(opts.timeout > 0, 'build is bounded by a timeout');
+
+    // Optional version overrides reach docker as --build-arg.
+    const pinned = await request('/api/v1/system/rebuild', {
+      method: 'POST',
+      body: { bond: '1.15.0', herdr: 'v0.10.0', pi: '1.6.0-nightly_1' },
+    });
+    assert.strictEqual(pinned.status, 200);
+    const pinnedArgs = rebuildExecCalls[rebuildExecCalls.length - 1].args;
+    assert.ok(pinnedArgs.includes('--build-arg'));
+    for (const expect of ['BOND_VERSION=1.15.0', 'HERDR_VERSION=v0.10.0', 'PI_VERSION=1.6.0-nightly_1']) {
+      assert.ok(pinnedArgs.includes(expect), `--build-arg ${expect} passed`);
+    }
+
+    // Anything outside ^[A-Za-z0-9._-]+$ is a 400 and never reaches docker.
+    rebuildExecCalls.length = 0;
+    for (const bad of ['1.0; rm -rf /', 'a b', 'v$(x)', '..&&x']) {
+      const badRes = await request('/api/v1/system/rebuild', { method: 'POST', body: { pi: bad } });
+      assert.strictEqual(badRes.status, 400, `rejects '${bad}'`);
+    }
+    assert.strictEqual(rebuildExecCalls.length, 0, 'invalid versions never reach docker');
+
+    // Concurrent rebuild: 409, not 500.
+    const [a, b] = await Promise.all([
+      request('/api/v1/system/rebuild', { method: 'POST' }),
+      request('/api/v1/system/rebuild', { method: 'POST' }),
+    ]);
+    assert.deepStrictEqual(
+      [a.status, b.status].sort((x, y) => x - y),
+      [200, 409],
+      'second concurrent rebuild is rejected with 409'
+    );
   });
 
   // ---------- helper: SSE stream reader ----------

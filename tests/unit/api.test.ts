@@ -162,18 +162,16 @@ describe('HTTP REST API & SSE', () => {
     assert.ok(res.body.error.includes('Host header must be loopback'));
   });
 
-  it('enforces CORS origin restrictions (D13 CORS)', async () => {
-    // Matching boardOrigin receives CORS headers
-    const allowed = await request('/api/v1/tickets', {
-      headers: { Origin: orchestrator.config.boardOrigin },
-    });
-    assert.strictEqual(allowed.headers['access-control-allow-origin'], orchestrator.config.boardOrigin);
-
-    // Malicious origin does not receive Access-Control-Allow-Origin
-    const blocked = await request('/api/v1/tickets', {
-      headers: { Origin: 'http://malicious.example.com' },
-    });
-    assert.strictEqual(blocked.headers['access-control-allow-origin'], undefined);
+  it('grants no CORS to any origin, including the old board default (D17, review H1)', async () => {
+    // boardOrigin is gone: the API and the board are same-origin and no origin ever
+    // receives Access-Control-* headers (the old default http://localhost:5173 included).
+    for (const origin of ['http://localhost:5173', 'http://malicious.example.com']) {
+      const res = await request('/api/v1/tickets', { headers: { Origin: origin } });
+      for (const key of Object.keys(res.headers)) {
+        assert.ok(!key.toLowerCase().startsWith('access-control-'), `no CORS header for ${origin}, found ${key}`);
+      }
+      assert.strictEqual(res.status, 200);
+    }
   });
 
   it('rejects malformed JSON with 400 Bad Request (M10)', async () => {

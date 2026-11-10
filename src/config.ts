@@ -16,7 +16,6 @@ export interface AppConfig {
   reconcileIntervalMs: number;
   watchdogIntervalMs: number;
   scratchDir: string;
-  boardOrigin: string;
   authToken: string;
   instanceId: string;
   cpus: number;
@@ -88,7 +87,6 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     reconcileIntervalMs: 5000,
     watchdogIntervalMs: 1000,
     scratchDir: process.env.BOND_APP_SCRATCH_DIR || (process.env.XDG_RUNTIME_DIR || os.tmpdir()),
-    boardOrigin: process.env.BOND_APP_BOARD_ORIGIN || 'http://localhost:5173',
     authToken,
     instanceId,
     cpus: parseFloat(process.env.BOND_APP_CPUS || '2'),

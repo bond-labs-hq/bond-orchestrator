@@ -42,9 +42,13 @@ export function boardCsp(nonce: string): string {
 export function renderBoardPage(config: AppConfig): { html: string; nonce: string } {
   const raw = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
   const nonce = crypto.randomBytes(16).toString('base64');
+  // Review L2: a function replacer, so a custom BOND_APP_AUTH_TOKEN containing $&, $'
+  // or $$ cannot alter the substitution, and '<' escaped as \u003c so the token can never
+  // break out of the inline <script> that carries it.
+  const tokenLiteral = JSON.stringify(config.authToken).replace(/</g, '\\u003c');
   const html = raw
     .replaceAll('__BOARD_CSP_NONCE__', nonce)
-    .replace('__BOARD_TOKEN__', JSON.stringify(config.authToken));
+    .replace('__BOARD_TOKEN__', () => tokenLiteral);
   return { html, nonce };
 }
 

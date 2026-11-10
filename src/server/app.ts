@@ -1,7 +1,8 @@
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { URL } from 'node:url';
 import crypto from 'node:crypto';
-import { Orchestrator, ValidationError } from '../core/orchestrator.ts';
+import { Orchestrator, ValidationError, RebuildInProgressError } from '../core/orchestrator.ts';
+import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { boardCsp, boardScript, boardSecurityHeaders, boardStyles, renderBoardPage } from './board.ts';
 import { isValidAgent, type CreateTicketInput, type RunState } from '../types.ts';
@@ -21,21 +22,11 @@ export function createServer(orchestrator: Orchestrator): Server {
       return;
     }
 
-    // D13 & H1: CORS restricted to configured board origin (no wildcard)
-    const origin = req.headers.origin;
-    const boardOrigin = orchestrator.config.boardOrigin;
-    if (origin && origin === boardOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-      res.setHeader('Vary', 'Origin');
-    }
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
+    // D17 (P2 review H1): the board and the API are same-origin by design and there is
+    // NO CORS for any origin. The former boardOrigin allowance (default
+    // http://localhost:5173) ran before the board routes and let whatever app happened
+    // to listen on that port read the board page and the token injected in it, so the
+    // configuration, the env var and this block are gone.
 
     const host = req.headers.host || '127.0.0.1';
     const parsedUrl = new URL(req.url || '/', `http://${host}`);
@@ -401,8 +392,18 @@ export function createServer(orchestrator: Orchestrator): Server {
       }
 
       // P2 criterion 7 (D7): rebuild the runner image without touching credentials.
+      // Optional body {bond?, herdr?, pi?} pins new versions via --build-arg (review M4).
       if (pathname === '/api/v1/system/rebuild' && method === 'POST') {
-        const result = await orchestrator.rebuildRunnerImage();
+        let body: Record<string, unknown> = {};
+        // Optional JSON body; readJson resolves {} on an empty body, and this keeps
+        // working with chunked transfer-encoding (no content-length header).
+        body = await readJson();
+        const versions: RunnerVersions = {};
+        for (const key of ['bond', 'herdr', 'pi'] as const) {
+          const value = body[key];
+          if (value !== undefined) versions[key] = String(value);
+        }
+        const result = await orchestrator.rebuildRunnerImage(versions);
         sendJson(200, result);
         return;
       }
@@ -410,6 +411,14 @@ export function createServer(orchestrator: Orchestrator): Server {
       // Not found
       sendJson(404, { error: 'Not found' });
     } catch (err: unknown) {
+      if (err instanceof RebuildInProgressError) {
+        sendJson(409, { error: err.message });
+        return;
+      }
+      if (err instanceof InvalidVersionError) {
+        sendJson(400, { error: err.message });
+        return;
+      }
       if (err instanceof InvalidStateTransitionError) {
         sendJson(400, {
           error: err.message,

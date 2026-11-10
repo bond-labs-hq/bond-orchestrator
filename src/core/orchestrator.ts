@@ -16,7 +16,7 @@ import {
   sweepOrphanedSSHKeys,
 } from '../runner/ssh-keys.ts';
 import { validateTransition } from './state-machine.ts';
-import { rebuildRunnerImage as rebuildRunnerImageImpl } from '../runner/image-builder.ts';
+import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerVersions } from '../runner/image-builder.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
@@ -31,6 +31,13 @@ export class ValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ValidationError';
+  }
+}
+
+export class RebuildInProgressError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RebuildInProgressError';
   }
 }
 
@@ -66,6 +73,7 @@ export class Orchestrator {
   private missingContainerStrikes = new Map<string, number>();
   // P2 criterion 7: guard against concurrent image rebuilds.
   private rebuildInFlight = false;
+  private rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void>;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -73,8 +81,11 @@ export class Orchestrator {
     settingsRepo: SettingsRepository,
     eventBus: EventBus,
     dockerClient: DockerClient,
-    config: AppConfig
+    config: AppConfig,
+    // P2 criterion 7: injectable for tests; the real docker build is never run in unit/UI tests.
+    rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void> = rebuildRunnerImageImpl
   ) {
+    this.rebuildImpl = rebuildImpl;
     this.ticketRepo = ticketRepo;
     this.runRepo = runRepo;
     this.settingsRepo = settingsRepo;
@@ -829,13 +840,13 @@ export class Orchestrator {
    * bond, herdr and the agents. Credentials are never touched: they never live in
    * the image and nothing secret is passed to the build.
    */
-  async rebuildRunnerImage(): Promise<{ image: string; rebuilt_at: string; credentials_touched: false }> {
+  async rebuildRunnerImage(versions: RunnerVersions = {}): Promise<{ image: string; rebuilt_at: string; credentials_touched: false }> {
     if (this.rebuildInFlight) {
-      throw new ValidationError('A rebuild is already in progress');
+      throw new RebuildInProgressError('A rebuild is already in progress');
     }
     this.rebuildInFlight = true;
     try {
-      await rebuildRunnerImageImpl(this.config.runnerImage);
+      await this.rebuildImpl(this.config.runnerImage, versions);
       return {
         image: this.config.runnerImage,
         rebuilt_at: new Date().toISOString(),

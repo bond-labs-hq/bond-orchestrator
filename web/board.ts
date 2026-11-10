@@ -211,6 +211,65 @@ function makeCard(ticket: Ticket): HTMLElement {
   return card;
 }
 
+// attach-command:begin (pure functions; tests extract the code between these two
+// markers and run it under node to check the built command)
+
+// POSIX single-quote shell quoting: the result is one safe word whatever the value holds.
+function shq(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+interface AttachInfo {
+  runId: string;
+  host: string;
+  port: number;
+  user: string;
+  privateKeyPath: string;
+}
+
+// Plain ssh shell with the run key, paths quoted (P0 manual check).
+function buildPlainSshCommand(info: AttachInfo): string {
+  return (
+    `ssh -i ${shq(info.privateKeyPath)} -p ${sanitizedPort(info.port)}` +
+    ` -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new` +
+    ` ${shq(info.user)}@${shq(info.host)}`
+  );
+}
+
+// The mechanism P0 verified in spike/run-spike.sh: herdr --remote does not accept ssh
+// options on its target (it rejects targets starting with '-'), so the run key reaches
+// ssh through an ssh_config stanza with IdentityFile + IdentitiesOnly, an ssh shim on
+// PATH that adds -F, and an isolated HOME/XDG/TMPDIR so the user's ~/.ssh, ~/.config/herdr
+// and /tmp stay untouched. Every copyable line works as copied; $d is created at runtime.
+function buildAttachCommand(info: AttachInfo): string {
+  const port = sanitizedPort(info.port);
+  const alias = `bond-run-${String(info.runId).replace(/[^A-Za-z0-9]/g, '-')}`;
+  const cfgFormat =
+    `'Host %s\\n  HostName "%s"\\n  Port %s\\n  User "%s"\\n  IdentityFile "%s"\\n` +
+    `  IdentitiesOnly yes\\n  UserKnownHostsFile "%s"\\n` +
+    `  StrictHostKeyChecking accept-new\\n  BatchMode yes\\n'`;
+  return [
+    `d=$(mktemp -d)`,
+    `printf ${cfgFormat} ${shq(alias)} ${shq(info.host)} ${port} ${shq(info.user)} ${shq(info.privateKeyPath)} "$d/known_hosts" > "$d/ssh_config"`,
+    `mkdir -p "$d/home/.config/herdr" "$d/tmp" && printf '[remote]\\nmanage_ssh_config = false\\n' > "$d/home/.config/herdr/config.toml"`,
+    `printf '#!/bin/sh\\nexec /usr/bin/ssh -F "%s/ssh_config" "$@"\\n' "$d" > "$d/ssh" && chmod +x "$d/ssh"`,
+    `env -u HERDR_ENV -u HERDR_SOCKET_PATH -u HERDR_SESSION -u HERDR_PANE_ID` +
+      ` -u HERDR_WORKSPACE_ID -u HERDR_TAB_ID HOME="$d/home" XDG_CONFIG_HOME="$d/home/.config"` +
+      ` XDG_STATE_HOME="$d/home/.local/state" XDG_DATA_HOME="$d/home/.local/share"` +
+      ` XDG_CACHE_HOME="$d/home/.local/cache" TMPDIR="$d/tmp" PATH="$d:$PATH" herdr --remote ${alias}`,
+    `# al terminar: rm -rf "$d"`,
+  ].join('\n');
+}
+
+function sanitizedPort(port: number): number {
+  const p = Math.trunc(Number(port));
+  if (!Number.isInteger(p) || p <= 0 || p > 65535) {
+    throw new Error(`invalid ssh port: ${port}`);
+  }
+  return p;
+}
+// attach-command:end
+
 // D15/P0: show the herdr --remote command with the key file PATH from the API,
 // never the key content (the API does not return it either).
 async function showAttach(card: HTMLElement, runId: string): Promise<void> {
@@ -225,10 +284,18 @@ async function showAttach(card: HTMLElement, runId: string): Promise<void> {
       existing.textContent = 'attach: sin puerto o clave SSH para este run';
       return;
     }
-    const target = `${info.user}@${info.host}:${info.port}`;
+    const attachInfo: AttachInfo = {
+      runId,
+      host: info.host,
+      port: info.port,
+      user: info.user,
+      privateKeyPath: info.private_key_path,
+    };
     const cmd =
-      `ssh -i ${info.private_key_path} -p ${info.port} ${info.user}@${info.host}\n` +
-      `herdr --remote ssh://${info.user}@${info.host}:${info.port}`;
+      `# shell con el run (usa la ruta de la clave, nunca la clave)\n` +
+      `${buildPlainSshCommand(attachInfo)}\n\n` +
+      `# adjuntar el panel herdr del run con su clave (no toca ~/.ssh ni ~/.config/herdr)\n` +
+      `${buildAttachCommand(attachInfo)}`;
     existing.textContent = cmd;
     existing.classList.add('attach');
     const copy = document.createElement('button');
@@ -238,7 +305,6 @@ async function showAttach(card: HTMLElement, runId: string): Promise<void> {
       if (navigator.clipboard) void navigator.clipboard.writeText(cmd);
     });
     existing.appendChild(copy);
-    void target;
   } catch (err: unknown) {
     alert(`Attach falló: ${(err as Error).message}`);
   }

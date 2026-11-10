@@ -7,6 +7,8 @@ Las personales de cada uno van en su configuración global; aquí, solo lo de es
 
 Orquestador local y tablero para ejecutar tickets en hub-contenedores Docker con bond y múltiples agentes de código en paralelo.
 
+Supone una máquina de un solo usuario (D18): sin usuarios múltiples en el host; si eso cambia, revisar el modelo de amenazas (el tablero sirve su token a cualquiera que pueda hacer peticiones a loopback).
+
 ## Cómo se trabaja aquí
 
 - Instalar: `npm ci --ignore-scripts`
