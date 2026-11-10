@@ -76,7 +76,11 @@ export class RunRepository {
     const existing = this.get(id);
     if (!existing) return null;
 
-    const merged = { ...existing, ...updates, updated_at: new Date().toISOString() };
+    const merged = {
+      ...existing,
+      ...updates,
+      updated_at: updates.updated_at || new Date().toISOString(),
+    };
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
@@ -118,7 +122,12 @@ export class RunRepository {
       return { updated: false, run: existing };
     }
 
-    const merged = { ...existing, ...updates, state: newState, updated_at: new Date().toISOString() };
+    const merged = {
+      ...existing,
+      ...updates,
+      state: newState,
+      updated_at: updates.updated_at || new Date().toISOString(),
+    };
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,

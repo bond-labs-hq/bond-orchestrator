@@ -1,7 +1,7 @@
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { URL } from 'node:url';
 import crypto from 'node:crypto';
-import { Orchestrator } from '../core/orchestrator.ts';
+import { Orchestrator, ValidationError } from '../core/orchestrator.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, type CreateTicketInput, type RunState } from '../types.ts';
 
@@ -232,7 +232,19 @@ export function createServer(orchestrator: Orchestrator): Server {
           const run = await orchestrator.startRun(runId, { githubToken, allowExistingRemoteBranch });
           sendJson(200, run);
         } catch (err: unknown) {
-          sendJson(400, { error: (err as Error).message });
+          const message = (err as Error).message || 'Failed to start run';
+          if (
+            err instanceof ValidationError ||
+            message.includes('not found') ||
+            message.includes('Missing') ||
+            message.includes('Invalid') ||
+            message.includes('already exists')
+          ) {
+            sendJson(400, { error: message });
+          } else {
+            // L1: Return 500 for infrastructure errors
+            sendJson(500, { error: message });
+          }
         }
         return;
       }

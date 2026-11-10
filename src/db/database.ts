@@ -85,23 +85,24 @@ export function initDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_events_ticket_id ON events(ticket_id);
   `);
 
-  // H2 migration & schema updates on pre-existing database files
-  try {
-    const cols = db.prepare('PRAGMA table_info(runs)').all() as unknown as Array<{ name: string }>;
-    const colNames = new Set(cols.map((c) => c.name));
+  // H2 & M-E: Migration and schema updates on pre-existing database files.
+  // Throws on migration errors; wipes old key bytes via secure_delete, VACUUM and wal_checkpoint(TRUNCATE).
+  const cols = db.prepare('PRAGMA table_info(runs)').all() as unknown as Array<{ name: string }>;
+  const colNames = new Set(cols.map((c) => c.name));
 
-    // Drop legacy ssh_private_key column if it exists in an older database
-    if (colNames.has('ssh_private_key')) {
-      db.exec('ALTER TABLE runs DROP COLUMN ssh_private_key;');
+  if (colNames.has('ssh_private_key')) {
+    db.exec('PRAGMA secure_delete = ON;');
+    db.exec('ALTER TABLE runs DROP COLUMN ssh_private_key;');
+    db.exec('VACUUM;');
+    if (dbPath !== ':memory:') {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     }
-    if (!colNames.has('private_key_path')) {
-      db.exec('ALTER TABLE runs ADD COLUMN private_key_path TEXT;');
-    }
-    if (!colNames.has('cleanup_pending')) {
-      db.exec('ALTER TABLE runs ADD COLUMN cleanup_pending INTEGER NOT NULL DEFAULT 0;');
-    }
-  } catch {
-    // Migration check failsafe
+  }
+  if (!colNames.has('private_key_path')) {
+    db.exec('ALTER TABLE runs ADD COLUMN private_key_path TEXT;');
+  }
+  if (!colNames.has('cleanup_pending')) {
+    db.exec('ALTER TABLE runs ADD COLUMN cleanup_pending INTEGER NOT NULL DEFAULT 0;');
   }
 
   return db;

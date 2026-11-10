@@ -1,5 +1,8 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
@@ -102,29 +105,85 @@ describe('Database Repositories (SQLite)', () => {
     assert.strictEqual('ssh_private_key' in row, false);
   });
 
-  it('migrates legacy database dropping ssh_private_key column (H2 migration)', () => {
-    const legacyDb = new DatabaseSync(':memory:');
-    legacyDb.exec(`
-      CREATE TABLE runs (
-        id TEXT PRIMARY KEY,
-        ticket_id TEXT NOT NULL,
-        state TEXT NOT NULL,
-        ssh_private_key TEXT
+  it('migrates legacy file database through initDatabase and wipes old key bytes (H2, M-E)', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-mig-'));
+    const dbFile = path.join(tempDir, 'legacy.db');
+    const sensitiveKey = 'super-secret-ssh-private-key-to-wipe-999';
+
+    try {
+      // 1. Seed file DB with legacy schema containing ssh_private_key
+      const legacyDb = new DatabaseSync(dbFile);
+      legacyDb.exec('PRAGMA journal_mode = WAL;');
+      legacyDb.exec(`
+        CREATE TABLE tickets (id TEXT PRIMARY KEY, title TEXT, repo_url TEXT, target_branch TEXT, created_at TEXT, updated_at TEXT);
+        CREATE TABLE runs (
+          id TEXT PRIMARY KEY,
+          ticket_id TEXT NOT NULL,
+          state TEXT NOT NULL,
+          ssh_private_key TEXT,
+          cost_usd REAL NOT NULL DEFAULT 0.0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO runs (id, ticket_id, state, ssh_private_key, created_at, updated_at)
+        VALUES ('run-old', 'ticket-old', 'ready', '${sensitiveKey}', '2026-01-01', '2026-01-01');
+      `);
+      legacyDb.close();
+
+      // Verify the raw file contains the sensitive key bytes before migration
+      const rawBefore = fs.readFileSync(dbFile);
+      assert.ok(
+        rawBefore.includes(sensitiveKey),
+        'Raw database file must contain sensitive key before migration'
       );
-      INSERT INTO runs VALUES ('old-run', 'old-ticket', 'ready', 'sensitive-key-data');
-    `);
 
-    // Verify ssh_private_key was present
-    const colsBefore = legacyDb.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
-    assert.ok(colsBefore.some((c) => c.name === 'ssh_private_key'));
+      // 2. Call initDatabase to execute real migration
+      const migratedDb = initDatabase(dbFile);
 
-    // Apply migration
-    if (colsBefore.some((c) => c.name === 'ssh_private_key')) {
-      legacyDb.exec('ALTER TABLE runs DROP COLUMN ssh_private_key;');
+      // Verify schema after migration
+      const colsAfter = migratedDb
+        .prepare('PRAGMA table_info(runs)')
+        .all() as Array<{ name: string }>;
+      const colNamesAfter = colsAfter.map((c) => c.name);
+
+      assert.strictEqual(
+        colNamesAfter.includes('ssh_private_key'),
+        false,
+        'ssh_private_key column must be dropped'
+      );
+      assert.ok(
+        colNamesAfter.includes('private_key_path'),
+        'private_key_path column must be added'
+      );
+      assert.ok(
+        colNamesAfter.includes('cleanup_pending'),
+        'cleanup_pending column must be added'
+      );
+
+      migratedDb.close();
+
+      // 3. Verify that the raw database file and wal file no longer contain the sensitive key bytes (M-E)
+      const rawAfter = fs.readFileSync(dbFile);
+      assert.strictEqual(
+        rawAfter.includes(sensitiveKey),
+        false,
+        'Raw database file must not contain sensitive key after migration'
+      );
+
+      const walFile = `${dbFile}-wal`;
+      if (fs.existsSync(walFile)) {
+        const walAfter = fs.readFileSync(walFile);
+        assert.strictEqual(
+          walAfter.includes(sensitiveKey),
+          false,
+          'WAL file must not contain sensitive key after migration'
+        );
+      }
+    } finally {
+      if (fs.existsSync(tempDir)) {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
     }
-    const colsAfter = legacyDb.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
-    assert.strictEqual(colsAfter.some((c) => c.name === 'ssh_private_key'), false);
-    legacyDb.close();
   });
 
   it('records and lists events in order', () => {

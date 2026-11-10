@@ -10,6 +10,10 @@ import { CostTracker } from './cost-tracker.ts';
 import {
   saveEphemeralSSHKeyFile,
   deleteEphemeralSSHKeyFile,
+  generateTempSSHKeyFile,
+  commitTempSSHKeyFile,
+  deleteTempSSHKeyFile,
+  sweepOrphanedSSHKeys,
 } from '../runner/ssh-keys.ts';
 import { validateTransition } from './state-machine.ts';
 import {
@@ -22,10 +26,23 @@ import {
 } from '../types.ts';
 import type { AppConfig } from '../config.ts';
 
+export class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
 export interface StartRunOptions {
   githubToken?: string;
-  skipClone?: boolean;
   allowExistingRemoteBranch?: boolean;
+}
+
+/**
+ * L5: Test-only options isolated behind startRunForTest factory.
+ */
+export interface TestStartRunOptions extends StartRunOptions {
+  skipClone?: boolean;
   extraMounts?: string[];
   gitInsteadOf?: Record<string, string>;
 }
@@ -42,6 +59,8 @@ export class Orchestrator {
 
   private reconcileTimer: NodeJS.Timeout | null = null;
   private inFlightTerminations = new Set<string>();
+  private startingRuns = new Set<string>();
+  private isReconciling = false;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -63,12 +82,12 @@ export class Orchestrator {
   }
 
   async start(): Promise<void> {
-    await this.reconcile();
+    await this.reconcile({ boot: true });
     this.watchdog.start();
-    // Periodic reconcile for retry of cleanup_pending and orphan collection (N3, M3)
+    // Periodic reconcile for retry of cleanup_pending and orphan collection (H-A, N3, M3)
     if (this.config.reconcileIntervalMs > 0) {
       this.reconcileTimer = setInterval(() => {
-        this.reconcile().catch(() => {
+        this.reconcile({ boot: false }).catch(() => {
           // Log or handle periodic reconcile background error
         });
       }, this.config.reconcileIntervalMs);
@@ -110,136 +129,232 @@ export class Orchestrator {
   }
 
   /**
-   * Criterion 6 & H3, M6, N3, D15: Reconcile runs, containers, and networks on startup and periodically.
+   * Criterion 6 & H-A, H3, M6, M-B, N3, D15: Reconcile runs, containers, and networks.
+   * - boot: true runs the comprehensive restart reconciliation, sweeping keys and resolving stranded runs.
+   * - boot: false runs the periodic background sweep, which only retries cleanup_pending and collects old orphans.
    */
-  async reconcile(): Promise<{
+  async reconcile(options: { boot?: boolean } = { boot: true }): Promise<{
     orphanedContainersRemoved: string[];
     orphanedNetworksRemoved: string[];
     runsMarkedFailed: string[];
   }> {
-    const activeRuns = this.runRepo.listActive();
-    const managedContainers = await this.dockerClient.listManagedContainers(this.config.instanceId);
-
-    const activeContainerNames = new Set(
-      activeRuns.map((r) => r.container_name).filter((n): n is string => Boolean(n))
-    );
-
-    const orphanedContainersRemoved: string[] = [];
-    const orphanedNetworksRemoved: string[] = [];
-    const runsMarkedFailed: string[] = [];
-
-    // 1. Remove orphaned containers (no active run in DB). N3: Log and continue on errors.
-    for (const c of managedContainers) {
-      if (!activeContainerNames.has(c.name)) {
-        try {
-          await this.dockerClient.stopAndRemoveContainer(c.name);
-          orphanedContainersRemoved.push(c.name);
-        } catch {
-          // Continue with next container (N3)
-        }
-      }
+    if (this.isReconciling) {
+      return { orphanedContainersRemoved: [], orphanedNetworksRemoved: [], runsMarkedFailed: [] };
     }
+    this.isReconciling = true;
 
-    // 2. Mark active runs as failed if their container does not exist or exited (M6, H4)
-    const liveContainersMap = new Map<string, string>();
-    for (const c of managedContainers) {
-      if (c.status.toLowerCase().includes('up')) {
-        liveContainersMap.set(c.name, c.id);
-      }
-    }
+    try {
+      const isBoot = options.boot !== false;
+      const orphanedContainersRemoved: string[] = [];
+      const orphanedNetworksRemoved: string[] = [];
+      const runsMarkedFailed: string[] = [];
 
-    for (const run of activeRuns) {
-      if (
-        run.state === 'running' ||
-        run.state === 'verifying' ||
-        run.state === 'queued' ||
-        run.state === 'blocked'
-      ) {
-        const isLive = run.container_name ? liveContainersMap.has(run.container_name) : false;
-        if (!isLive) {
-          // M6: If an exited container exists in Docker for this run, purge it!
-          const exitedContainer = managedContainers.find((c) => c.name === run.container_name);
-          if (exitedContainer) {
+      const activeRuns = this.runRepo.listActive();
+      const managedContainers = await this.dockerClient.listManagedContainers(this.config.instanceId);
+
+      const activeContainerNames = new Set(
+        activeRuns.map((r) => r.container_name).filter((n): n is string => Boolean(n))
+      );
+      const activeRunIds = new Set(activeRuns.map((r) => r.id));
+
+      if (isBoot) {
+        // 1. M-B: Sweep ssh_keys/ directory for orphaned or stale keys at boot
+        sweepOrphanedSSHKeys(activeRunIds, this.config.sshKeysDir);
+
+        // 2. Remove orphaned containers (no active run in DB). Skip runs currently in flight.
+        for (const c of managedContainers) {
+          if (c.runId && (this.startingRuns.has(c.runId) || this.inFlightTerminations.has(c.runId))) {
+            continue;
+          }
+          if (!activeContainerNames.has(c.name)) {
             try {
-              await this.dockerClient.stopAndRemoveContainer(exitedContainer.name);
-              orphanedContainersRemoved.push(exitedContainer.name);
+              await this.dockerClient.stopAndRemoveContainer(c.name);
+              orphanedContainersRemoved.push(c.name);
             } catch {
-              // ignore
+              // Continue with next container (N3)
             }
           }
+        }
 
-          // Teardown network and key file
+        // 3. Mark active runs as failed if their container does not exist or exited (M6, H4)
+        const liveContainersMap = new Map<string, string>();
+        for (const c of managedContainers) {
+          if (c.status.toLowerCase().includes('up')) {
+            liveContainersMap.set(c.name, c.id);
+          }
+        }
+
+        for (const r of activeRuns) {
+          // Re-read run right before acting (H-A)
+          const run = this.runRepo.get(r.id);
+          if (!run) continue;
+          if (this.startingRuns.has(run.id) || this.inFlightTerminations.has(run.id)) {
+            continue;
+          }
+          if (
+            run.state === 'running' ||
+            run.state === 'verifying' ||
+            run.state === 'queued' ||
+            run.state === 'blocked'
+          ) {
+            const isLive = run.container_name ? liveContainersMap.has(run.container_name) : false;
+            if (!isLive) {
+              // M6: If an exited container exists in Docker for this run, purge it!
+              const exitedContainer = managedContainers.find((c) => c.name === run.container_name);
+              if (exitedContainer) {
+                try {
+                  await this.dockerClient.stopAndRemoveContainer(exitedContainer.name);
+                  orphanedContainersRemoved.push(exitedContainer.name);
+                } catch {
+                  // ignore
+                }
+              }
+
+              // Teardown network and key file
+              try {
+                await this.teardownRunResources(run.id, run.container_name);
+              } catch {
+                // ignore
+              }
+
+              const oldState = run.state;
+              const { updated } = this.runRepo.updateStateConditionally(
+                run.id,
+                oldState,
+                'failed',
+                {
+                  failure_reason: 'orphaned_on_restart',
+                  finished_at: new Date().toISOString(),
+                }
+              );
+
+              if (updated) {
+                this.ticketRepo.updateStatus(run.ticket_id, 'failed');
+                this.eventBus.publish(run.id, run.ticket_id, 'run.state_changed', {
+                  run_id: run.id,
+                  ticket_id: run.ticket_id,
+                  old_state: oldState,
+                  new_state: 'failed',
+                  reason: 'orphaned_on_restart',
+                  timestamp: Date.now(),
+                });
+                runsMarkedFailed.push(run.id);
+              }
+            } else {
+              // D15 & M-B: Atomic rotation if key file missing on live container
+              const keyPath =
+                run.private_key_path ||
+                path.join(this.config.sshKeysDir, `run-${run.id}.id_ed25519`);
+
+              if (!run.private_key_path || !fs.existsSync(keyPath)) {
+                let tempKey: { tempKeyPath: string; publicKey: string } | null = null;
+                try {
+                  tempKey = generateTempSSHKeyFile(run.id, this.config.sshKeysDir);
+                  await this.dockerClient.updateAuthorizedKeys(run.container_name!, tempKey.publicKey);
+                  const verifyRes = await this.dockerClient.exec(
+                    run.container_name!,
+                    ['cat', '/home/runner/.ssh/authorized_keys'],
+                    'runner',
+                    15000
+                  );
+                  if (!verifyRes.stdout.includes(tempKey.publicKey)) {
+                    throw new Error('Key verification in container failed');
+                  }
+                  const finalKeyPath = path.join(this.config.sshKeysDir, `run-${run.id}.id_ed25519`);
+                  commitTempSSHKeyFile(tempKey.tempKeyPath, finalKeyPath);
+                  this.runRepo.update(run.id, { private_key_path: finalKeyPath });
+                } catch {
+                  if (tempKey) {
+                    deleteTempSSHKeyFile(tempKey.tempKeyPath);
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // 4. Remove orphaned networks that have no active run in the DB (M6)
+        const updatedActiveRuns = this.runRepo.listActive();
+        const updatedActiveRunIds = new Set(updatedActiveRuns.map((r) => r.id));
+        const managedNetworks = await this.dockerClient.listManagedNetworks(this.config.instanceId);
+
+        for (const n of managedNetworks) {
+          if (!n.runId || !updatedActiveRunIds.has(n.runId)) {
+            try {
+              await this.dockerClient.removeNetwork(n.name);
+              orphanedNetworksRemoved.push(n.name);
+            } catch {
+              // Continue (N3)
+            }
+          }
+        }
+
+        // 5. Retry any cleanup_pending runs (N3, M3)
+        const pendingCleanups = this.runRepo.listCleanupPending();
+        for (const pendingRun of pendingCleanups) {
           try {
-            await this.teardownRunResources(run.id, run.container_name);
+            await this.teardownRunResources(pendingRun.id, pendingRun.container_name);
+            this.runRepo.update(pendingRun.id, { cleanup_pending: false });
+          } catch {
+            // Will retry on next reconcile interval
+          }
+        }
+      } else {
+        // H-A: Periodic sweep: ONLY retry cleanup_pending runs and collect old orphans
+        // 1. Retry cleanup_pending runs
+        const pendingCleanups = this.runRepo.listCleanupPending();
+        for (const pendingRun of pendingCleanups) {
+          if (this.startingRuns.has(pendingRun.id) || this.inFlightTerminations.has(pendingRun.id)) {
+            continue;
+          }
+          const latest = this.runRepo.get(pendingRun.id);
+          if (!latest || !latest.cleanup_pending) continue;
+          try {
+            await this.teardownRunResources(latest.id, latest.container_name);
+            this.runRepo.update(latest.id, { cleanup_pending: false });
+          } catch {
+            // Retries next tick
+          }
+        }
+
+        // 2. Collect orphans older than a grace period (60s)
+        const gracePeriodMs = 60_000;
+        for (const c of managedContainers) {
+          if (c.runId && (activeRunIds.has(c.runId) || this.startingRuns.has(c.runId) || this.inFlightTerminations.has(c.runId))) {
+            continue;
+          }
+          try {
+            const insp = await this.dockerClient.inspectContainer(c.name);
+            if (insp && typeof insp.Created === 'string') {
+              const createdTime = new Date(insp.Created).getTime();
+              if (Date.now() - createdTime > gracePeriodMs) {
+                await this.dockerClient.stopAndRemoveContainer(c.name);
+                orphanedContainersRemoved.push(c.name);
+              }
+            }
           } catch {
             // ignore
           }
+        }
 
-          const oldState = run.state;
-          this.runRepo.update(run.id, {
-            state: 'failed',
-            failure_reason: 'orphaned_on_restart',
-            finished_at: new Date().toISOString(),
-          });
-          this.ticketRepo.updateStatus(run.ticket_id, 'failed');
-
-          this.eventBus.publish(run.id, run.ticket_id, 'run.state_changed', {
-            run_id: run.id,
-            ticket_id: run.ticket_id,
-            old_state: oldState,
-            new_state: 'failed',
-            reason: 'orphaned_on_restart',
-            timestamp: Date.now(),
-          });
-          runsMarkedFailed.push(run.id);
-        } else {
-          // D15: If run survived restart with a live container, check keyfile existence
-          const keyPath =
-            run.private_key_path ||
-            path.join(this.config.sshKeysDir, `run-${run.id}.id_ed25519`);
-
-          if (!fs.existsSync(keyPath)) {
-            // Generate new key and rotate authorized_keys inside container
-            try {
-              const newKey = saveEphemeralSSHKeyFile(run.id, this.config.sshKeysDir);
-              await this.dockerClient.updateAuthorizedKeys(run.container_name!, newKey.publicKey);
-              this.runRepo.update(run.id, { private_key_path: newKey.privateKeyPath });
-            } catch {
-              // Rotation error logged
-            }
+        const managedNetworks = await this.dockerClient.listManagedNetworks(this.config.instanceId);
+        for (const n of managedNetworks) {
+          if (n.runId && (activeRunIds.has(n.runId) || this.startingRuns.has(n.runId) || this.inFlightTerminations.has(n.runId))) {
+            continue;
+          }
+          try {
+            await this.dockerClient.removeNetwork(n.name);
+            orphanedNetworksRemoved.push(n.name);
+          } catch {
+            // ignore
           }
         }
       }
+
+      return { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed };
+    } finally {
+      this.isReconciling = false;
     }
-
-    // 3. Remove orphaned networks that have no active run in the DB (M6)
-    const updatedActiveRuns = this.runRepo.listActive();
-    const updatedActiveRunIds = new Set(updatedActiveRuns.map((r) => r.id));
-    const managedNetworks = await this.dockerClient.listManagedNetworks(this.config.instanceId);
-
-    for (const n of managedNetworks) {
-      if (!n.runId || !updatedActiveRunIds.has(n.runId)) {
-        try {
-          await this.dockerClient.removeNetwork(n.name);
-          orphanedNetworksRemoved.push(n.name);
-        } catch {
-          // Continue (N3)
-        }
-      }
-    }
-
-    // 4. Retry any cleanup_pending runs (N3, M3)
-    const pendingCleanups = this.runRepo.listCleanupPending();
-    for (const pendingRun of pendingCleanups) {
-      try {
-        await this.teardownRunResources(pendingRun.id, pendingRun.container_name);
-        this.runRepo.update(pendingRun.id, { cleanup_pending: false });
-      } catch {
-        // Will retry on next reconcile interval
-      }
-    }
-
-    return { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed };
   }
 
   /**
@@ -265,11 +380,19 @@ export class Orchestrator {
 
   /**
    * Start executing a run.
-   * N1: Re-checks run state after every await and aborts with teardown if cancelled or changed.
-   * N4: Requires token, clones, checks out -B <target> origin/<base_branch>, and refuses existing remote branch.
-   * D15: Saves ephemeral key to 0600 file within 0700 dir.
    */
   async startRun(runId: string, options: StartRunOptions = {}): Promise<Run> {
+    return this.internalStartRun(runId, options);
+  }
+
+  /**
+   * L5: Test-only factory to start runs with mock/offline options.
+   */
+  async startRunForTest(runId: string, options: TestStartRunOptions = {}): Promise<Run> {
+    return this.internalStartRun(runId, options);
+  }
+
+  private async internalStartRun(runId: string, options: TestStartRunOptions = {}): Promise<Run> {
     const run = this.runRepo.get(runId);
     if (!run) {
       throw new Error(`Run '${runId}' not found`);
@@ -277,6 +400,16 @@ export class Orchestrator {
     const ticket = this.ticketRepo.get(run.ticket_id);
     if (!ticket) {
       throw new Error(`Ticket '${run.ticket_id}' not found`);
+    }
+
+    // L1: Validate input BEFORE creating any resources (key, network, container)
+    if (!options.skipClone) {
+      if (!options.githubToken) {
+        throw new ValidationError("Missing 'githubToken' required for repository clone in startRun (N4)");
+      }
+      if (!validateGitHubUrl(ticket.repo_url)) {
+        throw new ValidationError(`Invalid repo_url '${ticket.repo_url}'`);
+      }
     }
 
     // Validate transition: ready -> queued
@@ -292,6 +425,8 @@ export class Orchestrator {
       timestamp: Date.now(),
     });
 
+    this.startingRuns.add(runId);
+
     const assertQueued = () => {
       const current = this.runRepo.get(runId);
       if (!current || current.state !== 'queued') {
@@ -302,6 +437,7 @@ export class Orchestrator {
     };
 
     let containerName: string | undefined;
+    let startError: unknown = null;
 
     try {
       assertQueued();
@@ -348,48 +484,36 @@ export class Orchestrator {
 
       assertQueued();
 
-      // 5. Clone and Branch Checkout (Criterion 4, 10, M1, D14, N4)
+      // 5. Clone and Branch Checkout (Criterion 4, 10, M1, D14, N4, M-C)
       if (!options.skipClone) {
-        if (!options.githubToken) {
-          throw new Error("Missing 'githubToken' required for repository clone in startRun (N4)");
-        }
-
-        if (!validateGitHubUrl(ticket.repo_url)) {
-          throw new Error(`Invalid repo_url '${ticket.repo_url}'`);
-        }
-
-        // Apply offline git rewrites if specified
+        // Apply offline git rewrites if specified (L5)
         if (options.gitInsteadOf) {
-          await this.dockerClient.exec(containerInfo.containerName, [
-            'git',
-            'config',
-            '--system',
-            '--add',
-            'safe.directory',
-            '*',
-          ]);
+          await this.dockerClient.exec(
+            containerInfo.containerName,
+            ['git', 'config', '--system', '--add', 'safe.directory', '*'],
+            undefined,
+            15000
+          );
           for (const [url, target] of Object.entries(options.gitInsteadOf)) {
-            await this.dockerClient.exec(containerInfo.containerName, [
-              'git',
-              'config',
-              '--system',
-              `url.${target}.insteadOf`,
-              url,
-            ]);
-            await this.dockerClient.exec(containerInfo.containerName, [
-              'git',
-              'config',
-              '--system',
-              `url.${target}/.insteadOf`,
-              `${url}/`,
-            ]);
+            await this.dockerClient.exec(
+              containerInfo.containerName,
+              ['git', 'config', '--system', `url.${target}.insteadOf`, url],
+              undefined,
+              15000
+            );
+            await this.dockerClient.exec(
+              containerInfo.containerName,
+              ['git', 'config', '--system', `url.${target}/.insteadOf`, `${url}/`],
+              undefined,
+              15000
+            );
           }
         }
 
         const cloneRes = await this.dockerClient.injectStdin(
           containerInfo.containerName,
           ['sh', '-c', 'if [ "$1" = "--" ]; then shift; fi; exec spike-clone "$@"', '--', '--', ticket.repo_url, '/workspace/repo'],
-          options.githubToken
+          options.githubToken!
         );
         if (cloneRes.exitCode !== 0) {
           throw new Error(`Git clone failed with code ${cloneRes.exitCode}: ${cloneRes.stderr}`);
@@ -397,25 +521,30 @@ export class Orchestrator {
 
         assertQueued();
 
-        // N4 & D14: Branch checkout from origin/<base_branch> and existing remote branch check
+        // N4, D14, M-C: Branch checkout from origin/<base_branch> and existing remote branch check
         const targetBranch = ticket.target_branch || `feat/${ticket.id}`;
         const baseBranch = ticket.base_branch || 'main';
 
         if (!options.allowExistingRemoteBranch) {
-          const lsRemoteRes = await this.dockerClient.exec(
+          // M-C: Use local rev-parse to check remote branch existence locally and fail closed
+          const revParseRes = await this.dockerClient.exec(
             containerInfo.containerName,
-            ['git', '-C', '/workspace/repo', 'ls-remote', '--heads', 'origin', targetBranch],
-            'runner'
+            ['git', '-C', '/workspace/repo', 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${targetBranch}`],
+            'runner',
+            15000
           );
-          if (lsRemoteRes.stdout.trim()) {
+          if (revParseRes.exitCode === 0) {
             throw new Error(`Remote branch '${targetBranch}' already exists on origin (N4)`);
+          } else if (revParseRes.exitCode > 1) {
+            throw new Error(`Failed to check remote branch: ${revParseRes.stderr}`);
           }
         }
 
         const branchRes = await this.dockerClient.exec(
           containerInfo.containerName,
           ['git', '-C', '/workspace/repo', 'checkout', '-B', targetBranch, `origin/${baseBranch}`],
-          'runner'
+          'runner',
+          15000
         );
         if (branchRes.exitCode !== 0) {
           throw new Error(`Git branch checkout failed with code ${branchRes.exitCode}: ${branchRes.stderr}`);
@@ -465,32 +594,51 @@ export class Orchestrator {
 
       return runningRun!;
     } catch (err: unknown) {
-      // N1: Teardown container, network, and delete key file unconditionally on abort/error
-      await this.teardownRunResources(runId, containerName);
-
-      const latest = this.runRepo.get(runId);
-      if (latest && latest.state !== 'failed' && latest.state !== 'pr_ready') {
-        this.runRepo.update(runId, {
-          state: 'failed',
-          failure_reason: 'container_error',
-          finished_at: new Date().toISOString(),
-        });
-        this.ticketRepo.updateStatus(ticket.id, 'failed');
-        this.eventBus.publish(runId, ticket.id, 'run.state_changed', {
-          run_id: runId,
-          ticket_id: ticket.id,
-          old_state: latest.state,
-          new_state: 'failed',
-          reason: 'container_error',
-          timestamp: Date.now(),
-        });
-      }
+      startError = err;
       throw err;
+    } finally {
+      this.startingRuns.delete(runId);
+      if (startError) {
+        // M-D: Teardown resources unconditionally in finally
+        try {
+          await this.teardownRunResources(runId, containerName);
+        } catch {
+          // teardown failure sets cleanup_pending in DB
+        }
+
+        // L2: Mark run failed if not already terminal, preserving any concurrent cancellation reason
+        const latest = this.runRepo.get(runId);
+        if (latest && latest.state !== 'failed' && latest.state !== 'pr_ready') {
+          const oldState = latest.state;
+          const failureReason =
+            startError instanceof ValidationError ? 'validation_error' : 'container_error';
+          const { updated } = this.runRepo.updateStateConditionally(
+            runId,
+            oldState,
+            'failed',
+            {
+              failure_reason: failureReason,
+              finished_at: new Date().toISOString(),
+            }
+          );
+          if (updated) {
+            this.ticketRepo.updateStatus(ticket.id, 'failed');
+            this.eventBus.publish(runId, ticket.id, 'run.state_changed', {
+              run_id: runId,
+              ticket_id: ticket.id,
+              old_state: oldState,
+              new_state: 'failed',
+              reason: failureReason,
+              timestamp: Date.now(),
+            });
+          }
+        }
+      }
     }
   }
 
   /**
-   * Teardown container, network and ephemeral SSH key file (N1, D15, M3, M4).
+   * Teardown container, network and ephemeral SSH key file (N1, D15, M-B, M3, M4).
    */
   async teardownRunResources(runId: string, containerName?: string | null): Promise<void> {
     const cName = containerName || `bond-app-${runId}`;
@@ -506,14 +654,19 @@ export class Orchestrator {
         throw err;
       }
     } finally {
-      // D15: Delete key file from disk
+      // D15 & M-B: Delete key file from disk and clear private_key_path from DB
       deleteEphemeralSSHKeyFile(runId, this.config.sshKeysDir);
+      try {
+        this.runRepo.update(runId, { private_key_path: null });
+      } catch {
+        // ignore
+      }
     }
   }
 
   /**
-   * Criterion 5 & N1: Cancel a run.
-   * ALWAYS invokes teardownRunResources, even if the run is already in terminal state.
+   * Criterion 5 & N1, L2: Cancel a run.
+   * Delegates to terminateRun to guarantee single-path teardown, conditional updates, and event consistency.
    */
   async cancelRun(runId: string, reason: FailureReason = 'cancelled'): Promise<{ durationMs: number; run: Run }> {
     const run = this.runRepo.get(runId);
@@ -523,11 +676,9 @@ export class Orchestrator {
 
     const t0 = Date.now();
 
-    // N1: Always teardown resources, even if already terminal
-    await this.teardownRunResources(runId, run.container_name);
-
-    // If run is already in terminal state, return current run without overwriting state/reason (L1)
+    // If run is already in terminal state, teardown and return current run without overwriting state/reason (L1, L2)
     if (run.state === 'failed' || run.state === 'pr_ready') {
+      await this.teardownRunResources(runId, run.container_name);
       return { durationMs: Date.now() - t0, run: this.runRepo.get(runId)! };
     }
 
@@ -539,9 +690,9 @@ export class Orchestrator {
   }
 
   /**
-   * N2: Shared atomic termination path used by watchdog, cancelRun, and transitionRun.
+   * N2, L2: Shared atomic termination path used by watchdog, cancelRun, and transitionRun.
    * Features:
-   * - In-flight termination lock per run.
+   * - In-flight termination lock per run (returns settled terminal state).
    * - Teardown of container, network and D15 key file.
    * - State re-read after await.
    * - Atomic conditional update: UPDATE runs ... WHERE id = ? AND state = ?.
@@ -552,6 +703,10 @@ export class Orchestrator {
     reason?: FailureReason | string | null
   ): Promise<Run> {
     if (this.inFlightTerminations.has(runId)) {
+      // L2: Wait for in-flight termination to complete rather than returning stale state
+      while (this.inFlightTerminations.has(runId)) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
       return this.runRepo.get(runId)!;
     }
     this.inFlightTerminations.add(runId);

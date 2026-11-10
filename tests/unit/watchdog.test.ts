@@ -17,9 +17,24 @@ import { loadConfig } from '../../src/config.ts';
 
 class MockDockerClient extends DockerClient {
   public stoppedContainers: string[] = [];
+  public createdNetworks: string[] = [];
+  public removedNetworks: string[] = [];
+
+  override async createNetwork(runId: string): Promise<string> {
+    const netName = `bond-net-${runId}`;
+    this.createdNetworks.push(netName);
+    return netName;
+  }
+
+  override async removeNetwork(networkName: string): Promise<void> {
+    this.removedNetworks.push(networkName);
+  }
 
   override async stopAndRemoveContainer(containerName: string, networkName?: string): Promise<number> {
     this.stoppedContainers.push(containerName);
+    if (networkName) {
+      this.removedNetworks.push(networkName);
+    }
     return 10;
   }
 }
@@ -133,6 +148,31 @@ describe('Watchdog (Criteria 3 & 4, N2)', () => {
     const stateEvent = events.find((e) => e.type === 'run.state_changed');
     assert.ok(stateEvent);
     assert.strictEqual((stateEvent.payload as { reason: string }).reason, 'timeout');
+  });
+
+  it('terminates a stranded queued run when queued timeout is exceeded (M-D)', async () => {
+    const ticket = ticketRepo.create({
+      id: 'ticket-queued-timeout',
+      title: 'Queued timeout check',
+      repo_url: 'https://github.com/org/repo.git',
+      timeout_minutes: 1, // 1 minute -> 60s
+    });
+
+    const run = runRepo.create(ticket.id, 'run-queued-timeout');
+    // Set updated_at to 3 minutes ago
+    const threeMinutesAgo = new Date(Date.now() - 180_000).toISOString();
+    runRepo.update(run.id, {
+      state: 'queued',
+      container_name: 'bond-app-run-queued-timeout',
+      updated_at: threeMinutesAgo,
+    });
+
+    const triggered = await watchdog.checkRun(run.id);
+    assert.strictEqual(triggered, true);
+
+    const updatedRun = runRepo.get(run.id)!;
+    assert.strictEqual(updatedRun.state, 'failed');
+    assert.strictEqual(updatedRun.failure_reason, 'timeout');
   });
 
   it('guards against concurrent sweeps and duplicate terminations (N2)', async () => {

@@ -133,7 +133,7 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
 
     await assert.rejects(
       async () => {
-        await orchestrator.startRun(run.id, {
+        await orchestrator.startRunForTest(run.id, {
           githubToken: dummyToken,
           extraMounts: [`${bareDir}:/workspace/bare.git:ro`],
           gitInsteadOf: { [repoUrl]: '/workspace/bare.git' },
@@ -154,7 +154,7 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
     const run = orchestrator.createRun(ticket.id);
     cleanupRuns.push(run.id);
 
-    const startedRun = await orchestrator.startRun(run.id, {
+    const startedRun = await orchestrator.startRunForTest(run.id, {
       githubToken: dummyToken,
       allowExistingRemoteBranch: true,
       extraMounts: [`${bareDir}:/workspace/bare.git:ro`],
@@ -176,7 +176,7 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
     const run = orchestrator.createRun(ticket.id);
     cleanupRuns.push(run.id);
 
-    const startedRun = await orchestrator.startRun(run.id, {
+    const startedRun = await orchestrator.startRunForTest(run.id, {
       githubToken: dummyToken,
       extraMounts: [`${bareDir}:/workspace/bare.git:ro`],
       gitInsteadOf: { [repoUrl]: '/workspace/bare.git' },

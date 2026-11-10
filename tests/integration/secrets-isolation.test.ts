@@ -73,7 +73,7 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     runId = run.id;
 
     // Start run with skipClone so we can test spike-clone directly offline
-    await orchestrator.startRun(run.id, { skipClone: true });
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
 
     const activeRun = orchestrator.runRepo.get(run.id)!;
     containerName = activeRun.container_name!;

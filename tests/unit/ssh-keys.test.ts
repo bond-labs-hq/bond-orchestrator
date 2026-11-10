@@ -7,6 +7,10 @@ import {
   generateEphemeralSSHKey,
   saveEphemeralSSHKeyFile,
   deleteEphemeralSSHKeyFile,
+  generateTempSSHKeyFile,
+  commitTempSSHKeyFile,
+  deleteTempSSHKeyFile,
+  sweepOrphanedSSHKeys,
 } from '../../src/runner/ssh-keys.ts';
 
 describe('Ephemeral SSH Keys (D15)', () => {
@@ -50,6 +54,46 @@ describe('Ephemeral SSH Keys (D15)', () => {
       // Delete file
       deleteEphemeralSSHKeyFile('run-d15-1', sshKeysDir);
       assert.strictEqual(fs.existsSync(keyInfo.privateKeyPath), false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('performs atomic rotation with temp key, commit, and sweep at boot (M-B)', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-mb-test-'));
+    const sshKeysDir = path.join(tempDir, 'ssh_keys');
+
+    try {
+      // 1. Generate temp key
+      const tempKey = generateTempSSHKeyFile('run-mb-1', sshKeysDir);
+      assert.ok(tempKey.tempKeyPath.includes('.tmp.'));
+      assert.ok(fs.existsSync(tempKey.tempKeyPath));
+      assert.ok(fs.existsSync(`${tempKey.tempKeyPath}.pub`));
+
+      // 2. Commit temp key to target path
+      const targetPath = path.join(sshKeysDir, 'run-run-mb-1.id_ed25519');
+      commitTempSSHKeyFile(tempKey.tempKeyPath, targetPath);
+      assert.strictEqual(fs.existsSync(tempKey.tempKeyPath), false);
+      assert.ok(fs.existsSync(targetPath));
+      assert.ok(fs.existsSync(`${targetPath}.pub`));
+
+      // 3. Test failure path: delete temp key
+      const failedTempKey = generateTempSSHKeyFile('run-mb-fail', sshKeysDir);
+      assert.ok(fs.existsSync(failedTempKey.tempKeyPath));
+      deleteTempSSHKeyFile(failedTempKey.tempKeyPath);
+      assert.strictEqual(fs.existsSync(failedTempKey.tempKeyPath), false);
+
+      // 4. Test sweep: leftover temp file and orphan active run key
+      const leftoverTemp = generateTempSSHKeyFile('run-stale', sshKeysDir);
+      saveEphemeralSSHKeyFile('run-orphan-999', sshKeysDir);
+
+      // Active runs only has 'run-mb-1'
+      const activeRunIds = new Set(['run-mb-1']);
+      const swept = sweepOrphanedSSHKeys(activeRunIds, sshKeysDir);
+      assert.ok(swept.length >= 2);
+      assert.strictEqual(fs.existsSync(leftoverTemp.tempKeyPath), false);
+      assert.strictEqual(fs.existsSync(path.join(sshKeysDir, 'run-run-orphan-999.id_ed25519')), false);
+      assert.ok(fs.existsSync(targetPath));
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }

@@ -60,7 +60,7 @@ describe('Integration: Cancellation (Criterion 5, H3, N1, N7)', () => {
     const run = orchestrator.createRun(ticket.id);
 
     // Start run container (skipClone for pure cancellation speed test)
-    await orchestrator.startRun(run.id, { skipClone: true });
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
     const runningRun = orchestrator.runRepo.get(run.id)!;
     assert.strictEqual(runningRun.state, 'running');
     assert.ok(runningRun.container_name);
@@ -95,7 +95,7 @@ describe('Integration: Cancellation (Criterion 5, H3, N1, N7)', () => {
     const run = orchestrator.createRun(ticket.id);
 
     // Concurrently trigger startRun and cancelRun
-    const startPromise = orchestrator.startRun(run.id, { skipClone: true });
+    const startPromise = orchestrator.startRunForTest(run.id, { skipClone: true });
 
     // Yield to let startRun transition to queued and create container
     await new Promise((r) => setTimeout(r, 100));

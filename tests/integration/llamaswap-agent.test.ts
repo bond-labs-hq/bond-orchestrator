@@ -87,7 +87,7 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3, N7)
     const run = orchestrator.createRun(ticket.id);
     runId = run.id;
 
-    await orchestrator.startRun(run.id, { skipClone: true });
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
     const activeRun = orchestrator.runRepo.get(run.id)!;
     assert.strictEqual(activeRun.state, 'running');
     const containerName = activeRun.container_name!;

@@ -18,9 +18,24 @@ import { loadConfig } from '../../src/config.ts';
 
 class MockDockerClient extends DockerClient {
   public stoppedContainers: string[] = [];
+  public createdNetworks: string[] = [];
+  public removedNetworks: string[] = [];
+
+  override async createNetwork(runId: string): Promise<string> {
+    const netName = `bond-net-${runId}`;
+    this.createdNetworks.push(netName);
+    return netName;
+  }
+
+  override async removeNetwork(networkName: string): Promise<void> {
+    this.removedNetworks.push(networkName);
+  }
 
   override async stopAndRemoveContainer(containerName: string, networkName?: string): Promise<number> {
     this.stoppedContainers.push(containerName);
+    if (networkName) {
+      this.removedNetworks.push(networkName);
+    }
     return 15;
   }
 }
@@ -256,6 +271,45 @@ describe('HTTP REST API & SSE', () => {
     });
     assert.strictEqual(trans4.status, 200);
     assert.strictEqual(trans4.body.state, 'pr_ready');
+  });
+
+  it('returns 400 for validation errors and 500 for infrastructure errors on start (L1)', async () => {
+    const ticket = orchestrator.ticketRepo.create({
+      title: 'Validation & Infra error ticket',
+      repo_url: 'https://github.com/org/repo.git',
+    });
+
+    const run = orchestrator.createRun(ticket.id);
+
+    // 1. Missing github token -> ValidationError -> 400
+    const startRes400 = await request(`/api/v1/runs/${run.id}/start`, {
+      method: 'POST',
+      body: {},
+    });
+    assert.strictEqual(startRes400.status, 400);
+    assert.ok(startRes400.body.error.includes("Missing 'githubToken'"));
+
+    // 2. Mock an infrastructure error in dockerClient -> 500
+    const origCreateContainer = orchestrator.dockerClient.createAndStartContainer;
+    orchestrator.dockerClient.createAndStartContainer = async () => {
+      throw new Error('Docker daemon connection failure: socket closed unexpectedly');
+    };
+
+    try {
+      const ticket2 = orchestrator.ticketRepo.create({
+        title: 'Infra error ticket',
+        repo_url: 'https://github.com/org/repo.git',
+      });
+      const run2 = orchestrator.createRun(ticket2.id);
+      const startRes500 = await request(`/api/v1/runs/${run2.id}/start`, {
+        method: 'POST',
+        body: { github_token: 'ghp_fake1234567890' },
+      });
+      assert.strictEqual(startRes500.status, 500);
+      assert.ok(startRes500.body.error.includes('Docker daemon connection failure'));
+    } finally {
+      orchestrator.dockerClient.createAndStartContainer = origCreateContainer;
+    }
   });
 
   it('rejects concurrent active runs for the same ticket (M10 negative)', async () => {

@@ -59,7 +59,7 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H
     });
 
     const run = orchestrator.createRun(ticket.id);
-    await orchestrator.startRun(run.id, { skipClone: true });
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
 
     const activeRun = orchestrator.runRepo.get(run.id)!;
     assert.strictEqual(activeRun.state, 'running');
@@ -99,7 +99,7 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H
     });
 
     const run = orchestrator.createRun(ticket.id);
-    await orchestrator.startRun(run.id, { skipClone: true });
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
 
     const activeRun = orchestrator.runRepo.get(run.id)!;
     const containerName = activeRun.container_name!;

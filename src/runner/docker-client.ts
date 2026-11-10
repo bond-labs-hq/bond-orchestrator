@@ -302,7 +302,8 @@ export class DockerClient {
   async exec(
     containerName: string,
     command: string[],
-    user?: string
+    user?: string,
+    timeoutMs: number = 30000
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     const args = ['exec'];
     if (user) {
@@ -311,13 +312,16 @@ export class DockerClient {
     args.push(containerName, ...command);
 
     try {
-      const { stdout, stderr } = await execFileAsync('docker', args);
+      const { stdout, stderr } = await execFileAsync('docker', args, { timeout: timeoutMs });
       return { stdout, stderr, exitCode: 0 };
     } catch (err: unknown) {
-      const e = err as { stdout?: string; stderr?: string; code?: number };
+      const e = err as { stdout?: string; stderr?: string; code?: number; killed?: boolean; message?: string };
+      if (e.killed) {
+        throw new Error(`docker exec timed out after ${timeoutMs}ms`);
+      }
       return {
         stdout: e.stdout || '',
-        stderr: e.stderr || '',
+        stderr: e.stderr || e.message || '',
         exitCode: e.code || 1,
       };
     }

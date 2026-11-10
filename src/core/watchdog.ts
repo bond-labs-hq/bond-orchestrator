@@ -68,7 +68,21 @@ export class Watchdog {
         return true;
       }
 
-      // 2. Timeout check (Criterion 4)
+      // 2. Queued timeout check (M-D): ensures stranded queued runs time out
+      if (run.state === 'queued') {
+        const queuedAt = new Date(run.updated_at || run.created_at).getTime();
+        const queuedElapsedMs = Date.now() - queuedAt;
+        const maxQueuedMs =
+          ticket.timeout_minutes > 0
+            ? Math.min(ticket.timeout_minutes * 60 * 1000, 120_000)
+            : 120_000;
+        if (queuedElapsedMs > maxQueuedMs) {
+          await this.terminateViaOrchestrator(run.id, 'timeout');
+          return true;
+        }
+      }
+
+      // 3. Execution timeout check (Criterion 4)
       if (run.started_at && ticket.timeout_minutes > 0) {
         const elapsedMs = Date.now() - new Date(run.started_at).getTime();
         const timeoutMs = ticket.timeout_minutes * 60 * 1000;
