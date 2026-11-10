@@ -1,0 +1,278 @@
+import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
+import { URL } from 'node:url';
+import { Orchestrator } from '../core/orchestrator.ts';
+import { InvalidStateTransitionError } from '../core/state-machine.ts';
+import type { CreateTicketInput, RunState } from '../types.ts';
+
+export function createServer(orchestrator: Orchestrator): Server {
+  return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    // CORS headers for local tools and tests
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const host = req.headers.host || '127.0.0.1';
+    const parsedUrl = new URL(req.url || '/', `http://${host}`);
+    const pathname = parsedUrl.pathname;
+    const method = req.method?.toUpperCase();
+
+    const sendJson = (statusCode: number, data: unknown) => {
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+
+    const readJson = async (): Promise<Record<string, unknown>> => {
+      return new Promise((resolve, reject) => {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk.toString();
+        });
+        req.on('end', () => {
+          if (!body.trim()) {
+            resolve({});
+            return;
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch (e) {
+            reject(new Error('Invalid JSON'));
+          }
+        });
+        req.on('error', reject);
+      });
+    };
+
+    try {
+      // 1. Health
+      if ((pathname === '/health' || pathname === '/api/v1/health') && method === 'GET') {
+        sendJson(200, { status: 'ok', timestamp: new Date().toISOString() });
+        return;
+      }
+
+      // 2. SSE Events stream
+      if (pathname === '/api/v1/events' && method === 'GET') {
+        const runIdFilter = parsedUrl.searchParams.get('run_id') || undefined;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        });
+        orchestrator.eventBus.addSubscriber(res, runIdFilter);
+        return;
+      }
+
+      // 3. Event History
+      if (pathname === '/api/v1/events/history' && method === 'GET') {
+        const runId = parsedUrl.searchParams.get('run_id') || undefined;
+        const ticketId = parsedUrl.searchParams.get('ticket_id') || undefined;
+        const limitStr = parsedUrl.searchParams.get('limit');
+        const limit = limitStr ? parseInt(limitStr, 10) : undefined;
+        const events = orchestrator.ticketRepo ? orchestrator.eventBus['eventRepo'].list({ runId, ticketId, limit }) : [];
+        sendJson(200, events);
+        return;
+      }
+
+      // 4. Tickets
+      if (pathname === '/api/v1/tickets') {
+        if (method === 'GET') {
+          const tickets = orchestrator.ticketRepo.list();
+          sendJson(200, tickets);
+          return;
+        }
+        if (method === 'POST') {
+          const body = (await readJson()) as unknown as CreateTicketInput;
+          if (!body.title || !body.repo_url) {
+            sendJson(400, { error: "Fields 'title' and 'repo_url' are required" });
+            return;
+          }
+          const ticket = orchestrator.ticketRepo.create(body);
+          sendJson(201, ticket);
+          return;
+        }
+      }
+
+      const ticketMatch = pathname.match(/^\/api\/v1\/tickets\/([^/]+)$/);
+      if (ticketMatch) {
+        const ticketId = ticketMatch[1];
+        if (method === 'GET') {
+          const ticket = orchestrator.ticketRepo.get(ticketId);
+          if (!ticket) {
+            sendJson(404, { error: 'Ticket not found' });
+            return;
+          }
+          sendJson(200, ticket);
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJson();
+          const updated = orchestrator.ticketRepo.update(ticketId, body);
+          if (!updated) {
+            sendJson(404, { error: 'Ticket not found' });
+            return;
+          }
+          sendJson(200, updated);
+          return;
+        }
+        if (method === 'DELETE') {
+          const ok = orchestrator.ticketRepo.delete(ticketId);
+          sendJson(ok ? 200 : 404, { success: ok });
+          return;
+        }
+      }
+
+      // 5. Runs
+      if (pathname === '/api/v1/runs') {
+        if (method === 'GET') {
+          const ticketId = parsedUrl.searchParams.get('ticket_id') || undefined;
+          const state = (parsedUrl.searchParams.get('state') as RunState) || undefined;
+          const runs = orchestrator.runRepo.list({ ticketId, state });
+          sendJson(200, runs);
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJson();
+          const ticketId = String(body.ticket_id || '');
+          if (!ticketId) {
+            sendJson(400, { error: "'ticket_id' is required" });
+            return;
+          }
+          const run = orchestrator.createRun(ticketId);
+          sendJson(201, run);
+          return;
+        }
+      }
+
+      const runStartMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/start$/);
+      if (runStartMatch && method === 'POST') {
+        const runId = runStartMatch[1];
+        const body = await readJson();
+        const githubToken = body.github_token ? String(body.github_token) : undefined;
+        const run = await orchestrator.startRun(runId, { githubToken });
+        sendJson(200, run);
+        return;
+      }
+
+      const runCancelMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/cancel$/);
+      if (runCancelMatch && method === 'POST') {
+        const runId = runCancelMatch[1];
+        const resObj = await orchestrator.cancelRun(runId, 'cancelled');
+        sendJson(200, resObj);
+        return;
+      }
+
+      const runTransitionMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/transition$/);
+      if (runTransitionMatch && method === 'POST') {
+        const runId = runTransitionMatch[1];
+        const body = await readJson();
+        const newState = body.state as RunState;
+        const reason = body.reason ? String(body.reason) : undefined;
+        if (!newState) {
+          sendJson(400, { error: "'state' is required" });
+          return;
+        }
+        const run = orchestrator.transitionRun(runId, newState, reason);
+        sendJson(200, run);
+        return;
+      }
+
+      const runCostMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/cost$/);
+      if (runCostMatch && method === 'POST') {
+        const runId = runCostMatch[1];
+        const body = await readJson();
+        const costUsd = Number(body.cost_usd);
+        if (isNaN(costUsd)) {
+          sendJson(400, { error: "'cost_usd' must be a valid number" });
+          return;
+        }
+        orchestrator.costTracker.recordCost(runId, costUsd);
+        await orchestrator.watchdog.checkRun(runId);
+        sendJson(200, { success: true, cost_usd: costUsd });
+        return;
+      }
+
+      const runSshMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/ssh$/);
+      if (runSshMatch && method === 'GET') {
+        const runId = runSshMatch[1];
+        const run = orchestrator.runRepo.get(runId);
+        if (!run) {
+          sendJson(404, { error: 'Run not found' });
+          return;
+        }
+        sendJson(200, {
+          host: '127.0.0.1',
+          port: run.ssh_port,
+          user: 'runner',
+          private_key: run.ssh_private_key,
+        });
+        return;
+      }
+
+      const runGetMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);
+      if (runGetMatch && method === 'GET') {
+        const runId = runGetMatch[1];
+        const run = orchestrator.runRepo.get(runId);
+        if (!run) {
+          sendJson(404, { error: 'Run not found' });
+          return;
+        }
+        sendJson(200, run);
+        return;
+      }
+
+      // 6. Settings / Agent Credentials (D7)
+      if (pathname === '/api/v1/settings/credentials') {
+        if (method === 'GET') {
+          const summaries = orchestrator.settingsRepo.listSummaries();
+          sendJson(200, summaries);
+          return;
+        }
+      }
+
+      const credMatch = pathname.match(/^\/api\/v1\/settings\/credentials\/([^/]+)$/);
+      if (credMatch) {
+        const agent = credMatch[1];
+        if (method === 'GET') {
+          const cred = orchestrator.settingsRepo.getCredential(agent);
+          if (!cred) {
+            sendJson(404, { error: `Credential for '${agent}' not configured` });
+            return;
+          }
+          sendJson(200, cred);
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson();
+          const configJson = String(body.config_json || '');
+          const provider = body.provider ? String(body.provider) : undefined;
+          if (!configJson) {
+            sendJson(400, { error: "'config_json' is required" });
+            return;
+          }
+          const saved = orchestrator.settingsRepo.setCredential(agent, configJson, provider);
+          sendJson(200, saved);
+          return;
+        }
+      }
+
+      // Not found
+      sendJson(404, { error: 'Not found' });
+    } catch (err: unknown) {
+      if (err instanceof InvalidStateTransitionError) {
+        sendJson(400, {
+          error: err.message,
+          from: err.fromState,
+          to: err.toState,
+        });
+        return;
+      }
+      const e = err as Error;
+      sendJson(500, { error: e.message || 'Internal server error' });
+    }
+  });
+}

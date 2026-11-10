@@ -1,0 +1,78 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function initDatabase(dbPath: string): DatabaseSync {
+  if (dbPath !== ':memory:') {
+    const dir = path.dirname(dbPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  const db = new DatabaseSync(dbPath);
+
+  // Enable WAL mode for file-based databases for fast concurrency
+  if (dbPath !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL;');
+  }
+  db.exec('PRAGMA foreign_keys = ON;');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tickets (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT,
+      repo_url TEXT NOT NULL,
+      base_branch TEXT NOT NULL DEFAULT 'main',
+      target_branch TEXT NOT NULL,
+      budget_usd REAL NOT NULL DEFAULT 1.0,
+      timeout_minutes INTEGER NOT NULL DEFAULT 20,
+      agent TEXT NOT NULL DEFAULT 'pi',
+      model TEXT,
+      prompt TEXT,
+      status TEXT NOT NULL DEFAULT 'ready',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS runs (
+      id TEXT PRIMARY KEY,
+      ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+      state TEXT NOT NULL DEFAULT 'ready',
+      failure_reason TEXT,
+      container_id TEXT,
+      container_name TEXT,
+      ssh_port INTEGER,
+      ssh_private_key TEXT,
+      cost_usd REAL NOT NULL DEFAULT 0.0,
+      started_at TEXT,
+      finished_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id TEXT NOT NULL,
+      ticket_id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_credentials (
+      agent TEXT PRIMARY KEY,
+      provider TEXT,
+      config_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_runs_ticket_id ON runs(ticket_id);
+    CREATE INDEX IF NOT EXISTS idx_runs_state ON runs(state);
+    CREATE INDEX IF NOT EXISTS idx_events_run_id ON events(run_id);
+    CREATE INDEX IF NOT EXISTS idx_events_ticket_id ON events(ticket_id);
+  `);
+
+  return db;
+}
