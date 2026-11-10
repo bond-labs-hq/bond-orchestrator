@@ -1,11 +1,11 @@
 ---
 id: "2026-11-10-adjunto-a-la-sesion-de-herdr-del-contenedor-por-ssh-con-clave-efimera-por-run"
 title: "Adjunto a la sesión de herdr del contenedor por SSH con clave efímera por run"
-status: "proposed"
+status: "accepted"
 date: "2026-11-10"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "usuario, 2026-11-10, en conversación: «Rechazar API key, aceptar resto»"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

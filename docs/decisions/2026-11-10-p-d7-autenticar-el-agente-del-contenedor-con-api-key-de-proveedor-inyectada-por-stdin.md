@@ -1,11 +1,11 @@
 ---
 id: "2026-11-10-p-d7-autenticar-el-agente-del-contenedor-con-api-key-de-proveedor-inyectada-por-stdin"
 title: "P-D7: autenticar el agente del contenedor con API key de proveedor inyectada por stdin"
-status: "proposed"
+status: "rejected"
 date: "2026-11-10"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "usuario, 2026-11-10, en conversación: «Rechazar API key, aceptar resto»"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

@@ -1,11 +1,11 @@
 ---
 id: "2026-11-10-p-d8-el-token-de-github-llega-al-contenedor-por-stdin-de-docker-exec"
 title: "P-D8: el token de GitHub llega al contenedor por stdin de docker exec"
-status: "proposed"
+status: "accepted"
 date: "2026-11-10"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "usuario, 2026-11-10, en conversación: «Rechazar API key, aceptar resto»"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

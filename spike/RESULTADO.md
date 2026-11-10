@@ -5,21 +5,22 @@
 - Fecha: 2026-11-10. Ejecutado por: claude (Claude Code) en la máquina del usuario.
 - Coste de la prueba real: **0 USD** (presupuesto: 1 USD). El agente usó el proveedor autohospedado `llamaswap` (coste 0 en su configuración); no hubo llamadas a APIs de pago.
 
-## Veredicto: GO (con dos condiciones antes de cerrar P1)
+## Veredicto: GO (P0 aceptada el 2026-11-10)
 
-Los criterios 1 a 7 se cumplen con la red `host` de Docker. Herdr corre headless en el
-contenedor, el host se adjunta a su sesión por red local, un agente real completa una
-tarea en un repo clonado y el token no se filtra.
+Los criterios 1 a 7 se cumplen con la red `host` y con la red `bridge` de Docker. Herdr
+corre headless en el contenedor, el host se adjunta a su sesión por red local, un agente
+real completa una tarea en un repo clonado y el token no se filtra.
 
-Condiciones:
+Condiciones (cumplidas):
 
-1. **Repetir con red `bridge`.** En esta máquina Docker no puede crear la red bridge: el
-   kernel en ejecución (7.3.1) ya no tiene sus módulos instalados (solo 7.3.3) y falta
-   `veth` (`failed to add the host <=> sandbox pair interfaces: operation not supported`).
-   No es un fallo del spike, pero el aislamiento de red por run (criterio 1 de P1) no se
-   ha probado. Tras reiniciar: `SPIKE_NETWORK=bridge spike/run-spike.sh`.
-2. **Aceptar o cambiar P-D7 y P-D8.** El spike aplica las propuestas registradas abajo; siguen
-   `proposed` hasta que el usuario las acepte.
+1. **Repetir con red `bridge`.** Hecho tras reiniciar en el kernel 7.3.3 (con `veth`):
+   6/6 PASS, ver «Ejecución con red `bridge`» al final. Antes, el kernel en ejecución
+   (7.3.1) no tenía sus módulos y Docker fallaba con `failed to add the host <=> sandbox
+   pair interfaces: operation not supported`.
+2. **Aceptar o cambiar P-D7 y P-D8.** El usuario rechazó P-D7 (API key de proveedor:
+   contradice D7, credenciales sin API de pago) y aceptó P-D8 (token por stdin) y el
+   adjunto por SSH. El login de suscripción dentro del contenedor queda para el criterio 9
+   de P1; el criterio 3 de P0 se acepta con esa salvedad (usuario, 2026-11-10).
 
 ## Evidencia por criterio
 
@@ -54,7 +55,7 @@ al contenedor, que es lo que P-D7 quiere evitar. Para probar Claude con API key 
 que el usuario facilite una key; el script ya admite otro proveedor de pi
 (`SPIKE_PI_PROVIDER`, `SPIKE_PI_MODEL`).
 
-Decisiones registradas (todas `proposed`, pendientes de aceptación del usuario):
+Decisiones registradas (resueltas por el usuario el 2026-11-10: P-D7 `rejected`, P-D8 y adjunto por SSH `accepted`):
 
 - `docs/decisions/2026-11-10-p-d7-autenticar-el-agente-del-contenedor-con-api-key-de-proveedor-inyectada-por-stdin.md`
 - `docs/decisions/2026-11-10-p-d8-el-token-de-github-llega-al-contenedor-por-stdin-de-docker-exec.md`
@@ -166,4 +167,18 @@ de8c2efa14d6fcde3a58f8f39ff07dd8d88f634a5bd63c92648a3419d3e10332  spike/run-spik
 62f6d40f15b1455bcc52384614bf441a378ab0b71c656b5603267831d6691933  spike/spike-clone.sh
 ```
 
-Pendiente: repetir con `SPIKE_NETWORK=bridge` tras reiniciar.
+## Ejecución con red `bridge` (2026-11-10, tras reiniciar)
+
+`SPIKE_NETWORK=bridge spike/run-spike.sh` desde esta rama (`76aefc9`), kernel
+`7.3.3-1-cachyos`, salida 0, run `20261110T115152Z-6539`, imagen
+`sha256:888ff01ac9ab8de8ea0fe5fd3aacbab9ebf1845544ff3d5d02a17395506fd102` (la misma de la
+ejecución anterior). SSH publicado en `127.0.0.1:<puerto>` → `2222` del contenedor.
+
+- C1 PASS: herdr listo 667 ms tras `docker run`, healthcheck 45 ms, Docker `healthy`.
+- C2 PASS: `herdr --remote ssh://runner@127.0.0.1:<puerto>` adjunta por el puerto publicado.
+- C3 PASS: pi (`llamaswap/flash-halogen`) escribe `SPIKE_TASK.md` en 2,4 s.
+- C4 PASS: `inspect=0 logs=0 container_fs=0 image=0 git_config=0 proc_environ=0; mounts=0`.
+- C5 PASS: contenedor y directorio del run eliminados; sin `/tmp/herdr-remote-*`.
+- C6 PASS: token falso, clon con salida 3 y error claro, sin el token en la salida.
+
+Coste: 0 USD. Tras la ejecución, `docker ps -a --filter label=bond-spike=1` vacío.
