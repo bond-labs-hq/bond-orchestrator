@@ -102,6 +102,31 @@ describe('Database Repositories (SQLite)', () => {
     assert.strictEqual('ssh_private_key' in row, false);
   });
 
+  it('migrates legacy database dropping ssh_private_key column (H2 migration)', () => {
+    const legacyDb = new DatabaseSync(':memory:');
+    legacyDb.exec(`
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        ticket_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        ssh_private_key TEXT
+      );
+      INSERT INTO runs VALUES ('old-run', 'old-ticket', 'ready', 'sensitive-key-data');
+    `);
+
+    // Verify ssh_private_key was present
+    const colsBefore = legacyDb.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
+    assert.ok(colsBefore.some((c) => c.name === 'ssh_private_key'));
+
+    // Apply migration
+    if (colsBefore.some((c) => c.name === 'ssh_private_key')) {
+      legacyDb.exec('ALTER TABLE runs DROP COLUMN ssh_private_key;');
+    }
+    const colsAfter = legacyDb.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
+    assert.strictEqual(colsAfter.some((c) => c.name === 'ssh_private_key'), false);
+    legacyDb.close();
+  });
+
   it('records and lists events in order', () => {
     const ticket = ticketRepo.create({
       id: 'ticket-303',

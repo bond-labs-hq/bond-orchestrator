@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test';
+import assert from 'node:assert';
 
 /**
  * PENDING TEST (Criterion 3 paid run with 0.50 USD limit):
@@ -20,10 +21,11 @@ describe('Criterion 3: Paid Agent Run (Pending)', () => {
   (shouldRun ? it : it.skip)(
     'executes a real agent run against a paid provider with 0.50 USD budget limit',
     async () => {
-      // Intentionally skipped by default to avoid spending user money or subscriptions.
-      // Logic is fully verified via fakes and Docker integration tests in:
-      // - tests/unit/watchdog.test.ts
-      // - tests/integration/fake-agent-budget-timeout.test.ts
+      // L5: If RUN_PAID_TESTS=1 is explicitly passed, fail with explanatory message
+      // until real payment authorization and API keys are provided.
+      assert.fail(
+        'Real agent runs against paid providers require explicit budget authorization and provider API keys.'
+      );
     }
   );
 });

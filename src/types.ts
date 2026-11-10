@@ -18,6 +18,20 @@ export type FailureReason =
   | 'verification_failed'
   | 'orphaned_on_restart';
 
+export const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'opencode', 'copilot', 'crush', 'agy'] as const;
+export type SupportedAgent = (typeof SUPPORTED_AGENTS)[number];
+
+export function isValidAgent(agent: string): agent is SupportedAgent {
+  return (SUPPORTED_AGENTS as readonly string[]).includes(agent);
+}
+
+export function validateBranchName(name: string): boolean {
+  if (!name || typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (trimmed.startsWith('-') || trimmed.endsWith('/') || trimmed.includes('..')) return false;
+  return /^[a-zA-Z0-9_./-]+$/.test(trimmed);
+}
+
 export interface Ticket {
   id: string;
   title: string;
@@ -62,11 +76,20 @@ export interface Run {
   container_id?: string | null;
   container_name?: string | null;
   ssh_port?: number | null;
+  private_key_path?: string | null;
   cost_usd: number;
+  cleanup_pending?: boolean;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface SSHConnectionInfo {
+  host: string;
+  port: number;
+  user: string;
+  private_key_path: string;
 }
 
 export interface RunStateChangedPayload {

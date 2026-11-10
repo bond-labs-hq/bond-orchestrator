@@ -8,6 +8,7 @@ export interface AppConfig {
   host: string;
   dataDir: string;
   dbPath: string;
+  sshKeysDir: string;
   runnerImage: string;
   network: string;
   defaultTimeoutMinutes: number;
@@ -25,16 +26,11 @@ export interface AppConfig {
 
 export function getOrCreateAuthToken(dataDir: string): string {
   if (dataDir === ':memory:') {
-    return 'test-token-in-memory-mode';
+    return 'test-token-in-memory-mode-1234567890';
   }
+  // N8: Only apply mode 0700 if creating the directory; do not alter pre-existing dirs
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  } else {
-    try {
-      fs.chmodSync(dataDir, 0o700);
-    } catch {
-      // ignore chmod error if already restricted
-    }
   }
 
   const tokenPath = path.join(dataDir, 'token');
@@ -64,16 +60,27 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 
   const dbPath = overrides.dbPath || process.env.BOND_APP_DB_PATH || path.join(dataDir, 'bond-app.sqlite');
   const authToken = overrides.authToken || process.env.BOND_APP_AUTH_TOKEN || getOrCreateAuthToken(dataDir);
+
+  // N6: Token minimum length check
+  if (!authToken || authToken.length < 16) {
+    throw new Error('BOND_APP_AUTH_TOKEN must be at least 16 characters long for security (N6)');
+  }
+
+  // H3: Always compute instanceId from the resolved absolute dbPath
+  const resolvedDbPath = dbPath === ':memory:' ? ':memory:' : path.resolve(dbPath);
   const instanceId =
     overrides.instanceId ||
     process.env.BOND_APP_INSTANCE_ID ||
-    crypto.createHash('sha256').update(dbPath).digest('hex').slice(0, 12);
+    crypto.createHash('sha256').update(resolvedDbPath).digest('hex').slice(0, 12);
+
+  const sshKeysDir = path.join(dataDir === ':memory:' ? (process.env.XDG_RUNTIME_DIR || os.tmpdir()) : dataDir, 'ssh_keys');
 
   return {
     port: parseInt(process.env.BOND_APP_PORT || '3000', 10),
     host,
     dataDir,
     dbPath,
+    sshKeysDir,
     runnerImage: process.env.RUNNER_IMAGE || process.env.SPIKE_IMAGE || 'bond-app-spike:p0',
     network: process.env.RUNNER_NETWORK || 'bridge',
     defaultTimeoutMinutes: 20,

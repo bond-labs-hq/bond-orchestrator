@@ -13,13 +13,15 @@ import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
 
-describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3)', () => {
+describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3, N7)', () => {
   let orchestrator: Orchestrator;
   let dockerClient: DockerClient;
   const instanceId = `test-llama-${Date.now()}`;
+  let tempDir: string;
   let runId: string | null = null;
 
   before(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-llama-test-'));
     const db = initDatabase(':memory:');
     const ticketRepo = new TicketRepository(db);
     const runRepo = new RunRepository(db);
@@ -27,7 +29,7 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3)', (
     const settingsRepo = new SettingsRepository(db);
     const eventBus = new EventBus(eventRepo);
     dockerClient = new DockerClient();
-    const config = loadConfig({ dbPath: ':memory:', instanceId });
+    const config = loadConfig({ dbPath: ':memory:', dataDir: tempDir, instanceId });
 
     orchestrator = new Orchestrator(
       ticketRepo,
@@ -61,6 +63,11 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3)', (
       }
     }
     await orchestrator.stop();
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   });
 
   it('runs pi with llamaswap (0 USD) in an orchestrator container and completes a task', async () => {
@@ -72,7 +79,7 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3)', (
     const ticket = orchestrator.ticketRepo.create({
       id: 'ticket-llama-0usd',
       title: '0 USD Agent Task',
-      repo_url: 'https://github.com/jmanuelcorral/bond-app.git',
+      repo_url: 'https://github.com/org/repo.git',
       agent: 'pi',
       model: 'llamaswap/flash-halogen',
     });
@@ -80,7 +87,7 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3)', (
     const run = orchestrator.createRun(ticket.id);
     runId = run.id;
 
-    await orchestrator.startRun(run.id);
+    await orchestrator.startRun(run.id, { skipClone: true });
     const activeRun = orchestrator.runRepo.get(run.id)!;
     assert.strictEqual(activeRun.state, 'running');
     const containerName = activeRun.container_name!;

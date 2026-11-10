@@ -1,8 +1,9 @@
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { URL } from 'node:url';
+import crypto from 'node:crypto';
 import { Orchestrator } from '../core/orchestrator.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
-import type { CreateTicketInput, RunState } from '../types.ts';
+import { isValidAgent, type CreateTicketInput, type RunState } from '../types.ts';
 
 export function createServer(orchestrator: Orchestrator): Server {
   return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -40,16 +41,27 @@ export function createServer(orchestrator: Orchestrator): Server {
     const pathname = parsedUrl.pathname;
     const method = req.method?.toUpperCase();
 
-    // D13 & H1: Per-install Bearer token validation for API and SSE endpoints
+    // N6: Timing safe comparison
+    const safeCompare = (a: string, b: string): boolean => {
+      const bufA = Buffer.from(a);
+      const bufB = Buffer.from(b);
+      if (bufA.length !== bufB.length) return false;
+      return crypto.timingSafeEqual(bufA, bufB);
+    };
+
+    // N6: Deny-by-default authentication: only GET /health is unauthenticated
     const isHealthEndpoint = (pathname === '/health' || pathname === '/api/v1/health') && method === 'GET';
-    if (!isHealthEndpoint && (pathname.startsWith('/api/') || pathname.startsWith('/events'))) {
+    if (!isHealthEndpoint) {
       const authHeader = req.headers.authorization;
       const tokenFromHeader = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-      const tokenFromQuery = parsedUrl.searchParams.get('token');
+
+      // N6: Query parameter token is strictly restricted to SSE streams (/events)
+      const isSseStream = pathname === '/api/v1/events' || pathname === '/events';
+      const tokenFromQuery = isSseStream ? parsedUrl.searchParams.get('token') : null;
       const providedToken = tokenFromHeader || tokenFromQuery;
 
-      if (!providedToken || providedToken !== orchestrator.config.authToken) {
-        sendJson(401, { error: 'Unauthorized: valid Bearer token required (D13)' });
+      if (!providedToken || !safeCompare(providedToken, orchestrator.config.authToken)) {
+        sendJson(401, { error: 'Unauthorized: valid Bearer token required (D13, N6)' });
         return;
       }
     }
@@ -215,8 +227,13 @@ export function createServer(orchestrator: Orchestrator): Server {
         }
         const body = await readJson();
         const githubToken = body.github_token ? String(body.github_token) : undefined;
-        const run = await orchestrator.startRun(runId, { githubToken });
-        sendJson(200, run);
+        const allowExistingRemoteBranch = Boolean(body.allow_existing_remote_branch);
+        try {
+          const run = await orchestrator.startRun(runId, { githubToken, allowExistingRemoteBranch });
+          sendJson(200, run);
+        } catch (err: unknown) {
+          sendJson(400, { error: (err as Error).message });
+        }
         return;
       }
 
@@ -273,7 +290,7 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
-      // D13 & H1: SSH connection info returns only connection details, never private key
+      // D13 & D15: SSH connection info returns path to 0600 keyfile, never private key bytes
       const runSshMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/ssh$/);
       if (runSshMatch && method === 'GET') {
         const runId = runSshMatch[1];
@@ -286,6 +303,7 @@ export function createServer(orchestrator: Orchestrator): Server {
           host: '127.0.0.1',
           port: run.ssh_port,
           user: 'runner',
+          private_key_path: run.private_key_path || null,
         });
         return;
       }
@@ -320,6 +338,10 @@ export function createServer(orchestrator: Orchestrator): Server {
           return;
         }
         if (method === 'PUT') {
+          if (!isValidAgent(agent)) {
+            sendJson(400, { error: `Invalid agent '${agent}' (N8)` });
+            return;
+          }
           const body = await readJson();
           const configJson = String(body.config_json || '');
           const provider = body.provider ? String(body.provider) : undefined;

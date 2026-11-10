@@ -1,13 +1,19 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
 import { RunRepository } from '../../src/db/run-repo.ts';
 import { EventRepository } from '../../src/db/event-repo.ts';
+import { SettingsRepository } from '../../src/db/settings-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Watchdog } from '../../src/core/watchdog.ts';
+import { Orchestrator } from '../../src/core/orchestrator.ts';
+import { loadConfig } from '../../src/config.ts';
 
 class MockDockerClient extends DockerClient {
   public stoppedContainers: string[] = [];
@@ -18,23 +24,46 @@ class MockDockerClient extends DockerClient {
   }
 }
 
-describe('Watchdog (Criteria 3 & 4)', () => {
+describe('Watchdog (Criteria 3 & 4, N2)', () => {
   let db: DatabaseSync;
   let ticketRepo: TicketRepository;
   let runRepo: RunRepository;
   let eventRepo: EventRepository;
   let eventBus: EventBus;
+  let settingsRepo: SettingsRepository;
   let mockDocker: MockDockerClient;
+  let orchestrator: Orchestrator;
   let watchdog: Watchdog;
+  let tempDir: string;
 
   beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-wd-test-'));
     db = initDatabase(':memory:');
     ticketRepo = new TicketRepository(db);
     runRepo = new RunRepository(db);
     eventRepo = new EventRepository(db);
     eventBus = new EventBus(eventRepo);
+    settingsRepo = new SettingsRepository(db);
     mockDocker = new MockDockerClient();
-    watchdog = new Watchdog(runRepo, ticketRepo, eventBus, mockDocker, 100);
+    const config = loadConfig({ dbPath: ':memory:', dataDir: tempDir });
+
+    orchestrator = new Orchestrator(
+      ticketRepo,
+      runRepo,
+      settingsRepo,
+      eventBus,
+      mockDocker,
+      config
+    );
+    watchdog = orchestrator.watchdog;
+  });
+
+  afterEach(() => {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   });
 
   it('terminates a run and removes container when budget_usd is exceeded (Criterion 3)', async () => {
@@ -104,6 +133,39 @@ describe('Watchdog (Criteria 3 & 4)', () => {
     const stateEvent = events.find((e) => e.type === 'run.state_changed');
     assert.ok(stateEvent);
     assert.strictEqual((stateEvent.payload as { reason: string }).reason, 'timeout');
+  });
+
+  it('guards against concurrent sweeps and duplicate terminations (N2)', async () => {
+    const ticket = ticketRepo.create({
+      id: 'ticket-race',
+      title: 'Race check',
+      repo_url: 'https://github.com/org/repo.git',
+      budget_usd: 0.5,
+    });
+
+    const run = runRepo.create(ticket.id, 'run-race');
+    runRepo.update(run.id, {
+      state: 'running',
+      container_name: 'bond-app-run-race',
+      started_at: new Date().toISOString(),
+      cost_usd: 0.60,
+    });
+
+    // Run 3 concurrent sweeps on the same run
+    const results = await Promise.all([
+      watchdog.checkRun(run.id),
+      watchdog.checkRun(run.id),
+      watchdog.checkRun(run.id),
+    ]);
+
+    // Exactly one sweep triggers termination
+    const triggeredCount = results.filter((r) => r === true).length;
+    assert.strictEqual(triggeredCount, 1);
+
+    // Only one state_changed event emitted
+    const events = eventRepo.list({ runId: run.id });
+    const stateEvents = events.filter((e) => e.type === 'run.state_changed');
+    assert.strictEqual(stateEvents.length, 1);
   });
 
   it('does not terminate a run within budget and time bounds', async () => {

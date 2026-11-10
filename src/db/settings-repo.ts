@@ -1,14 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { AgentCredential } from '../types.ts';
-
-export interface AgentCredentialSummary {
-  agent: string;
-  provider?: string;
-  configured: boolean;
-  updated_at?: string;
-}
-
-const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'opencode', 'copilot', 'crush', 'agy'];
+import { SUPPORTED_AGENTS, isValidAgent, type AgentCredential, type AgentCredentialSummary } from '../types.ts';
 
 export class SettingsRepository {
   private db: DatabaseSync;
@@ -18,6 +9,10 @@ export class SettingsRepository {
   }
 
   setCredential(agent: string, configJson: string, provider?: string): AgentCredential {
+    if (!isValidAgent(agent)) {
+      throw new Error(`Invalid agent '${agent}'. Supported agents are: ${SUPPORTED_AGENTS.join(', ')}`);
+    }
+
     const now = new Date().toISOString();
     const stmt = this.db.prepare(`
       INSERT INTO agent_credentials (agent, provider, config_json, updated_at)

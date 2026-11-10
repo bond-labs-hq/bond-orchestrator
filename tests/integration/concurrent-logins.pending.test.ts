@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test';
+import assert from 'node:assert';
 
 /**
  * PENDING TEST (Criterion 9 - Three concurrent runs with real agent login):
@@ -24,11 +25,11 @@ describe('Criterion 9: Concurrent Agent Logins (Pending)', () => {
   (shouldRun ? it : it.skip)(
     'executes three concurrent runs sharing subscription credentials via per-run copies without session revocation',
     async () => {
-      // Intentionally skipped by default to avoid spending user subscriptions.
-      // Logic for multi-run container isolation, bridge networks, and separate per-run
-      // credential copies is fully verified via fakes and Docker integration tests in:
-      // - tests/integration/multi-run-isolation.test.ts
-      // - tests/integration/secrets-isolation.test.ts
+      // L5: If RUN_SUBSCRIPTION_TESTS=1 is explicitly passed, fail with explanatory message
+      // until real subscription credentials and accounts are provided.
+      assert.fail(
+        'Concurrent agent subscription runs require real subscription accounts and are pending explicit authorization.'
+      );
     }
   );
 });

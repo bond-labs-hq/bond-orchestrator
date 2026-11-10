@@ -1,29 +1,27 @@
-import { RunRepository } from '../db/run-repo.ts';
-import { TicketRepository } from '../db/ticket-repo.ts';
-import { EventBus } from '../sse/event-bus.ts';
-import { DockerClient } from '../runner/docker-client.ts';
-import { validateTransition } from './state-machine.ts';
+import type { RunRepository } from '../db/run-repo.ts';
+import type { TicketRepository } from '../db/ticket-repo.ts';
+import type { Orchestrator } from './orchestrator.ts';
 
 export class Watchdog {
   private timer: NodeJS.Timeout | null = null;
   private runRepo: RunRepository;
   private ticketRepo: TicketRepository;
-  private eventBus: EventBus;
-  private dockerClient: DockerClient;
+  private orchestrator: Orchestrator | null = null;
   private intervalMs: number;
+  private inFlightChecks = new Set<string>();
 
   constructor(
     runRepo: RunRepository,
     ticketRepo: TicketRepository,
-    eventBus: EventBus,
-    dockerClient: DockerClient,
     intervalMs: number = 1000
   ) {
     this.runRepo = runRepo;
     this.ticketRepo = ticketRepo;
-    this.eventBus = eventBus;
-    this.dockerClient = dockerClient;
     this.intervalMs = intervalMs;
+  }
+
+  setOrchestrator(orchestrator: Orchestrator): void {
+    this.orchestrator = orchestrator;
   }
 
   start(): void {
@@ -43,32 +41,47 @@ export class Watchdog {
   }
 
   async checkRun(runId: string): Promise<boolean> {
-    const run = this.runRepo.get(runId);
-    // H4: Check running, verifying, queued and blocked runs
-    if (!run || (run.state !== 'running' && run.state !== 'verifying' && run.state !== 'queued' && run.state !== 'blocked')) {
+    if (this.inFlightChecks.has(runId)) {
       return false;
     }
+    this.inFlightChecks.add(runId);
 
-    const ticket = this.ticketRepo.get(run.ticket_id);
-    if (!ticket) return false;
+    try {
+      const run = this.runRepo.get(runId);
+      // H4: Check running, verifying, queued and blocked runs
+      if (
+        !run ||
+        (run.state !== 'running' &&
+          run.state !== 'verifying' &&
+          run.state !== 'queued' &&
+          run.state !== 'blocked')
+      ) {
+        return false;
+      }
 
-    // 1. Budget check (Criterion 3)
-    if (ticket.budget_usd > 0 && run.cost_usd > ticket.budget_usd) {
-      await this.terminateRun(run.id, run.ticket_id, 'budget_exceeded', run.container_name);
-      return true;
-    }
+      const ticket = this.ticketRepo.get(run.ticket_id);
+      if (!ticket) return false;
 
-    // 2. Timeout check (Criterion 4)
-    if (run.started_at && ticket.timeout_minutes > 0) {
-      const elapsedMs = Date.now() - new Date(run.started_at).getTime();
-      const timeoutMs = ticket.timeout_minutes * 60 * 1000;
-      if (elapsedMs > timeoutMs) {
-        await this.terminateRun(run.id, run.ticket_id, 'timeout', run.container_name);
+      // 1. Budget check (Criterion 3)
+      if (ticket.budget_usd > 0 && run.cost_usd > ticket.budget_usd) {
+        await this.terminateViaOrchestrator(run.id, 'budget_exceeded');
         return true;
       }
-    }
 
-    return false;
+      // 2. Timeout check (Criterion 4)
+      if (run.started_at && ticket.timeout_minutes > 0) {
+        const elapsedMs = Date.now() - new Date(run.started_at).getTime();
+        const timeoutMs = ticket.timeout_minutes * 60 * 1000;
+        if (elapsedMs > timeoutMs) {
+          await this.terminateViaOrchestrator(run.id, 'timeout');
+          return true;
+        }
+      }
+
+      return false;
+    } finally {
+      this.inFlightChecks.delete(runId);
+    }
   }
 
   async checkAllActiveRuns(): Promise<void> {
@@ -78,50 +91,26 @@ export class Watchdog {
     }
   }
 
-  private async terminateRun(
+  /**
+   * N2: Delegate termination to orchestrator's shared terminateRun path,
+   * ensuring keyfile erase (H2, D15), state machine checks, atomic updates and event deduplication.
+   */
+  private async terminateViaOrchestrator(
     runId: string,
-    ticketId: string,
-    reason: 'budget_exceeded' | 'timeout',
-    containerName?: string | null
+    reason: 'budget_exceeded' | 'timeout'
   ): Promise<void> {
-    const run = this.runRepo.get(runId);
-    if (!run) return;
-
-    try {
-      validateTransition(run.state, 'failed');
-    } catch {
-      return;
+    if (this.orchestrator) {
+      await this.orchestrator.terminateRun(runId, 'failed', reason);
+    } else {
+      // Fallback if standalone watchdog test without orchestrator
+      const run = this.runRepo.get(runId);
+      if (!run || run.state === 'failed' || run.state === 'pr_ready') return;
+      this.runRepo.update(runId, {
+        state: 'failed',
+        failure_reason: reason,
+        finished_at: new Date().toISOString(),
+      });
+      this.ticketRepo.updateStatus(run.ticket_id, 'failed');
     }
-
-    const oldState = run.state;
-
-    // M3, M4: Stop and remove container first before marking failed in DB
-    const cName = containerName || `bond-app-${runId}`;
-    const nName = `bond-net-${runId}`;
-    try {
-      await this.dockerClient.stopAndRemoveContainer(cName, nName);
-    } catch (err: unknown) {
-      const e = err as { stderr?: string; message?: string };
-      const msg = (e.stderr || e.message || '').toLowerCase();
-      if (!msg.includes('no such container') && !msg.includes('not found')) {
-        throw err;
-      }
-    }
-
-    this.runRepo.update(runId, {
-      state: 'failed',
-      failure_reason: reason,
-      finished_at: new Date().toISOString(),
-    });
-    this.ticketRepo.updateStatus(ticketId, 'failed');
-
-    this.eventBus.publish(runId, ticketId, 'run.state_changed', {
-      run_id: runId,
-      ticket_id: ticketId,
-      old_state: oldState,
-      new_state: 'failed',
-      reason,
-      timestamp: Date.now(),
-    });
   }
 }

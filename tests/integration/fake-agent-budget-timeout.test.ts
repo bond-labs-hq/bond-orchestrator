@@ -1,5 +1,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
@@ -11,12 +14,14 @@ import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
 
-describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H3)', () => {
+describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H3, N7)', () => {
   let orchestrator: Orchestrator;
   let dockerClient: DockerClient;
   const instanceId = `test-bto-${Date.now()}`;
+  let tempDir: string;
 
   before(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-bto-test-'));
     const db = initDatabase(':memory:');
     const ticketRepo = new TicketRepository(db);
     const runRepo = new RunRepository(db);
@@ -24,7 +29,7 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H
     const settingsRepo = new SettingsRepository(db);
     const eventBus = new EventBus(eventRepo);
     dockerClient = new DockerClient();
-    const config = loadConfig({ dbPath: ':memory:', instanceId });
+    const config = loadConfig({ dbPath: ':memory:', dataDir: tempDir, instanceId });
 
     orchestrator = new Orchestrator(
       ticketRepo,
@@ -38,18 +43,23 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H
 
   after(async () => {
     await orchestrator.stop();
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   });
 
   it('kills and removes container when budget is exceeded in real container (Criterion 3)', async () => {
     const ticket = orchestrator.ticketRepo.create({
       id: 'ticket-budget-real',
       title: 'Budget real test',
-      repo_url: 'https://github.com/jmanuelcorral/bond-app.git',
+      repo_url: 'https://github.com/org/repo.git',
       budget_usd: 0.1,
     });
 
     const run = orchestrator.createRun(ticket.id);
-    await orchestrator.startRun(run.id);
+    await orchestrator.startRun(run.id, { skipClone: true });
 
     const activeRun = orchestrator.runRepo.get(run.id)!;
     assert.strictEqual(activeRun.state, 'running');
@@ -84,12 +94,12 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H
     const ticket = orchestrator.ticketRepo.create({
       id: 'ticket-timeout-real',
       title: 'Timeout real test',
-      repo_url: 'https://github.com/jmanuelcorral/bond-app.git',
+      repo_url: 'https://github.com/org/repo.git',
       timeout_minutes: 5,
     });
 
     const run = orchestrator.createRun(ticket.id);
-    await orchestrator.startRun(run.id);
+    await orchestrator.startRun(run.id, { skipClone: true });
 
     const activeRun = orchestrator.runRepo.get(run.id)!;
     const containerName = activeRun.container_name!;

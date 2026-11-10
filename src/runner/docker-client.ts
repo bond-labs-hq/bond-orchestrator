@@ -14,6 +14,7 @@ export interface ContainerStartOptions {
   memory?: string;
   pidsLimit?: number;
   securityProfile?: boolean;
+  extraMounts?: string[];
 }
 
 export interface ContainerInfo {
@@ -166,6 +167,12 @@ export class DockerClient {
     const pidsLimit = options.pidsLimit ?? 200;
 
     args.push(`--cpus=${cpus}`, `--memory=${memory}`, `--pids-limit=${pidsLimit}`);
+
+    if (options.extraMounts) {
+      for (const m of options.extraMounts) {
+        args.push('-v', m);
+      }
+    }
 
     // Ephemeral SSH environment
     args.push(
@@ -367,6 +374,18 @@ export class DockerClient {
 
       return { id, name, status, runId, ticketId, instanceId: instId };
     });
+  }
+
+  async updateAuthorizedKeys(containerName: string, publicKey: string): Promise<void> {
+    const res = await this.injectStdin(
+      containerName,
+      ['sh', '-c', 'mkdir -p /home/runner/.ssh && chmod 700 /home/runner/.ssh && cat > /home/runner/.ssh/authorized_keys && chmod 600 /home/runner/.ssh/authorized_keys'],
+      publicKey,
+      'runner'
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(`Failed to update authorized_keys in container '${containerName}': ${res.stderr}`);
+    }
   }
 
   async inspectContainer(containerName: string): Promise<Record<string, unknown> | null> {

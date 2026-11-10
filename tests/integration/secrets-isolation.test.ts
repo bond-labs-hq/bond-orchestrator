@@ -2,6 +2,9 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
 import { RunRepository } from '../../src/db/run-repo.ts';
@@ -14,18 +17,27 @@ import { loadConfig } from '../../src/config.ts';
 
 const execFileAsync = promisify(execFile);
 
-describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8)', () => {
+describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8, N7)', () => {
   let orchestrator: Orchestrator;
   let dockerClient: DockerClient;
+  let tempDir: string;
   const instanceId = `test-sec-${Date.now()}`;
-  const config = loadConfig({ instanceId });
+  let config: ReturnType<typeof loadConfig>;
   let runId: string;
   let containerName: string;
 
   const dummySecret = 'super-secret-provider-key-987654321';
   const fakeToken = 'ghp_fakegithubpatsecretneverleaks12345';
+  let cloneResult: { stdout: string; stderr: string; exitCode: number };
 
   before(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-sec-'));
+    config = loadConfig({
+      dataDir: tempDir,
+      dbPath: ':memory:',
+      instanceId,
+    });
+
     const db = initDatabase(':memory:');
     const ticketRepo = new TicketRepository(db);
     const runRepo = new RunRepository(db);
@@ -53,24 +65,39 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     const ticket = ticketRepo.create({
       id: 'ticket-sec-iso',
       title: 'Secrets test',
-      repo_url: 'https://github.com/org/repo.git',
+      repo_url: 'https://github.com/org/offline-repo.git',
       agent: 'pi',
     });
 
     const run = orchestrator.createRun(ticket.id);
     runId = run.id;
 
-    // Start run: orchestrator creates container, injects agent credential via stdin
-    await orchestrator.startRun(run.id);
+    // Start run with skipClone so we can test spike-clone directly offline
+    await orchestrator.startRun(run.id, { skipClone: true });
 
     const activeRun = orchestrator.runRepo.get(run.id)!;
     containerName = activeRun.container_name!;
     assert.ok(containerName);
 
-    // Also drive fakeToken via spike-clone on stdin to test clone credential helper
-    await dockerClient.injectStdin(
+    // Setup an offline bare git repository inside container and redirect via insteadOf (M8, N7)
+    await dockerClient.exec(containerName, [
+      'sh',
+      '-c',
+      'mkdir -p /workspace/test.git && cd /workspace/test.git && git init --bare && git config --system url."/workspace/test.git".insteadOf "https://github.com/org/offline-repo.git"',
+    ]);
+
+    // Drive fakeToken through spike-clone on stdin completely offline (M8, N7)
+    cloneResult = await dockerClient.injectStdin(
       containerName,
-      ['sh', '-c', 'if [ "$1" = "--" ]; then shift; fi; exec spike-clone "$@"', '--', '--', 'https://github.com/org/nonexistent.git', '/workspace/bad'],
+      [
+        'sh',
+        '-c',
+        'if [ "$1" = "--" ]; then shift; fi; exec spike-clone "$@"',
+        '--',
+        '--',
+        'https://github.com/org/offline-repo.git',
+        '/workspace/cloned',
+      ],
       fakeToken
     );
   });
@@ -80,6 +107,23 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
       await orchestrator.cancelRun(runId);
     }
     await orchestrator.stop();
+    if (tempDir && fs.existsSync(tempDir)) {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('asserts spike-clone succeeded and output does not leak fakeToken (M8, N7)', () => {
+    assert.strictEqual(cloneResult.exitCode, 0, `Clone failed: ${cloneResult.stderr}`);
+    assert.strictEqual(
+      cloneResult.stdout.includes(fakeToken),
+      false,
+      'fakeToken must not appear in spike-clone stdout'
+    );
+    assert.strictEqual(
+      cloneResult.stderr.includes(fakeToken),
+      false,
+      'fakeToken must not appear in spike-clone stderr'
+    );
   });
 
   it('verifies resource limits are applied to container (M2)', async () => {
@@ -146,12 +190,11 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
       '/home/runner/.pi/agent/models.json',
     ]);
     assert.strictEqual(statRes.exitCode, 0);
-    // Mode should be 600 or 700 with owner runner
     assert.ok(statRes.stdout.includes('runner'), 'File must be owned by runner');
     assert.ok(statRes.stdout.startsWith('600') || statRes.stdout.startsWith('700'));
   });
 
-  it('verifies secrets do NOT leak in inspect, docker logs, proc, cmdline, or image history (Criterion 10, M8)', async () => {
+  it('verifies secrets do NOT leak in inspect, docker logs, proc, cmdline, filesystem grep, or image history (Criterion 10, M8, N7)', async () => {
     // 1. Check docker inspect
     const inspect = await dockerClient.inspectContainer(containerName);
     assert.ok(inspect);
@@ -192,7 +235,37 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     assert.strictEqual(procCmd.stdout.includes(dummySecret), false, 'dummySecret must not appear in /proc/*/cmdline');
     assert.strictEqual(procCmd.stdout.includes(fakeToken), false, 'fakeToken must not appear in /proc/*/cmdline');
 
-    // 6. Check docker history
+    // 6. Check filesystem grep for fakeToken (N7: must not be stored anywhere on container disk)
+    const grepTokenRes = await dockerClient.exec(containerName, [
+      'sh',
+      '-c',
+      `grep -r "${fakeToken}" /workspace /tmp /home/runner /var/log 2>/dev/null || true`,
+    ]);
+    assert.strictEqual(
+      grepTokenRes.stdout.trim(),
+      '',
+      'fakeToken must not be found anywhere on container filesystem (N7)'
+    );
+
+    // 7. Check filesystem grep for dummySecret (N7: must only exist in models.json)
+    const grepSecretRes = await dockerClient.exec(containerName, [
+      'sh',
+      '-c',
+      `grep -rn "${dummySecret}" /workspace /tmp /home/runner /var/log 2>/dev/null || true`,
+    ]);
+    const secretOccurrences = grepSecretRes.stdout.trim().split('\n').filter(Boolean);
+    assert.ok(
+      secretOccurrences.length > 0,
+      'dummySecret must exist in models.json'
+    );
+    for (const occ of secretOccurrences) {
+      assert.ok(
+        occ.includes('/home/runner/.pi/agent/models.json'),
+        `dummySecret appeared in unexpected file: ${occ}`
+      );
+    }
+
+    // 8. Check docker history
     const { stdout: histOut } = await execFileAsync('docker', ['history', config.runnerImage]);
     assert.strictEqual(histOut.includes(dummySecret), false, 'dummySecret must not appear in docker history');
     assert.strictEqual(histOut.includes(fakeToken), false, 'fakeToken must not appear in docker history');

@@ -4,15 +4,10 @@ import path from 'node:path';
 
 export function initDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
-    const dir = path.dirname(dbPath);
+    const dir = path.dirname(path.resolve(dbPath));
+    // N8: Only create with 0700 if directory does not exist yet; never chmod pre-existing directories
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    } else {
-      try {
-        fs.chmodSync(dir, 0o700);
-      } catch {
-        // ignore
-      }
     }
   }
 
@@ -59,7 +54,9 @@ export function initDatabase(dbPath: string): DatabaseSync {
       container_id TEXT,
       container_name TEXT,
       ssh_port INTEGER,
+      private_key_path TEXT,
       cost_usd REAL NOT NULL DEFAULT 0.0,
+      cleanup_pending INTEGER NOT NULL DEFAULT 0,
       started_at TEXT,
       finished_at TEXT,
       created_at TEXT NOT NULL,
@@ -87,6 +84,25 @@ export function initDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_events_run_id ON events(run_id);
     CREATE INDEX IF NOT EXISTS idx_events_ticket_id ON events(ticket_id);
   `);
+
+  // H2 migration & schema updates on pre-existing database files
+  try {
+    const cols = db.prepare('PRAGMA table_info(runs)').all() as unknown as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+
+    // Drop legacy ssh_private_key column if it exists in an older database
+    if (colNames.has('ssh_private_key')) {
+      db.exec('ALTER TABLE runs DROP COLUMN ssh_private_key;');
+    }
+    if (!colNames.has('private_key_path')) {
+      db.exec('ALTER TABLE runs ADD COLUMN private_key_path TEXT;');
+    }
+    if (!colNames.has('cleanup_pending')) {
+      db.exec('ALTER TABLE runs ADD COLUMN cleanup_pending INTEGER NOT NULL DEFAULT 0;');
+    }
+  } catch {
+    // Migration check failsafe
+  }
 
   return db;
 }

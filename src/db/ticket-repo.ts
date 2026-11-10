@@ -1,6 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { validateGitHubUrl, type Ticket, type CreateTicketInput, type RunState } from '../types.ts';
+import {
+  validateGitHubUrl,
+  isValidAgent,
+  validateBranchName,
+  type Ticket,
+  type CreateTicketInput,
+  type RunState,
+} from '../types.ts';
 
 export class TicketRepository {
   private db: DatabaseSync;
@@ -23,7 +30,11 @@ export class TicketRepository {
     const baseBranch = input.base_branch || 'main';
     const targetBranch = input.target_branch || `feat/${id}`;
 
-    if (targetBranch.startsWith('-') || !/^[a-zA-Z0-9_./-]+$/.test(targetBranch)) {
+    if (!validateBranchName(baseBranch)) {
+      throw new Error(`Invalid base_branch '${baseBranch}'`);
+    }
+
+    if (!validateBranchName(targetBranch)) {
       throw new Error(`Invalid target_branch '${targetBranch}'`);
     }
 
@@ -38,6 +49,10 @@ export class TicketRepository {
     }
 
     const agent = input.agent || 'pi';
+    if (!isValidAgent(agent)) {
+      throw new Error(`Invalid agent '${agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
+    }
+
     const status: RunState = 'ready';
 
     const stmt = this.db.prepare(`
@@ -92,6 +107,15 @@ export class TicketRepository {
 
     if (updates.repo_url !== undefined && !validateGitHubUrl(updates.repo_url)) {
       throw new Error(`Invalid repo_url '${updates.repo_url}'`);
+    }
+    if (updates.agent !== undefined && !isValidAgent(updates.agent)) {
+      throw new Error(`Invalid agent '${updates.agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
+    }
+    if (updates.target_branch !== undefined && !validateBranchName(updates.target_branch)) {
+      throw new Error(`Invalid target_branch '${updates.target_branch}'`);
+    }
+    if (updates.base_branch !== undefined && !validateBranchName(updates.base_branch)) {
+      throw new Error(`Invalid base_branch '${updates.base_branch}'`);
     }
     if (updates.budget_usd !== undefined) {
       const b = Number(updates.budget_usd);

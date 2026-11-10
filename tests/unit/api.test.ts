@@ -1,6 +1,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import http, { Server } from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
@@ -27,8 +30,10 @@ describe('HTTP REST API & SSE', () => {
   let port: number;
   let baseUrl: string;
   let orchestrator: Orchestrator;
+  let tempDir: string;
 
   before(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-api-test-'));
     const db = initDatabase(':memory:');
     const ticketRepo = new TicketRepository(db);
     const runRepo = new RunRepository(db);
@@ -36,7 +41,7 @@ describe('HTTP REST API & SSE', () => {
     const settingsRepo = new SettingsRepository(db);
     const eventBus = new EventBus(eventRepo);
     const mockDocker = new MockDockerClient();
-    const config = loadConfig({ dbPath: ':memory:' });
+    const config = loadConfig({ dbPath: ':memory:', dataDir: tempDir });
 
     orchestrator = new Orchestrator(
       ticketRepo,
@@ -61,6 +66,11 @@ describe('HTTP REST API & SSE', () => {
 
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   });
 
   const request = async (
@@ -118,6 +128,19 @@ describe('HTTP REST API & SSE', () => {
     assert.ok(res.body.error.includes('Bearer token required'));
   });
 
+  it('denies by default any unknown route without auth token (N6)', async () => {
+    const res = await request('/some/random/path', { headers: { Authorization: '' } });
+    assert.strictEqual(res.status, 401);
+  });
+
+  it('rejects ?token= query parameter on non-SSE routes (N6)', async () => {
+    const res = await request(`/api/v1/tickets?token=${orchestrator.config.authToken}`, {
+      headers: { Authorization: '' },
+    });
+    assert.strictEqual(res.status, 401);
+    assert.ok(res.body.error.includes('Bearer token required'));
+  });
+
   it('rejects requests with invalid Host header (D13 Host check)', async () => {
     const res = await request('/health', { headers: { Host: 'evil.attacker.com' } });
     assert.strictEqual(res.status, 403);
@@ -168,6 +191,24 @@ describe('HTTP REST API & SSE', () => {
     const getRes = await request(`/api/v1/tickets/${ticketId}`);
     assert.strictEqual(getRes.status, 200);
     assert.strictEqual(getRes.body.id, ticketId);
+  });
+
+  it('validates PATCH /tickets/:id and rejects invalid target_branch (M10, N8)', async () => {
+    const createRes = await request('/api/v1/tickets', {
+      method: 'POST',
+      body: {
+        title: 'Patch validation ticket',
+        repo_url: 'https://github.com/org/repo.git',
+      },
+    });
+    const ticketId = createRes.body.id;
+
+    const patchRes = await request(`/api/v1/tickets/${ticketId}`, {
+      method: 'PATCH',
+      body: { target_branch: '-invalid-branch' },
+    });
+    assert.strictEqual(patchRes.status, 400);
+    assert.ok(patchRes.body.error.includes('Invalid target_branch'));
   });
 
   it('creates runs and executes valid state transitions', async () => {
@@ -276,11 +317,18 @@ describe('HTTP REST API & SSE', () => {
     assert.ok(typeof res.body.durationMs === 'number');
   });
 
-  it('manages settings and agent credentials safely returning summaries only (D13, D7)', async () => {
+  it('manages settings and agent credentials safely returning summaries only and validates agent (D13, D7, N8)', async () => {
     const listBefore = await request('/api/v1/settings/credentials');
     assert.strictEqual(listBefore.status, 200);
     const piBefore = listBefore.body.find((a: any) => a.agent === 'pi');
     assert.strictEqual(piBefore.configured, false);
+
+    // N8: Reject unsupported agent
+    const badPut = await request('/api/v1/settings/credentials/unsupported_agent_xyz', {
+      method: 'PUT',
+      body: { config_json: '{}' },
+    });
+    assert.strictEqual(badPut.status, 400);
 
     const putRes = await request('/api/v1/settings/credentials/pi', {
       method: 'PUT',
@@ -291,14 +339,14 @@ describe('HTTP REST API & SSE', () => {
     });
     assert.strictEqual(putRes.status, 200);
     assert.strictEqual(putRes.body.configured, true);
-    assert.strictEqual(putRes.body.config_json, undefined); // D13: never exposes clear config_json
+    assert.strictEqual(putRes.body.config_json, undefined);
 
     const getRes = await request('/api/v1/settings/credentials/pi');
     assert.strictEqual(getRes.status, 200);
     assert.strictEqual(getRes.body.agent, 'pi');
     assert.strictEqual(getRes.body.provider, 'llamaswap');
     assert.strictEqual(getRes.body.configured, true);
-    assert.strictEqual(getRes.body.config_json, undefined); // D13: returns summary only
+    assert.strictEqual(getRes.body.config_json, undefined);
 
     const listAfter = await request('/api/v1/settings/credentials');
     const piAfter = listAfter.body.find((a: any) => a.agent === 'pi');
@@ -306,20 +354,24 @@ describe('HTTP REST API & SSE', () => {
     assert.strictEqual(piAfter.provider, 'llamaswap');
   });
 
-  it('ensures GET /api/v1/runs/:id/ssh returns connection info without private_key (D13, H1)', async () => {
+  it('ensures GET /api/v1/runs/:id/ssh returns connection info and private_key_path without private_key (D13, D15, H1, N5)', async () => {
     const ticket = orchestrator.ticketRepo.create({
       title: 'SSH endpoint test',
       repo_url: 'https://github.com/org/repo.git',
     });
     const run = orchestrator.createRun(ticket.id);
-    orchestrator.runRepo.update(run.id, { ssh_port: 2222 });
+    orchestrator.runRepo.update(run.id, {
+      ssh_port: 2222,
+      private_key_path: '/path/to/ssh_keys/run-test.id_ed25519',
+    });
 
     const res = await request(`/api/v1/runs/${run.id}/ssh`);
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.host, '127.0.0.1');
     assert.strictEqual(res.body.port, 2222);
     assert.strictEqual(res.body.user, 'runner');
-    assert.strictEqual(res.body.private_key, undefined); // D13: no private key returned
+    assert.strictEqual(res.body.private_key_path, '/path/to/ssh_keys/run-test.id_ed25519');
+    assert.strictEqual(res.body.private_key, undefined); // D13: never returns key bytes
   });
 
   it('rejects invalid cost updates (M10 negative)', async () => {
@@ -337,7 +389,7 @@ describe('HTTP REST API & SSE', () => {
     assert.ok(res.body.error.includes('non-negative finite number'));
   });
 
-  it('streams SSE events over GET /api/v1/events with token authentication', async () => {
+  it('streams SSE events over GET /api/v1/events with token query authentication (N6)', async () => {
     const eventPromise = new Promise<string>((resolve) => {
       const req = http.get(
         `${baseUrl}/api/v1/events?token=${orchestrator.config.authToken}`,
