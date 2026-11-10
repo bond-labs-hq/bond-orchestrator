@@ -3,6 +3,7 @@ import { URL } from 'node:url';
 import crypto from 'node:crypto';
 import { Orchestrator, ValidationError } from '../core/orchestrator.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
+import { boardCsp, boardScript, boardSecurityHeaders, boardStyles, renderBoardPage } from './board.ts';
 import { isValidAgent, type CreateTicketInput, type RunState } from '../types.ts';
 
 export function createServer(orchestrator: Orchestrator): Server {
@@ -40,6 +41,37 @@ export function createServer(orchestrator: Orchestrator): Server {
     const parsedUrl = new URL(req.url || '/', `http://${host}`);
     const pathname = parsedUrl.pathname;
     const method = req.method?.toUpperCase();
+
+    // D17: the board is served by the orchestrator on its own origin. These routes sit
+    // AFTER the loopback Host check (kept) and BEFORE the API token gate: the page itself
+    // is the only place the token is delivered to, same-origin only. No CORS headers are
+    // set for other origins here, so another origin cannot read the page or its token.
+    if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      const { html, nonce } = renderBoardPage(orchestrator.config);
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': boardCsp(nonce),
+        ...boardSecurityHeaders(),
+      });
+      res.end(html);
+      return;
+    }
+    if (method === 'GET' && pathname === '/board.js') {
+      res.writeHead(200, {
+        'Content-Type': 'text/javascript; charset=utf-8',
+        ...boardSecurityHeaders(),
+      });
+      res.end(boardScript());
+      return;
+    }
+    if (method === 'GET' && pathname === '/board.css') {
+      res.writeHead(200, {
+        'Content-Type': 'text/css; charset=utf-8',
+        ...boardSecurityHeaders(),
+      });
+      res.end(boardStyles());
+      return;
+    }
 
     // N6: Timing safe comparison
     const safeCompare = (a: string, b: string): boolean => {
@@ -366,6 +398,13 @@ export function createServer(orchestrator: Orchestrator): Server {
           sendJson(200, summary);
           return;
         }
+      }
+
+      // P2 criterion 7 (D7): rebuild the runner image without touching credentials.
+      if (pathname === '/api/v1/system/rebuild' && method === 'POST') {
+        const result = await orchestrator.rebuildRunnerImage();
+        sendJson(200, result);
+        return;
       }
 
       // Not found

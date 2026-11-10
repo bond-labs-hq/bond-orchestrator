@@ -12,6 +12,7 @@ Orquestador local y tablero para ejecutar tickets en hub-contenedores Docker con
 - Instalar: `npm ci --ignore-scripts`
 - Chequeo de tipos: `npm run typecheck`
 - Pruebas unitarias: `npm test`
+- Pruebas del tablero (página servida + API, sin navegador): `npm run test:ui`
 - Pruebas de integración (requieren Docker): `npm run test:integration`
 
 ## Qué no hacer

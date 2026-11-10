@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bond-app · tablero</title>
+<link rel="stylesheet" href="/board.css">
+</head>
+<body>
+<header>
+  <h1>bond-app</h1>
+  <span id="sse-status" class="status">conectando…</span>
+  <span class="spacer"></span>
+  <button id="btn-settings" type="button">Ajustes</button>
+</header>
+
+<section id="settings" hidden>
+  <div class="panel">
+    <h2>Ajustes</h2>
+
+    <h3>Credenciales de agentes (D7)</h3>
+    <p class="note">
+      La app muestra qué agentes tienen credencial. Añade o reemplaza la config de un
+      agente aquí (el mecanismo de login por suscripción se cierra en P-D7; todavía no
+      hay flujo de login real). El rebuild <strong>no</strong> renueva las credenciales:
+      si una caduca, renuévala en este formulario.
+    </p>
+    <div id="credentials"></div>
+
+    <h3>Imagen runner</h3>
+    <p class="note">
+      «Rebuild» reconstruye la imagen del runner con las versiones nuevas de bond, herdr
+      y los agentes. No toca las credenciales: nunca van dentro de la imagen (D7).
+    </p>
+    <button id="btn-rebuild" type="button">Rebuild</button>
+    <span id="rebuild-status" class="status"></span>
+  </div>
+</section>
+
+<main id="board" aria-label="Tablero de tickets"></main>
+
+<script nonce="__BOARD_CSP_NONCE__">window.__BOND_APP_TOKEN__ = __BOARD_TOKEN__;</script>
+<script nonce="__BOARD_CSP_NONCE__" src="/board.js"></script>
+</body>
+</html>

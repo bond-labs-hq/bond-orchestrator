@@ -16,6 +16,7 @@ import {
   sweepOrphanedSSHKeys,
 } from '../runner/ssh-keys.ts';
 import { validateTransition } from './state-machine.ts';
+import { rebuildRunnerImage as rebuildRunnerImageImpl } from '../runner/image-builder.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
@@ -61,6 +62,10 @@ export class Orchestrator {
   private inFlightTerminations = new Set<string>();
   private startingRuns = new Set<string>();
   private isReconciling = false;
+  // N-1 (P1 debt): strikes per run for consecutive periodic sweeps with the container not Up.
+  private missingContainerStrikes = new Map<string, number>();
+  // P2 criterion 7: guard against concurrent image rebuilds.
+  private rebuildInFlight = false;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -347,6 +352,54 @@ export class Orchestrator {
             orphanedNetworksRemoved.push(n.name);
           } catch {
             // ignore
+          }
+        }
+
+        // 3. N-1 (P1 debt): detect containers that died while the orchestrator was running
+        // (e.g. OOM kill). An active run (running, verifying, blocked) whose container is not
+        // Up on two consecutive sweeps is terminated as failed/container_error through the
+        // shared terminateRun path (teardown, conditional update, event).
+        const strikeStates: RunState[] = ['running', 'verifying', 'blocked'];
+        const liveContainerNames = new Set(
+          managedContainers
+            .filter((c) => c.status.toLowerCase().includes('up'))
+            .map((c) => c.name)
+        );
+
+        for (const r of activeRuns) {
+          if (!strikeStates.includes(r.state)) continue;
+          if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id)) continue;
+
+          const recheck = this.runRepo.get(r.id);
+          if (!recheck || !strikeStates.includes(recheck.state)) continue;
+
+          if (recheck.container_name && liveContainerNames.has(recheck.container_name)) {
+            this.missingContainerStrikes.delete(r.id);
+            continue;
+          }
+
+          const strikes = (this.missingContainerStrikes.get(r.id) || 0) + 1;
+          if (strikes < 2) {
+            this.missingContainerStrikes.set(r.id, strikes);
+            continue;
+          }
+
+          this.missingContainerStrikes.delete(r.id);
+          try {
+            const terminated = await this.terminateRun(r.id, 'failed', 'container_error');
+            if (terminated.state === 'failed') {
+              runsMarkedFailed.push(r.id);
+            }
+          } catch {
+            // Termination failure: retried on the next sweep
+          }
+        }
+
+        // Prune strikes for runs that left the strike states (terminated, cancelled, etc.)
+        for (const strikeRunId of this.missingContainerStrikes.keys()) {
+          const latest = this.runRepo.get(strikeRunId);
+          if (!latest || !strikeStates.includes(latest.state)) {
+            this.missingContainerStrikes.delete(strikeRunId);
           }
         }
       }
@@ -768,6 +821,28 @@ export class Orchestrator {
       return this.runRepo.get(runId)!;
     } finally {
       this.inFlightTerminations.delete(runId);
+    }
+  }
+
+  /**
+   * P2 criterion 7 (D7): rebuild the runner image with the new pinned versions of
+   * bond, herdr and the agents. Credentials are never touched: they never live in
+   * the image and nothing secret is passed to the build.
+   */
+  async rebuildRunnerImage(): Promise<{ image: string; rebuilt_at: string; credentials_touched: false }> {
+    if (this.rebuildInFlight) {
+      throw new ValidationError('A rebuild is already in progress');
+    }
+    this.rebuildInFlight = true;
+    try {
+      await rebuildRunnerImageImpl(this.config.runnerImage);
+      return {
+        image: this.config.runnerImage,
+        rebuilt_at: new Date().toISOString(),
+        credentials_touched: false,
+      };
+    } finally {
+      this.rebuildInFlight = false;
     }
   }
 
