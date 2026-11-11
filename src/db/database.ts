@@ -79,6 +79,15 @@ export function initDatabase(dbPath: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    -- D20 (P3): the GitHub credential for the runs' clones, from the user's gh session.
+    -- One row; same 0600 database as the agent credentials; never returned by the API.
+    CREATE TABLE IF NOT EXISTS github_credential (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      token TEXT NOT NULL,
+      login TEXT,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_runs_ticket_id ON runs(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_runs_state ON runs(state);
     CREATE INDEX IF NOT EXISTS idx_events_run_id ON events(run_id);

@@ -16,6 +16,12 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   tarjeta abre esa terminal en herdr-app (`terminal.peek`). Al terminar, cancelar o
   reconciliar el run, la máquina se borra con el contenedor y su red.
 
+**GitHub (D20):** en Ajustes, «Usar mi sesión de gh» guarda en el orquestador el token de
+`gh auth token` (base SQLite 0600, como las credenciales de agentes; la API solo dice si
+hay credencial y su login). Lanzar un run no pide token: usa ese, que llega al contenedor
+por stdin. Sin credencial, el lanzamiento se rechaza y el diálogo lo dice. Si gh no tiene
+sesión, «Iniciar sesión» abre una pestaña con `gh auth login --web`.
+
 Supone una máquina de un solo usuario (D18): no hay usuarios múltiples en el host.
 Cualquier proceso local que lea el fichero del token o llegue a loopback puede usar la
 API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes.

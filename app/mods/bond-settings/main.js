@@ -7,7 +7,7 @@
 // { view: "rebuild" } when this mod is opened as a dialog by the panel itself.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { props, theme, openOverlay, closeOverlay, notify, updates, shared, setShared } from "herdr";
+import { props, theme, openOverlay, closeOverlay, notify, updates, shared, setShared, exec, run } from "herdr";
 import { api } from "./api.js";
 
 const MIN_HERDR_APP = "0.1.12";
@@ -42,6 +42,9 @@ export default class BondSettings extends View {
 
     this.creds = [];
     this.loadError = null;
+    this.github = null; // what the orchestrator has stored: { configured, login }
+    this.ghLocal = null; // the host's gh session: { installed, login, ok }
+    this.ghBusy = false;
     this.seenReload = shared(RELOAD_KEY) ?? null;
     this.load(cx);
     cx.timer.every(1000, (cx) => {
@@ -58,12 +61,93 @@ export default class BondSettings extends View {
     cx.spawn(async (cx) => {
       try {
         this.creds = (await api("/settings/credentials")) ?? [];
+        this.github = (await api("/settings/github")) ?? { configured: false };
         this.loadError = null;
       } catch (e) {
         this.loadError = String(e?.message ?? e);
       }
+      this.ghLocal = await this.ghSession();
       cx.notify();
     });
+  }
+
+  // D20: the host's gh session, without its token (`gh auth status --json` never prints it).
+  async ghSession() {
+    try {
+      const r = await exec("gh", ["auth", "status", "--active", "--hostname", "github.com", "--json", "hosts"]);
+      if (r.code !== 0) return { installed: true, ok: false, login: null };
+      const host = (JSON.parse(r.stdout)?.hosts?.["github.com"] ?? [])[0] ?? null;
+      return { installed: true, ok: host?.state === "success", login: host?.login ?? null };
+    } catch {
+      return { installed: false, ok: false, login: null };
+    }
+  }
+
+  // «Usar mi sesión de gh»: read `gh auth token` on the host and hand it straight to the
+  // orchestrator. The token lives only in this function: never stored, shown or logged.
+  useGhSession(cx) {
+    if (this.ghBusy) return;
+    this.ghBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("gh", ["auth", "token", "--hostname", "github.com"]);
+        if (r.code !== 0 || !r.stdout.trim()) {
+          throw new Error("gh no tiene sesión: pulsa «Iniciar sesión» y vuelve aquí");
+        }
+        const login = this.ghLocal?.login ?? null;
+        this.github = await api("/settings/github", { method: "PUT", body: { token: r.stdout.trim(), login } });
+        notify({ title: "GitHub conectado", body: login ? `Sesión de ${login}` : "", level: "success" });
+      } catch (e) {
+        notify({ title: "No se pudo usar la sesión de gh", body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.ghBusy = false;
+      }
+      cx.notify();
+    });
+  }
+
+  removeGithub(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        this.github = await api("/settings/github", { method: "DELETE" });
+        notify({ title: "Credencial de GitHub quitada", level: "info" });
+      } catch (e) {
+        notify({ title: "No se pudo quitar", body: String(e?.message ?? e), level: "error" });
+      }
+      cx.notify();
+    });
+  }
+
+  ghLogin() {
+    // A herdr-app terminal with gh's own browser login; then «Usar mi sesión de gh».
+    run("tab.new", { name: "gh auth login", argv: ["gh", "auth", "login", "--web"] });
+  }
+
+  githubSection() {
+    const t = theme();
+    const gh = this.github;
+    const local = this.ghLocal;
+    const stored = gh?.configured
+      ? `credencial guardada${gh.login ? ` · ${gh.login}` : ""}`
+      : "sin credencial: lanzar un run no funcionará";
+    const localLine = !local
+      ? "comprobando gh…"
+      : !local.installed
+        ? "gh no está instalado en este equipo"
+        : local.ok
+          ? `sesión de gh: ${local.login ?? "activa"}`
+          : "gh no tiene sesión";
+    return v_flex().gap(4)
+      .child(div().pt(8).text_size(11).font_semibold().text_color(t.muted).child("GITHUB (D20)"))
+      .child(div().text_size(11.5).text_color(gh?.configured ? t.working : t.blocked).child(stored))
+      .child(div().text_size(11).text_color(t.dim).child(localLine))
+      .child(h_flex().gap(6).flex_wrap()
+        .when(Boolean(local?.ok), (el) => el.child(this.button("gh-use", this.ghBusy ? "Guardando…" : "Usar mi sesión de gh", true, (cx) => this.useGhSession(cx))))
+        .when(Boolean(local?.installed) && !local?.ok, (el) => el.child(this.button("gh-login", "Iniciar sesión", true, () => this.ghLogin())))
+        .when(Boolean(gh?.configured), (el) => el.child(this.button("gh-remove", "Quitar", false, (cx) => this.removeGithub(cx)))))
+      .child(div().text_size(11).text_color(t.dim)
+        .child("El token sale de `gh auth token` y lo guarda el orquestador; llega a cada run por stdin, nunca a la imagen."));
   }
 
   saveCredential(cx) {
@@ -154,6 +238,7 @@ export default class BondSettings extends View {
       })));
     return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).overflow_y_scrollbar()
       .child(div().text_size(14).font_semibold().child("bond · ajustes"))
+      .child(this.githubSection())
       .child(div().text_size(11).font_semibold().text_color(t.muted).child("CREDENCIALES DE AGENTES (D7)"))
       .when(Boolean(this.loadError), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(`API: ${this.loadError}`)))
       .children(this.creds.map(row))

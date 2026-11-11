@@ -182,26 +182,56 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
   });
 
   it('herdr-app check passes for each dialog view (props fixed in a scratch copy)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
-    const views: Array<[string, Record<string, unknown>]> = [
-      ['bond-board', { view: 'launch', overlay: 'o1', ticket: tickets[0], runs }],
-      ['bond-board', { view: 'cancel', overlay: 'o1', runId: 'r-run', title: 'Running one' }],
-      ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }],
-      ['bond-settings', { view: 'rebuild', overlay: 'o1' }],
+    // [mod, props, name, [find, replace] pairs that fix an async state for the one render]
+    const views: Array<[string, Record<string, unknown>, string, Array<[string, string]>]> = [
+      ['bond-board', { view: 'launch', overlay: 'o1', ticket: tickets[0], runs }, 'launch-checking', []],
+      ['bond-board', { view: 'launch', overlay: 'o1', ticket: tickets[0], runs }, 'launch-github-ready',
+        [['this.github = null;', 'this.github = { configured: true, login: "octo-cat" }; return;']]],
+      ['bond-board', { view: 'launch', overlay: 'o1', ticket: tickets[0], runs }, 'launch-no-github',
+        [['this.github = null;', 'this.github = { configured: false }; return;']]],
+      ['bond-board', { view: 'cancel', overlay: 'o1', runId: 'r-run', title: 'Running one' }, 'cancel', []],
+      ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
+      ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
+      ['bond-settings', {}, 'github-stored-and-session',
+        [['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],
+         ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" };'],
+         ['    this.load(cx);\n', '']]],
+      ['bond-settings', {}, 'github-none-no-session',
+        [['this.github = null;', 'this.github = { configured: false };'],
+         ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: false, login: null };'],
+         ['    this.load(cx);\n', '']]],
+      ['bond-settings', {}, 'github-gh-missing',
+        [['this.ghLocal = null;', 'this.ghLocal = { installed: false, ok: false, login: null };'],
+         ['    this.load(cx);\n', '']]],
     ];
-    for (const [mod, props] of views) {
-      const dir = path.join(scratch, `${mod}-${props.view}`);
+    for (const [mod, props, name, replacements] of views) {
+      const dir = path.join(scratch, `${mod}-${name}`);
       fs.cpSync(path.join(modsDir, mod), dir, {
         recursive: true,
         filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
       });
       const main = path.join(dir, 'main.js');
       const src = fs.readFileSync(main, 'utf8');
-      const patched = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(props)}; }\n`;
+      let patched = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(props)}; }\n`;
       assert.notStrictEqual(patched, src, `${mod}: props import found`);
+      for (const [find, replace] of replacements) {
+        assert.ok(patched.includes(find), `${mod} ${name}: '${find}' found`);
+        patched = patched.replace(find, replace);
+      }
       fs.writeFileSync(main, patched);
       const out = check(dir);
-      assert.match(out, /check passed/, `${mod} ${props.view}`);
+      assert.match(out, /check passed/, `${mod} ${name}`);
     }
+  });
+
+  it('the launch dialog has no token field and settings never keep the gh token (D20)', () => {
+    const board = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
+    assert.ok(!/InputState|set_masked|github_pat/.test(board), 'no token input in the launch dialog');
+    assert.match(board, /conéctala en Ajustes/);
+    const settings = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
+    assert.match(settings, /exec\("gh", \["auth", "token", "--hostname", "github\.com"\]\)/);
+    assert.match(settings, /\["gh", "auth", "login", "--web"\]/);
+    assert.ok(!/this\.[A-Za-z]+ = r\.stdout|console\.log|localStorage|setShared\([^)]*stdout/.test(settings), 'the token is not kept on the view, logged or stored');
   });
 
   it('herdr-app check passes for bond-titlebar with window buttons drawn (Linux/Windows, maximized or not)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {

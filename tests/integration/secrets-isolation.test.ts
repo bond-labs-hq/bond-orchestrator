@@ -290,3 +290,87 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     assert.strictEqual(networks.length, 0, 'Network must be removed');
   });
 });
+
+/**
+ * D20: the GitHub credential stored from Ajustes (the user's gh session; a fake token here)
+ * is what the real start path clones with when the launch brings no token, and it still
+ * reaches the container only on stdin (D8): never argv, inspect, docker logs, environ or disk.
+ */
+describe('Integration: stored GitHub credential stays out of the container (D20, D8)', () => {
+  let orchestrator: Orchestrator;
+  let dockerClient: DockerClient;
+  let tempDir: string;
+  let bareDir: string;
+  let workDir: string;
+  let runId: string | null = null;
+  const instanceId = `test-ghcred-${Date.now()}`;
+  const storedToken = 'gho_StoredGhSessionFakeToken987654321';
+  const repoUrl = 'https://github.com/org/stored-cred.git';
+
+  before(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-ghcred-'));
+    bareDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-bare-ghcred-'));
+    workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-work-ghcred-'));
+    await execFileAsync('git', ['init', '--bare', bareDir]);
+    await execFileAsync('git', ['clone', bareDir, workDir]);
+    await execFileAsync('git', ['-C', workDir, '-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '--allow-empty', '-m', 'init']);
+    await execFileAsync('git', ['-C', workDir, 'branch', '-M', 'main']);
+    await execFileAsync('git', ['-C', workDir, 'push', 'origin', 'main']);
+    await execFileAsync('chmod', ['-R', '777', bareDir]);
+
+    const db = initDatabase(':memory:');
+    dockerClient = new DockerClient();
+    orchestrator = new Orchestrator(
+      new TicketRepository(db),
+      new RunRepository(db),
+      new SettingsRepository(db),
+      new EventBus(new EventRepository(db)),
+      dockerClient,
+      loadConfig({ agentCommand: ['bash'], dataDir: tempDir, dbPath: ':memory:', instanceId })
+    );
+    orchestrator.settingsRepo.setGitHubCredential(storedToken, 'octo-cat');
+  });
+
+  after(async () => {
+    if (runId) {
+      try {
+        await orchestrator.cancelRun(runId);
+      } catch {
+        // ignore
+      }
+    }
+    await orchestrator.stop();
+    for (const d of [tempDir, bareDir, workDir]) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  it('clones with the stored token through stdin only', async () => {
+    const ticket = orchestrator.ticketRepo.create({ title: 'stored cred', repo_url: repoUrl, base_branch: 'main' });
+    const run = orchestrator.createRun(ticket.id);
+    runId = run.id;
+    const started = await orchestrator.startRunForTest(run.id, {
+      extraMounts: [`${bareDir}:/workspace/bare.git:ro`],
+      gitInsteadOf: { [repoUrl]: '/workspace/bare.git' },
+    });
+    assert.strictEqual(started.state, 'running');
+    const ctr = started.container_name!;
+
+    const inspect = JSON.stringify(await dockerClient.inspectContainer(ctr));
+    assert.ok(!inspect.includes(storedToken), 'not in docker inspect');
+    const { stdout: logOut, stderr: logErr } = await execFileAsync('docker', ['logs', ctr]);
+    assert.ok(!(logOut + logErr).includes(storedToken), 'not in docker logs');
+    for (const probe of [
+      'cat /proc/[0-9]*/environ 2>/dev/null; true',
+      'cat /proc/[0-9]*/cmdline 2>/dev/null; true',
+      `grep -r "${storedToken}" /workspace /tmp /home/runner /var/log /etc 2>/dev/null; true`,
+    ]) {
+      const res = await dockerClient.exec(ctr, ['sh', '-c', probe]);
+      assert.ok(!res.stdout.includes(storedToken), `not found by: ${probe.split(' ')[0]}`);
+    }
+    const remote = await dockerClient.exec(ctr, ['git', '-C', '/workspace/repo', 'config', '--get', 'remote.origin.url'], 'runner');
+    assert.ok(!remote.stdout.includes(storedToken), 'not in the clone remote URL');
+
+    await orchestrator.cancelRun(run.id);
+    runId = null;
+    assert.strictEqual(await dockerClient.inspectContainer(ctr), null);
+  });
+});

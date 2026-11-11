@@ -6,7 +6,7 @@
 // Props: none (the board), or { view: "launch" | "cancel", ... } when this mod is
 // opened as a dialog by the board itself.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex } from "gpui-base";
 import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
 import {
@@ -23,10 +23,18 @@ export default class BondBoard extends View {
     this.error = null;
     this.handle = cx.focus_handle();
     if (this.view === "launch") {
-      this.token = InputState.new({ placeholder: "github_pat_…" });
-      this.token.set_masked(true);
-      this.token.on("submit", (_e, cx) => this.launch(cx));
-      this.token.focus();
+      // D20: the clone uses the GitHub credential stored in Ajustes (the user's gh
+      // session); the dialog never asks for a token. Without one, it says so.
+      this.github = null;
+      cx.spawn(async (cx) => {
+        try {
+          this.github = (await api("/settings/github")) ?? { configured: false };
+        } catch (e) {
+          this.github = { configured: false };
+          this.error = String(e?.message ?? e);
+        }
+        cx.notify();
+      });
       return;
     }
     if (this.view === "cancel") return;
@@ -82,7 +90,7 @@ export default class BondBoard extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await launchTicket(api, p.ticket.id, p.runs ?? [], this.token.value().trim());
+        await launchTicket(api, p.ticket.id, p.runs ?? [], "");
         notify({ title: "Run lanzado", body: p.ticket.title, level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
@@ -225,13 +233,19 @@ export default class BondBoard extends View {
     const p = props() ?? {};
     if (this.view === "launch") {
       const ticket = p.ticket ?? {};
+      const gh = this.github;
+      const ready = Boolean(gh?.configured);
+      const ghLine = gh === null
+        ? div().text_size(11.5).text_color(t.dim).child("Comprobando la credencial de GitHub…")
+        : ready
+          ? div().text_size(11.5).text_color(t.dim).child(`El clon usa la sesión de GitHub${gh.login ? ` de ${gh.login}` : ""} guardada en Ajustes; llega al contenedor por stdin.`)
+          : div().text_size(12).text_color(t.blocked).child("No hay credencial de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y vuelve a lanzar.");
       return this.renderDialog(`Lanzar «${ticket.title ?? ""}»`, [
         div().text_size(12.5).text_color(t.muted).child(launchSummary(ticket)),
-        div().text_size(11.5).text_color(t.dim).child("PAT de GitHub (fine-grained, solo el repo del ticket, D5). Va al orquestador y llega al contenedor por stdin; no se guarda."),
-        Input.new(this.token).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
+        ghLine,
       ], [
         this.button("dlg-cancel", "Volver", "plain", () => closeOverlay(p.overlay)),
-        this.button("dlg-launch", this.busy ? "Lanzando…" : "Lanzar run", "primary", (cx) => this.launch(cx)),
+        ...(ready ? [this.button("dlg-launch", this.busy ? "Lanzando…" : "Lanzar run", "primary", (cx) => this.launch(cx))] : []),
       ]);
     }
     if (this.view === "cancel") {

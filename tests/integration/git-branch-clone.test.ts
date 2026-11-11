@@ -111,7 +111,7 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
     }
   });
 
-  it('fails startRun when githubToken is missing (N4)', async () => {
+  it('refuses startRun with no token and no stored GitHub credential (N4, D20)', async () => {
     const ticket = ticketRepo.create({
       id: 'ticket-notoken',
       title: 'Missing token ticket',
@@ -124,8 +124,35 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
       async () => {
         await orchestrator.startRun(run.id);
       },
-      /Missing 'githubToken' required for repository clone/
+      /No hay credencial de GitHub: conéctala en Ajustes/
     );
+    assert.strictEqual(runRepo.get(run.id)!.state, 'ready', 'nothing was created');
+  });
+
+  it('clones with the stored GitHub credential when the launch brings no token (D20)', async () => {
+    const settings = orchestrator.settingsRepo;
+    settings.setGitHubCredential('gho_StoredFakeTokenForIntegration0123', 'octo-cat');
+    try {
+      const ticket = ticketRepo.create({
+        id: 'ticket-stored-cred',
+        title: 'Stored credential ticket',
+        repo_url: repoUrl,
+        base_branch: 'main',
+        target_branch: 'feat/ticket-stored-cred',
+      });
+      const run = orchestrator.createRun(ticket.id);
+      cleanupRuns.push(run.id);
+      const startedRun = await orchestrator.startRunForTest(run.id, {
+        extraMounts: [`${bareDir}:/workspace/bare.git:ro`],
+        gitInsteadOf: { [repoUrl]: '/workspace/bare.git' },
+      });
+      assert.strictEqual(startedRun.state, 'running');
+      const branch = await dockerClient.exec(startedRun.container_name!, ['git', '-C', '/workspace/repo', 'branch', '--show-current']);
+      assert.strictEqual(branch.stdout.trim(), 'feat/ticket-stored-cred');
+      await orchestrator.cancelRun(run.id);
+    } finally {
+      settings.deleteGitHubCredential();
+    }
   });
 
   it('refuses start when target_branch already exists on origin (N4)', async () => {

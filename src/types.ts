@@ -133,3 +133,20 @@ export interface AgentCredentialSummary {
   configured: boolean;
   updated_at?: string;
 }
+
+/** D20: what the API says about the stored GitHub credential (never the token). */
+export interface GitHubCredentialSummary {
+  configured: boolean;
+  login?: string;
+  updated_at?: string;
+}
+
+/** gh / GitHub tokens: gho_…, ghp_…, github_pat_… — one word, no whitespace. */
+export function validateGitHubToken(token: unknown): token is string {
+  return typeof token === 'string' && /^[A-Za-z0-9_]{20,255}$/.test(token);
+}
+
+/** A GitHub login: 1-39 letters, digits or single hyphens. */
+export function validateGitHubLogin(login: unknown): login is string {
+  return typeof login === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login);
+}

@@ -1,5 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { SUPPORTED_AGENTS, isValidAgent, type AgentCredential, type AgentCredentialSummary } from '../types.ts';
+import {
+  SUPPORTED_AGENTS,
+  isValidAgent,
+  validateGitHubLogin,
+  validateGitHubToken,
+  type AgentCredential,
+  type AgentCredentialSummary,
+  type GitHubCredentialSummary,
+} from '../types.ts';
 
 export class SettingsRepository {
   private db: DatabaseSync;
@@ -75,5 +83,45 @@ export class SettingsRepository {
         updated_at: info?.updated_at,
       };
     });
+  }
+
+  /** D20: store (or replace) the GitHub credential taken from the user's gh session. */
+  setGitHubCredential(token: string, login?: string | null): GitHubCredentialSummary {
+    if (!validateGitHubToken(token)) {
+      throw new Error('Invalid GitHub token format');
+    }
+    if (login !== undefined && login !== null && !validateGitHubLogin(login)) {
+      throw new Error('Invalid GitHub login');
+    }
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO github_credential (id, token, login, updated_at) VALUES (1, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET token = excluded.token, login = excluded.login, updated_at = excluded.updated_at
+    `).run(token, login || null, now);
+    return this.getGitHubSummary();
+  }
+
+  /** The stored token, for the orchestrator only (it goes to the container by stdin, D8). */
+  getGitHubToken(): string | null {
+    const row = this.db.prepare('SELECT token FROM github_credential WHERE id = 1').get() as
+      | { token?: string }
+      | undefined;
+    return row?.token ? String(row.token) : null;
+  }
+
+  getGitHubSummary(): GitHubCredentialSummary {
+    const row = this.db.prepare('SELECT login, updated_at FROM github_credential WHERE id = 1').get() as
+      | { login?: string | null; updated_at?: string }
+      | undefined;
+    if (!row) return { configured: false };
+    return {
+      configured: true,
+      login: row.login ? String(row.login) : undefined,
+      updated_at: row.updated_at ? String(row.updated_at) : undefined,
+    };
+  }
+
+  deleteGitHubCredential(): boolean {
+    return this.db.prepare('DELETE FROM github_credential WHERE id = 1').run().changes > 0;
   }
 }

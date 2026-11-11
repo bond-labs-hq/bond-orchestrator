@@ -1,10 +1,10 @@
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { URL } from 'node:url';
 import crypto from 'node:crypto';
-import { Orchestrator, ValidationError, RebuildInProgressError } from '../core/orchestrator.ts';
+import { Orchestrator, ValidationError, RebuildInProgressError, GitHubCredentialMissingError } from '../core/orchestrator.ts';
 import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
-import { isValidAgent, type CreateTicketInput, type RunState } from '../types.ts';
+import { isValidAgent, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
 
 export function createServer(orchestrator: Orchestrator): Server {
   return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -221,7 +221,9 @@ export function createServer(orchestrator: Orchestrator): Server {
           sendJson(200, run);
         } catch (err: unknown) {
           const message = (err as Error).message || 'Failed to start run';
-          if (
+          if (err instanceof GitHubCredentialMissingError) {
+            sendJson(400, { error: message, code: err.code });
+          } else if (
             err instanceof ValidationError ||
             message.includes('not found') ||
             message.includes('Missing') ||
@@ -334,6 +336,34 @@ export function createServer(orchestrator: Orchestrator): Server {
           orchestrator.settingsRepo.setCredential(agent, configJson, provider);
           const summary = orchestrator.settingsRepo.getSummary(agent);
           sendJson(200, summary);
+          return;
+        }
+      }
+
+      // D20: the GitHub credential for the runs' clones (the user's gh session). The API
+      // only ever says whether one is stored and for which login; never the token.
+      if (pathname === '/api/v1/settings/github') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.settingsRepo.getGitHubSummary());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson();
+          if (!validateGitHubToken(body.token)) {
+            sendJson(400, { error: "'token' must be a GitHub token (letters, digits and _)" });
+            return;
+          }
+          const login = body.login === undefined || body.login === null || body.login === '' ? null : body.login;
+          if (login !== null && !validateGitHubLogin(login)) {
+            sendJson(400, { error: "'login' is not a valid GitHub login" });
+            return;
+          }
+          sendJson(200, orchestrator.settingsRepo.setGitHubCredential(body.token, login));
+          return;
+        }
+        if (method === 'DELETE') {
+          orchestrator.settingsRepo.deleteGitHubCredential();
+          sendJson(200, orchestrator.settingsRepo.getGitHubSummary());
           return;
         }
       }

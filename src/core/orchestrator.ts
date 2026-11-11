@@ -25,6 +25,18 @@ export class ValidationError extends Error {
   }
 }
 
+/**
+ * D20: launching needs a GitHub credential (the user's gh session stored from Ajustes) or
+ * an explicit token in the request. The message is shown as is by the launch dialog.
+ */
+export class GitHubCredentialMissingError extends ValidationError {
+  code = 'github_credential_missing';
+  constructor() {
+    super('No hay credencial de GitHub: conéctala en Ajustes («Usar mi sesión de gh») antes de lanzar el run');
+    this.name = 'GitHubCredentialMissingError';
+  }
+}
+
 export class RebuildInProgressError extends Error {
   constructor(message: string) {
     super(message);
@@ -472,10 +484,16 @@ export class Orchestrator {
       throw new Error(`Ticket '${run.ticket_id}' not found`);
     }
 
-    // L1: Validate input BEFORE creating any resources (key, network, container)
+    // L1: Validate input BEFORE creating any resources (network, container, hc machine).
+    // D20: an explicit token in the request wins; else the stored GitHub credential (the
+    // user's gh session); without either the launch is refused (N4). It still reaches the
+    // container only on stdin (D8).
+    const githubToken = options.skipClone
+      ? undefined
+      : options.githubToken || this.settingsRepo.getGitHubToken() || undefined;
     if (!options.skipClone) {
-      if (!options.githubToken) {
-        throw new ValidationError("Missing 'githubToken' required for repository clone in startRun (N4)");
+      if (!githubToken) {
+        throw new GitHubCredentialMissingError();
       }
       if (!validateGitHubUrl(ticket.repo_url)) {
         throw new ValidationError(`Invalid repo_url '${ticket.repo_url}'`);
@@ -575,7 +593,7 @@ export class Orchestrator {
         const cloneRes = await this.dockerClient.injectStdin(
           containerInfo.containerName,
           ['sh', '-c', 'if [ "$1" = "--" ]; then shift; fi; exec runner-clone "$@"', '--', '--', ticket.repo_url, '/workspace/repo'],
-          options.githubToken!
+          githubToken!
         );
         if (cloneRes.exitCode !== 0) {
           throw new Error(`Git clone failed with code ${cloneRes.exitCode}: ${cloneRes.stderr}`);

@@ -282,13 +282,16 @@ describe('HTTP REST API & SSE', () => {
 
     const run = orchestrator.createRun(ticket.id);
 
-    // 1. Missing github token -> ValidationError -> 400
+    // 1. No token in the request and no stored GitHub credential -> 400 (D20, N4)
+    orchestrator.settingsRepo.deleteGitHubCredential();
     const startRes400 = await request(`/api/v1/runs/${run.id}/start`, {
       method: 'POST',
       body: {},
     });
     assert.strictEqual(startRes400.status, 400);
-    assert.ok(startRes400.body.error.includes("Missing 'githubToken'"));
+    assert.strictEqual(startRes400.body.code, 'github_credential_missing');
+    assert.match(startRes400.body.error, /Ajustes/);
+    assert.strictEqual(orchestrator.runRepo.get(run.id)!.state, 'ready', 'refused before any container; relaunchable once GitHub is connected');
 
     // 2. Mock an infrastructure error in dockerClient -> 500
     const origCreateContainer = orchestrator.dockerClient.createAndStartContainer;
@@ -491,5 +494,106 @@ describe('HTTP REST API & SSE', () => {
     const receivedText = await eventPromise;
     assert.ok(receivedText.includes('event: run.cost_updated'));
     assert.ok(receivedText.includes('"cost_usd":0.12'));
+  });
+
+  describe('GitHub credential (D20)', () => {
+    const fakeToken = 'gho_FAKEfaketokenForUnitTests0123456789';
+
+    it('stores the credential and only ever reports present/absent and the login', async () => {
+      const empty = await request('/api/v1/settings/github', { method: 'DELETE' });
+      assert.strictEqual(empty.status, 200);
+      assert.deepStrictEqual(empty.body, { configured: false });
+
+      const put = await request('/api/v1/settings/github', { method: 'PUT', body: { token: fakeToken, login: 'octo-cat' } });
+      assert.strictEqual(put.status, 200);
+      assert.strictEqual(put.body.configured, true);
+      assert.strictEqual(put.body.login, 'octo-cat');
+      assert.ok(!put.rawBody.includes(fakeToken), 'PUT response never echoes the token');
+
+      const get = await request('/api/v1/settings/github');
+      assert.strictEqual(get.status, 200);
+      assert.strictEqual(get.body.configured, true);
+      assert.strictEqual(get.body.login, 'octo-cat');
+      assert.strictEqual('token' in get.body, false);
+      assert.ok(!get.rawBody.includes(fakeToken), 'GET never returns the token');
+      assert.strictEqual(orchestrator.settingsRepo.getGitHubToken(), fakeToken);
+
+      // The agent credentials listing doesn't carry it either.
+      const creds = await request('/api/v1/settings/credentials');
+      assert.ok(!creds.rawBody.includes(fakeToken));
+
+      const anon = await request('/api/v1/settings/github', { headers: { Authorization: '' } });
+      assert.strictEqual(anon.status, 401, 'D13 token required');
+    });
+
+    it('rejects malformed tokens and logins without echoing them (negative)', async () => {
+      for (const body of [
+        { token: '' },
+        { token: 'short' },
+        { token: 'gho_has space inside 1234567890' },
+        { token: 'gho_newline\n1234567890123456' },
+        { token: fakeToken, login: 'bad login!' },
+      ]) {
+        const res = await request('/api/v1/settings/github', { method: 'PUT', body });
+        assert.strictEqual(res.status, 400, JSON.stringify(body));
+        assert.ok(!res.rawBody.includes(String(body.token)) || body.token === '', 'no echo');
+      }
+    });
+
+    it('launches with the stored credential: it reaches the container only on stdin (D8)', async () => {
+      orchestrator.settingsRepo.setGitHubCredential(fakeToken, 'octo-cat');
+      const docker = orchestrator.dockerClient;
+      const orig = {
+        create: docker.createAndStartContainer,
+        healthy: docker.waitForHealthy,
+        exec: docker.exec,
+        stdin: docker.injectStdin,
+      };
+      const stdinCalls: Array<{ command: string[]; input: string }> = [];
+      const execCalls: string[][] = [];
+      docker.createAndStartContainer = async (o) => ({
+        containerId: `ctr-${o.runId}`, containerName: `bond-app-${o.runId}`, networkName: `bond-net-${o.runId}`,
+      });
+      docker.waitForHealthy = async () => true;
+      docker.exec = async (_c: string, command: string[]) => {
+        execCalls.push(command);
+        return { stdout: '', stderr: '', exitCode: command.includes('rev-parse') ? 1 : 0 };
+      };
+      docker.injectStdin = async (_c: string, command: string[], input: string) => {
+        stdinCalls.push({ command, input });
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+      try {
+        const ticket = orchestrator.ticketRepo.create({ title: 'stored cred', repo_url: 'https://github.com/org/repo.git' });
+        const run = orchestrator.createRun(ticket.id);
+        const res = await request(`/api/v1/runs/${run.id}/start`, { method: 'POST', body: {} });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.state, 'running');
+        assert.ok(!res.rawBody.includes(fakeToken));
+        const clone = stdinCalls.find((c) => c.command.join(' ').includes('runner-clone'));
+        assert.ok(clone, 'clone driven through stdin');
+        assert.strictEqual(clone!.input, fakeToken, 'the stored token is the clone stdin');
+        for (const c of [...stdinCalls.map((x) => x.command), ...execCalls]) {
+          assert.ok(!c.join(' ').includes(fakeToken), `token never in argv: ${c.join(' ')}`);
+        }
+        await orchestrator.cancelRun(run.id);
+
+        // An explicit token in the request still overrides the stored one.
+        stdinCalls.length = 0;
+        const ticket2 = orchestrator.ticketRepo.create({ title: 'override', repo_url: 'https://github.com/org/repo.git' });
+        const run2 = orchestrator.createRun(ticket2.id);
+        const override = 'ghp_ExplicitOverrideToken0123456789';
+        const res2 = await request(`/api/v1/runs/${run2.id}/start`, { method: 'POST', body: { github_token: override } });
+        assert.strictEqual(res2.status, 200);
+        assert.strictEqual(stdinCalls.find((c) => c.command.join(' ').includes('runner-clone'))!.input, override);
+        await orchestrator.cancelRun(run2.id);
+      } finally {
+        docker.createAndStartContainer = orig.create;
+        docker.waitForHealthy = orig.healthy;
+        docker.exec = orig.exec;
+        docker.injectStdin = orig.stdin;
+        orchestrator.settingsRepo.deleteGitHubCredential();
+      }
+    });
   });
 });
