@@ -164,6 +164,12 @@ export class HubSession {
       }
       this.onProgress();
     }
+    // Review L-5: only clones that are there (a repo that failed to clone has no source).
+    const present: Array<{ name: string; source: string }> = [];
+    for (const src of sources) {
+      if ((await this.runner(['test', '-e', `${src.source}/.git`])).exitCode === 0) present.push(src);
+    }
+    sources.splice(0, sources.length, ...present);
     if (sources.length > 0) {
       await this.mustRunner(['mkdir', '-p', `${HUB_DIR}/.bond`], 'mkdir');
       await this.writeFile(`${HUB_DIR}/.bond/hub.local.toml`, buildHubLocalToml(sources));
@@ -344,9 +350,20 @@ export class HubSession {
         else applied.push(`url de ${fix.name}: ${fix.url}`);
       } else {
         const clonePath = `${CLONES_DIR}/${fix.name}`;
-        const failure = await this.clone(fix.url, clonePath, token);
-        if (failure) {
-          failed.push(`${fix.name}: ${failure}`);
+        // Review L-5: a retried approval finds the clone of the first try: reuse it if it
+        // is that repo, instead of reporting the clone as failed.
+        const existing = await this.runner(['git', '-C', clonePath, 'remote', 'get-url', 'origin']);
+        const sameRepo = existing.exitCode === 0 && existing.stdout.trim().toLowerCase().replace(/\.git$/, '') === fix.url.toLowerCase().replace(/\.git$/, '');
+        if (!sameRepo) {
+          const failure = await this.clone(fix.url, clonePath, token);
+          if (failure) {
+            failed.push(`${fix.name}: ${failure}`);
+            continue;
+          }
+        }
+        const alreadyInHub = (await this.readHubToml()).repos.some((r) => r.name === fix.name);
+        if (alreadyInHub) {
+          applied.push(`${fix.name} ya estaba en el hub`);
           continue;
         }
         const head = await this.runner(['git', '-C', clonePath, 'symbolic-ref', '--short', 'HEAD']);
@@ -414,6 +431,21 @@ export class HubSession {
     return sha;
   }
 
+  /**
+   * Review L-2: whether the run's team is already open (every repo has its worktree on the
+   * branch with an agent), e.g. after an orchestrator restart during the launch.
+   */
+  async teamOpen(branch: string, repoCount: number): Promise<boolean> {
+    const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && bond team status --json </dev/null`], 60_000);
+    if (res.exitCode !== 0) return false;
+    try {
+      const list = JSON.parse(res.stdout) as Array<{ branch?: string; agent?: unknown }>;
+      return list.filter((w) => w.branch === branch && w.agent).length >= repoCount && repoCount > 0;
+    } catch {
+      return false;
+    }
+  }
+
   /** The panes of the run's herdr server, or null while it is not up. */
   async herdrPanes(): Promise<string[] | null> {
     const res = await this.runner(['herdr', 'pane', 'list'], 15_000);
@@ -436,13 +468,15 @@ export class HubSession {
     machine: string,
     ticket: Ticket,
     repos: HubAnalysisRepo[],
-    opts: { waitMs?: number; pollMs?: number } = {}
+    opts: { waitMs?: number; pollMs?: number; onTerminal?: (address: string) => void } = {}
   ): Promise<string> {
     const waitMs = opts.waitMs ?? 120_000;
     const pollMs = opts.pollMs ?? 1000;
     const branch = ticket.target_branch;
     if (!validateBranchName(branch)) throw new HubMountError(`Invalid branch '${branch}'`);
     const terminal = await hc.startTerminal(machine, ['herdr'], HUB_DIR, 'team');
+    // Review L-2: stored before bond team runs, so a restart in between finds it.
+    opts.onTerminal?.(terminal);
     const deadline = Date.now() + waitMs;
     let panes: string[] | null = null;
     while (Date.now() < deadline) {

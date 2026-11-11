@@ -556,3 +556,54 @@ describe('P5 second half', () => {
     assert.strictEqual(pushCount, before, 'b was already pushed: only its PR is opened');
   });
 });
+
+describe('P5 review L-2: a restart during the team launch', () => {
+  const HUB2 = 'name = "h"\n[repos.a]\nurl = "https://github.com/o/a.git"\npath = "repos/a"\n';
+  function setup(hcTerminal: string | null, teamIsOpen: boolean) {
+    const db = initDatabase(':memory:');
+    const settings = new SettingsRepository(db);
+    settings.setGitHubCredential('ghp_faketoken1234567890abcdef', 'o');
+    const o = new Orchestrator(
+      new TicketRepository(db), new RunRepository(db), settings, new EventBus(new EventRepository(db)),
+      new DockerClient(), loadConfig({ dbPath: ':memory:', dataDir: ':memory:', instanceId: 'p5-unit', analysisCommand: 'off' }),
+      async () => {}, new FakeHcClient() as never
+    );
+    const t = o.ticketRepo.create({ title: 'h', hub_url: 'https://github.com/o/hub.git' });
+    const run = o.createRun(t.id);
+    o.runRepo.update(run.id, { state: 'analyzing', container_name: 'c', hc_machine: 'bond-x', hc_terminal: hcTerminal });
+    (o.dockerClient as unknown as Record<string, unknown>).injectStdin = async () => ({ stdout: '', stderr: '', exitCode: 0 });
+    o.hcClient.getTerminal = async () => ({ state: 'live', status: null, exit_code: null });
+    const launches: string[] = [];
+    (o as unknown as Record<string, unknown>).hubSessionOf = () => ({
+      sync: async () => null,
+      check: async () => ({ failures: [], warnings: [] }),
+      readHubToml: async () => parseHubToml(HUB2),
+      runner: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+      missingAgents: async () => [],
+      teamOpen: async () => teamIsOpen,
+      launchTeam: async (_hc: unknown, _m: string, _t: unknown, _r: unknown, opts: { onTerminal?: (a: string) => void }) => {
+        opts.onTerminal?.('bond-x/t2');
+        launches.push('launch');
+        return 'bond-x/t2';
+      },
+    });
+    o.github.canReadRepo = async () => false;
+    return { o, run, launches };
+  }
+
+  it('the team already open is kept, not launched again', async () => {
+    const { o, run, launches } = setup('bond-x/t1', true);
+    await (o as unknown as { startAnalysis(id: string): Promise<unknown> }).startAnalysis(run.id);
+    assert.deepStrictEqual(launches, []);
+    const after = o.runRepo.get(run.id)!;
+    assert.strictEqual(after.state, 'running');
+    assert.strictEqual(after.hc_terminal, 'bond-x/t1');
+  });
+
+  it('without an open team it launches, storing the terminal as soon as it exists', async () => {
+    const { o, run, launches } = setup(null, false);
+    await (o as unknown as { startAnalysis(id: string): Promise<unknown> }).startAnalysis(run.id);
+    assert.deepStrictEqual(launches, ['launch']);
+    assert.strictEqual(o.runRepo.get(run.id)!.hc_terminal, 'bond-x/t2');
+  });
+});

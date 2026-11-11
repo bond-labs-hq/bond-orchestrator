@@ -1258,8 +1258,26 @@ export class Orchestrator {
       // Review M-1: the team's credentials go in only now, after the analysis.
       await this.injectCredentials(run.container_name!, analysis.repos.map((r) => teamAgentFor(ticket, r.name)));
       if (!stillAnalyzing()) return current();
-      const terminal = await this.hubSessionOf(run).launchTeam(this.hcClient, run.hc_machine!, ticket, analysis.repos);
-      this.runRepo.update(runId, { hc_terminal: terminal });
+      const session = this.hubSessionOf(run);
+      // Review L-2: a restart during the launch left the team open: keep it, do not relaunch.
+      let reused = false;
+      if (run.hc_terminal) {
+        let live = false;
+        try {
+          live = (await this.hcClient.getTerminal(run.hc_terminal)).state === 'live';
+        } catch {
+          live = false;
+        }
+        reused = live && (await session.teamOpen(ticket.target_branch, analysis.repos.length));
+      }
+      if (!reused) {
+        const terminal = await session.launchTeam(this.hcClient, run.hc_machine!, ticket, analysis.repos, {
+          onTerminal: (address) => this.runRepo.update(runId, { hc_terminal: address }),
+        });
+        this.runRepo.update(runId, { hc_terminal: terminal });
+      } else {
+        this.agentEvent(run, 'team.reused', { terminal: run.hc_terminal });
+      }
     } catch (err) {
       if (!stillAnalyzing()) return current();
       const message = String((err as Error).message || err).slice(0, 300);
