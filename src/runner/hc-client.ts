@@ -125,10 +125,23 @@ export class HcClient {
     return res.address;
   }
 
-  /** `hc get <address>`: the terminal's state (`live`, `finished`), status and exit code. */
+  /**
+   * `hc get <address>`: the terminal's state (`live`, `finished`), the agent's status and
+   * the exit code. hc 0.1.20 reports the status as `{app, state}` (state: idle, working,
+   * done, blocked, error); older cores as a bare string. Both become the state string.
+   */
   async getTerminal(address: string): Promise<{ state: string | null; status: string | null; exit_code: number | null }> {
-    const res = (await this.call(['get', address, '--json'])) as { state?: string; status?: string; exit_code?: number };
-    return { state: res.state ?? null, status: res.status ?? null, exit_code: res.exit_code ?? null };
+    const res = (await this.call(['get', address, '--json'])) as { state?: string; status?: unknown; exit_code?: number };
+    return { state: res.state ?? null, status: agentStatusOf(res.status), exit_code: res.exit_code ?? null };
+  }
+
+  /**
+   * P4: paste a message into the agent's terminal and press Enter (`hc send`). `--force`
+   * types even if the agent is waiting on a dialog: a person's nudge must reach it.
+   */
+  async sendText(address: string, text: string): Promise<void> {
+    if (!text.trim()) throw new HcError('Empty message', 'usage');
+    await this.call(['send', '--json', '--force', '--', address, text]);
   }
 
   /**
@@ -142,6 +155,15 @@ export class HcClient {
       throw new HcError(`The agent exited right after starting (exit code ${t.exit_code ?? '?'}) in ${address}`, 'agent_exited');
     }
   }
+}
+
+/** hc's agent status, `{app, state}` (0.1.20) or a bare string (older), as a string. */
+export function agentStatusOf(status: unknown): string | null {
+  if (typeof status === 'string') return status || null;
+  if (status && typeof status === 'object' && typeof (status as { state?: unknown }).state === 'string') {
+    return (status as { state: string }).state || null;
+  }
+  return null;
 }
 
 /** Compare dotted versions numerically: -1, 0 or 1. */

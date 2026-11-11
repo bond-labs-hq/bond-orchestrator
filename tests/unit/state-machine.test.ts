@@ -31,6 +31,8 @@ describe('State Machine (Criterion 2)', () => {
   it('allows blocked state transitions from running and verifying, and unblocking back to running', () => {
     assert.strictEqual(canTransition('running', 'blocked'), true);
     assert.strictEqual(canTransition('verifying', 'blocked'), true);
+    // P4: a verification failure under the limit hands the run back to the agent.
+    assert.strictEqual(canTransition('verifying', 'running'), true);
     assert.strictEqual(canTransition('blocked', 'running'), true);
   });
 
@@ -41,7 +43,7 @@ describe('State Machine (Criterion 2)', () => {
       ['ready', 'pr_ready'],
       ['queued', 'verifying'],
       ['queued', 'pr_ready'],
-      ['verifying', 'running'],
+      ['verifying', 'ready'],
       ['pr_ready', 'running'],
       ['pr_ready', 'ready'],
       ['pr_ready', 'failed'],

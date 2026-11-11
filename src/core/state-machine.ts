@@ -16,7 +16,8 @@ const VALID_TRANSITIONS: Record<RunState, ReadonlySet<RunState>> = {
   ready: new Set<RunState>(['queued', 'failed']),
   queued: new Set<RunState>(['running', 'failed']),
   running: new Set<RunState>(['verifying', 'failed', 'blocked']),
-  verifying: new Set<RunState>(['pr_ready', 'failed', 'blocked']),
+  // P4: verifying -> running when a verification fails under the limit (the agent retries).
+  verifying: new Set<RunState>(['pr_ready', 'failed', 'blocked', 'running']),
   blocked: new Set<RunState>(['running', 'failed']),
   pr_ready: new Set<RunState>([]),
   failed: new Set<RunState>([]),

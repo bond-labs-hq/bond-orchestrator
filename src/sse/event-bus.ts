@@ -16,7 +16,7 @@ export class EventBus {
   publish(
     runId: string,
     ticketId: string,
-    type: 'run.state_changed' | 'run.cost_updated' | 'agent.event',
+    type: OrchestratorEvent['type'],
     payload: Record<string, unknown>
   ): OrchestratorEvent {
     const saved = this.eventRepo.add(runId, ticketId, type, payload);

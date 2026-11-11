@@ -26,6 +26,10 @@ export interface AppConfig {
    * e.g. '["bash"]' for a stub session without a paid agent.
    */
   agentCommand: string[] | null;
+  /** P4 criterion 3: verification failures in a row before the run goes to `blocked`. */
+  maxVerifyFailures: number;
+  /** P4: time limit of each verify command. */
+  verifyTimeoutMs: number;
 }
 
 export function parseAgentCommand(raw: string | undefined): string[] | null {
@@ -109,6 +113,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     memory: process.env.BOND_APP_MEMORY || '2g',
     pidsLimit: parseInt(process.env.BOND_APP_PIDS_LIMIT || '200', 10),
     agentCommand: parseAgentCommand(process.env.BOND_APP_AGENT_COMMAND),
+    maxVerifyFailures: Math.max(1, parseInt(process.env.BOND_APP_MAX_VERIFY_FAILURES || '3', 10) || 3),
+    verifyTimeoutMs: 10 * 60 * 1000,
     ...overrides,
   };
 }

@@ -16,6 +16,12 @@ const execFileAsync = promisify(execFile);
 export interface HcSandbox {
   root: string;
   hc(args: string[]): Promise<{ stdout: string; stderr: string; code: number }>;
+  /**
+   * P4 (M-1): restart this sandbox's core. `forgetMachines` also drops the core's saved
+   * state, so it comes back without the machines it had, as the user's core did after a
+   * herdr-app update (P3 manual test). Only ever the sandbox session started here.
+   */
+  restartCore(opts?: { forgetMachines?: boolean }): Promise<void>;
   cleanup(): Promise<void>;
 }
 
@@ -43,6 +49,15 @@ export function useHcSandbox(): HcSandbox {
   return {
     root,
     hc,
+    async restartCore(opts = {}) {
+      const stop = await hc(['server', 'stop', '--json']);
+      if (stop.code !== 0) throw new Error(`hc server stop failed: ${stop.stderr}`);
+      if (opts.forgetMachines) {
+        fs.rmSync(path.join(root, 's', 'herdr-core', process.env.HC_SESSION || 'bondtest'), { recursive: true, force: true });
+      }
+      const start = await hc(['server', 'start', '--json']);
+      if (start.code !== 0) throw new Error(`hc server start failed: ${start.stderr}`);
+    },
     async cleanup() {
       await hc(['server', 'stop', '--json']);
       fs.rmSync(root, { recursive: true, force: true });

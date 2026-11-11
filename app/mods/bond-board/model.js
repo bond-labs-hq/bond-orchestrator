@@ -79,18 +79,41 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       canLaunch: !active,
       canCancel: active,
       canOpen: Boolean(terminal) && run.state !== "queued",
+      // P4: delivery, blocked runs and the PR.
+      verifyFailures: Number(run?.verify_failures || 0),
+      canDeliver: Boolean(run && run.state === "running"),
+      canNudge: Boolean(run && run.state === "blocked"),
+      prUrl: run?.pr_url ?? null,
+      prNumber: run?.pr_number ?? null,
     };
   });
 }
 
+/** hc's agent status: `{app, state}` (hc 0.1.20) or a bare string (older cores). */
+export function statusText(status) {
+  if (typeof status === "string") return status || null;
+  if (status && typeof status === "object" && typeof status.state === "string") return status.state || null;
+  return null;
+}
+
+/** What each hc agent status means on the card (P4 criterion 7). */
+const AGENT_STATUS = {
+  working: "trabajando",
+  blocked: "bloqueado (espera respuesta)",
+  idle: "en espera",
+  done: "en espera (terminó su turno)",
+  error: "error",
+};
+
 /**
- * The agent's state for the card: hc's report when the terminal sends one (OSC 7501:
- * working, blocked, done, idle), else whether its program is alive, else the run state
- * from the API (the plan's fallback when the status does not reach the app).
+ * The agent's state for the card: hc's report for the agent in the terminal (working,
+ * blocked, idle, done, error), else whether its program is alive, else the run state from
+ * the API (the plan's fallback when the status does not reach the app).
  */
 export function agentStateLabel(run, hcInfo) {
   if (!run) return "sin run";
-  if (hcInfo?.status) return `agente: ${hcInfo.status}`;
+  const status = statusText(hcInfo?.status);
+  if (status) return `agente: ${AGENT_STATUS[status] ?? status}`;
   if (hcInfo?.state === "finished") return "agente: terminó";
   if (hcInfo?.state === "live") return "agente: vivo (sin estado)";
   if (run.state === "queued") return "arrancando…";
@@ -139,6 +162,18 @@ export async function launchTicket(api, ticketId, runs, githubToken) {
 /** Cancel an active run. */
 export async function cancelRun(api, runId) {
   return api(`/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", body: {} });
+}
+
+/** P4: verify, commit, push the ticket branch and open its PR (the API answers at once). */
+export async function deliverRun(api, runId) {
+  return api(`/runs/${encodeURIComponent(runId)}/deliver`, { method: "POST", body: {} });
+}
+
+/** P4 criterion 4: a person's message to a blocked run's agent; the run goes back to running. */
+export async function nudgeRun(api, runId, message) {
+  const text = String(message ?? "").trim();
+  if (!text) throw new Error("Escribe qué le dices al agente");
+  return api(`/runs/${encodeURIComponent(runId)}/nudge`, { method: "POST", body: { message: text } });
 }
 
 /** "Estimated cost" shown before launching: the run's budget cap and timeout. */

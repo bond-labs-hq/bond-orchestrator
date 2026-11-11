@@ -16,7 +16,10 @@ export type FailureReason =
   | 'cancelled'
   | 'container_error'
   | 'verification_failed'
-  | 'orphaned_on_restart';
+  | 'orphaned_on_restart'
+  | 'agent_exited'
+  | 'no_changes'
+  | 'delivery_failed';
 
 export const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'opencode', 'copilot', 'crush', 'agy'] as const;
 export type SupportedAgent = (typeof SUPPORTED_AGENTS)[number];
@@ -44,6 +47,8 @@ export interface Ticket {
   agent: string;
   model?: string;
   prompt?: string;
+  /** P4: shell commands run in the clone (as `runner`) before the push; all must pass. */
+  verify_commands: string[];
   status: RunState;
   created_at: string;
   updated_at: string;
@@ -61,6 +66,15 @@ export interface CreateTicketInput {
   agent?: string;
   model?: string;
   prompt?: string;
+  verify_commands?: string[];
+}
+
+export function validateVerifyCommands(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 20 &&
+    value.every((c) => typeof c === 'string' && c.trim().length > 0 && c.length <= 2000)
+  );
 }
 
 export function validateGitHubUrl(url: string): boolean {
@@ -80,6 +94,11 @@ export interface Run {
   hc_terminal?: string | null;
   cost_usd: number;
   cleanup_pending?: boolean;
+  /** P4: consecutive verification failures; at the limit the run goes to `blocked`. */
+  verify_failures?: number;
+  /** P4: the pull request opened for the run's branch. */
+  pr_url?: string | null;
+  pr_number?: number | null;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;
@@ -115,7 +134,7 @@ export interface OrchestratorEvent {
   id?: number;
   run_id: string;
   ticket_id: string;
-  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event';
+  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened';
   payload: RunStateChangedPayload | RunCostUpdatedPayload | AgentEventPayload | Record<string, unknown>;
   created_at: string;
 }

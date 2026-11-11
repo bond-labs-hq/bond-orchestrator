@@ -22,6 +22,28 @@ hay credencial y su login). Lanzar un run no pide token: usa ese, que llega al c
 por stdin. Sin credencial, el lanzamiento se rechaza y el diálogo lo dice. Si gh no tiene
 sesión, «Iniciar sesión» abre una pestaña con `gh auth login --web`.
 
+**Fin del run y entrega (P4):** el run deja `running` cuando el agente sale (su terminal
+de hc termina; con código 0 empieza la entrega, con otro el run falla con
+`agent_exited`) o cuando se pulsa «Entregar…» en la tarjeta. La entrega:
+
+1. **Verifica** con los `verify_commands` del ticket (array de comandos de shell que se
+   ejecutan como `runner` en el clon). Si uno falla, el run vuelve a `running` y el
+   agente recibe el comando y su salida; tras `BOND_APP_MAX_VERIFY_FAILURES` fallos
+   seguidos (3 por defecto) pasa a **Blocked** (`verification_failed`).
+2. **Commit** de lo que dejó el agente en `feat/<ticket>` (sin hooks).
+3. **Push** solo de la rama del ticket al repo del ticket: lo hace el orquestador, no el
+   agente. El token (D20) entra por stdin de un `docker exec` como root que empuja desde
+   un repo limpio (sin hooks ni configuración que el agente pueda haber escrito); el
+   agente nunca lo tiene. Cualquier otro repo o rama se rechaza antes de ejecutar nada.
+4. **PR** con la API REST de GitHub desde el host (token solo en la cabecera), con el
+   resumen del ticket; evento `run.pr_opened` y el ticket pasa a **PR Ready**.
+
+Si el push o el PR fallan, el run pasa a Blocked con el motivo. En una tarjeta Blocked,
+«Desbloquear…» manda un mensaje al agente (se escribe en su terminal, o abre otra con el
+mensaje si el agente ya salió) y el run vuelve a Running (`POST /runs/:id/nudge`).
+Si el core de hc del host se reinicia y pierde la máquina de un run vivo, la pasada
+periódica la vuelve a registrar y la sesión se abre de nuevo (M-1).
+
 Supone una máquina de un solo usuario (D18): no hay usuarios múltiples en el host.
 Cualquier proceso local que lea el fichero del token o llegue a loopback puede usar la
 API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes.
@@ -63,3 +85,7 @@ en la terminal del run: sirve para probar sin un agente de pago.
   de cada mod y vista, layout e instalador contra un `HERDR_APP_HOME` temporal
 - `npm run test:integration` — con Docker y hc reales (sesión de hc propia en `/tmp/bhc-*`,
   nunca la del usuario); necesita la imagen `bond-app-runner:p3`
+- Entrega de extremo a extremo (P4): `BOND_APP_E2E_SANDBOX=<owner>/<repo privado de prueba>
+  npm run test:integration`. Empuja ramas y abre PRs en ese repo con la sesión de `gh`
+  del host, y al terminar cierra los PRs y borra las ramas. Usa pi con el proveedor
+  propio `llamaswap` (0 USD) si está en `~/.pi/agent/models.json`. Nunca contra un repo real.

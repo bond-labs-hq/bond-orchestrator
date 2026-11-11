@@ -69,7 +69,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.strictEqual(c.elapsed, '4 min 30 s');
     assert.strictEqual(c.costUsd, 0.25);
     assert.strictEqual(c.budgetUsd, 2);
-    assert.strictEqual(c.agentState, 'agente: working');
+    assert.strictEqual(c.agentState, 'agente: trabajando');
     assert.strictEqual(c.terminal, 'bond-r-run/t1');
     assert.strictEqual(c.canOpen, true);
     assert.strictEqual(c.canCancel, true);
@@ -89,6 +89,55 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     const queued = cards.find((x: { id: string }) => x.id === 't-q');
     assert.strictEqual(queued.canOpen, false, 'no session while the run is still starting');
     assert.strictEqual(queued.agentState, 'arrancando…');
+  });
+
+  it('P4 criterion 7: shows the live agent status hc reports, in the {app, state} shape of hc 0.1.20 too', () => {
+    const run = runs[0];
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'working' } }), 'agente: trabajando');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'blocked' } }), 'agente: bloqueado (espera respuesta)');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: 'idle' }), 'agente: en espera');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: { app: 'pi', state: 'done' } }), 'agente: en espera (terminó su turno)');
+    assert.ok(!model.agentStateLabel(run, { state: 'live', status: { app: 'pi' } }).includes('object'), 'never [object Object]');
+  });
+
+  it('P4: running cards offer «Entregar», blocked ones «Desbloquear» with the reason, PR Ready ones their PR', () => {
+    const p4Tickets = [
+      { id: 't-b', title: 'Blocked', repo_url: 'https://github.com/o/r', target_branch: 'feat/b', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'blocked' },
+      { id: 't-pr', title: 'Done', repo_url: 'https://github.com/o/r', target_branch: 'feat/p', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'pr_ready' },
+    ];
+    const p4Runs = [
+      { id: 'r-b', ticket_id: 't-b', state: 'blocked', failure_reason: 'verification_failed', verify_failures: 3, hc_terminal: 'bond-r-b/t1', created_at: '2026-11-11T10:00:00Z' },
+      { id: 'r-pr', ticket_id: 't-pr', state: 'pr_ready', pr_url: 'https://github.com/o/r/pull/3', pr_number: 3, created_at: '2026-11-11T10:00:00Z' },
+    ];
+    const cards = model.buildCards([...tickets, ...p4Tickets], [...runs, ...p4Runs], {}, NOW);
+    const by = (id: string) => cards.find((x: { id: string }) => x.id === id);
+    assert.strictEqual(by('t-run').canDeliver, true);
+    assert.strictEqual(by('t-run').canNudge, false);
+    assert.strictEqual(by('t-b').canNudge, true);
+    assert.strictEqual(by('t-b').canDeliver, false);
+    assert.strictEqual(by('t-b').failureReason, 'verification_failed');
+    assert.strictEqual(by('t-b').verifyFailures, 3);
+    assert.strictEqual(by('t-b').canOpen, true, 'a blocked run keeps its session');
+    assert.strictEqual(by('t-pr').prUrl, 'https://github.com/o/r/pull/3');
+    assert.strictEqual(by('t-pr').canDeliver, false);
+    const cols = model.groupByColumn(cards);
+    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'blocked').cards.map((c: { id: string }) => c.id), ['t-b']);
+    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'pr_ready').cards.map((c: { id: string }) => c.id), ['t-pr']);
+  });
+
+  it('P4: «Entregar» and the nudge call their endpoints; an empty nudge is refused before any call', async () => {
+    const calls: Array<[string, unknown]> = [];
+    const api = async (p: string, opts: { method?: string; body?: unknown } = {}) => {
+      calls.push([`${opts.method || 'GET'} ${p}`, opts.body]);
+      return { id: 'r-b', state: 'running' };
+    };
+    await model.deliverRun(api, 'r-run');
+    await model.nudgeRun(api, 'r-b', '  mira los tests  ');
+    await assert.rejects(() => model.nudgeRun(api, 'r-b', '   '), /Escribe/);
+    assert.deepStrictEqual(calls, [
+      ['POST /runs/r-run/deliver', {}],
+      ['POST /runs/r-b/nudge', { message: 'mira los tests' }],
+    ]);
   });
 
   it('falls back to the API run state when hc gives no agent status', () => {
@@ -190,6 +239,22 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'launch', overlay: 'o1', ticket: tickets[0], runs }, 'launch-no-github',
         [['this.github = null;', 'this.github = { configured: false }; return;']]],
       ['bond-board', { view: 'cancel', overlay: 'o1', runId: 'r-run', title: 'Running one' }, 'cancel', []],
+      ['bond-board', {}, 'board-with-p4-cards',
+        [['this.tickets = [];', `this.tickets = ${JSON.stringify([
+          ...tickets,
+          { id: 't-b', title: 'Blocked', repo_url: 'https://github.com/o/r', target_branch: 'feat/b', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'blocked' },
+          { id: 't-pr', title: 'Done', repo_url: 'https://github.com/o/r', target_branch: 'feat/p', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'pr_ready' },
+        ])};`],
+         ['this.runs = [];', `this.runs = ${JSON.stringify([
+          ...runs,
+          { id: 'r-b', ticket_id: 't-b', state: 'blocked', failure_reason: 'verification_failed', verify_failures: 3, hc_terminal: 'bond-r-b/t1', created_at: '2026-11-11T10:00:00Z' },
+          { id: 'r-pr', ticket_id: 't-pr', state: 'pr_ready', pr_url: 'https://github.com/o/r/pull/3', pr_number: 3, created_at: '2026-11-11T10:00:00Z' },
+        ])};`],
+         ['this.agentStatus = {};', 'this.agentStatus = { "bond-r-run/t1": { state: "live", status: "working" } };'],
+         ['this.loaded = false;', 'this.loaded = true;'],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      ['bond-board', { view: 'deliver', overlay: 'o1', runId: 'r-run', title: 'Running one', branch: 'feat/x', repo: 'org/api' }, 'deliver', []],
+      ['bond-board', { view: 'nudge', overlay: 'o1', runId: 'r-b', title: 'Blocked', reason: 'verification_failed' }, 'nudge', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
       ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
       ['bond-settings', {}, 'github-stored-and-session',

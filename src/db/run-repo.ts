@@ -85,6 +85,7 @@ export class RunRepository {
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
         hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
+        verify_failures = ?, pr_url = ?, pr_number = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -98,6 +99,9 @@ export class RunRepository {
       merged.hc_terminal || null,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
+      merged.verify_failures || 0,
+      merged.pr_url || null,
+      merged.pr_number || null,
       merged.started_at || null,
       merged.finished_at || null,
       merged.updated_at,
@@ -132,6 +136,7 @@ export class RunRepository {
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
         hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
+        verify_failures = ?, pr_url = ?, pr_number = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ? AND state = ?
     `);
@@ -145,6 +150,9 @@ export class RunRepository {
       merged.hc_terminal || null,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
+      merged.verify_failures || 0,
+      merged.pr_url || null,
+      merged.pr_number || null,
       merged.started_at || null,
       merged.finished_at || null,
       merged.updated_at,
@@ -170,6 +178,9 @@ export class RunRepository {
       hc_terminal: row.hc_terminal ? String(row.hc_terminal) : undefined,
       cost_usd: Number(row.cost_usd),
       cleanup_pending: Boolean(row.cleanup_pending),
+      verify_failures: Number(row.verify_failures || 0),
+      pr_url: row.pr_url ? String(row.pr_url) : undefined,
+      pr_number: row.pr_number ? Number(row.pr_number) : undefined,
       started_at: row.started_at ? String(row.started_at) : undefined,
       finished_at: row.finished_at ? String(row.finished_at) : undefined,
       created_at: String(row.created_at),

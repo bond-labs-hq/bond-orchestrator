@@ -11,7 +11,7 @@ export class EventRepository {
   add(
     runId: string,
     ticketId: string,
-    type: 'run.state_changed' | 'run.cost_updated' | 'agent.event',
+    type: OrchestratorEvent['type'],
     payload: Record<string, unknown>
   ): OrchestratorEvent {
     const now = new Date().toISOString();
@@ -60,7 +60,7 @@ export class EventRepository {
       id: Number(r.id),
       run_id: String(r.run_id),
       ticket_id: String(r.ticket_id),
-      type: r.type as 'run.state_changed' | 'run.cost_updated' | 'agent.event',
+      type: r.type as OrchestratorEvent['type'],
       payload: JSON.parse(String(r.payload)),
       created_at: String(r.created_at),
     }));

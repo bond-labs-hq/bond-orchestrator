@@ -3,14 +3,19 @@
 // cancel its run; clicking the card of a running run opens the agent's terminal inside
 // its container (an hc terminal reached by docker exec) with terminal.peek.
 //
-// Props: none (the board), or { view: "launch" | "cancel", ... } when this mod is
-// opened as a dialog by the board itself.
+// P4: «Entregar…» on a running card verifies, commits, pushes `feat/<ticket>` and opens
+// the PR; a Blocked card shows why and offers «Desbloquear…», a message to the agent
+// (nudge) that puts the run back to running; a PR Ready card links its PR.
+//
+// Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge", ... }
+// when this mod is opened as a dialog by the board itself.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared } from "herdr";
+import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
+import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
 import {
   POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
+  deliverRun, nudgeRun,
 } from "./model.js";
 
 const REFRESH_KEY = "bond.board.refresh";
@@ -37,7 +42,11 @@ export default class BondBoard extends View {
       });
       return;
     }
-    if (this.view === "cancel") return;
+    if (this.view === "cancel" || this.view === "deliver") return;
+    if (this.view === "nudge") {
+      this.message = TextareaState.new({ placeholder: "qué le dices al agente (llega a su terminal)" });
+      return;
+    }
 
     this.tickets = [];
     this.runs = [];
@@ -122,6 +131,46 @@ export default class BondBoard extends View {
     });
   }
 
+  deliver(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await deliverRun(api, p.runId);
+        notify({ title: "Entregando", body: `${p.title}: verificación, push y PR`, level: "info" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  nudge(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await nudgeRun(api, p.runId, this.message.value());
+        notify({ title: "Mensaje enviado al agente", body: p.title, level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
   key(e, cx) {
     if (e.key === "escape") {
       closeOverlay(props().overlay);
@@ -142,6 +191,27 @@ export default class BondBoard extends View {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 420,
       props: { view: "cancel", runId: card.run.id, title: card.title },
+    });
+  }
+
+  openDeliver(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 460,
+      props: { view: "deliver", runId: card.run.id, title: card.title, branch: card.branch, repo: card.repo },
+    });
+  }
+
+  openNudge(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 480,
+      props: { view: "nudge", runId: card.run.id, title: card.title, reason: card.failureReason },
+    });
+  }
+
+  openPr(card) {
+    if (!card.prUrl) return;
+    exec("xdg-open", [card.prUrl]).catch(() => {
+      notify({ title: `PR #${card.prNumber}`, body: card.prUrl, level: "info" });
     });
   }
 
@@ -189,10 +259,16 @@ export default class BondBoard extends View {
       .child(h_flex().gap(8).text_size(11).text_color(t.muted)
         .child(div().child(money))
         .when(Boolean(time), (el) => el.child(div().child(time))))
-      .when(Boolean(card.failureReason) && card.status === "failed",
+      .when(Boolean(card.failureReason) && (card.status === "failed" || card.status === "blocked"),
         (el) => el.child(div().text_size(11).text_color(t.blocked).child(`motivo: ${card.failureReason}`)))
-      .child(h_flex().pt(4).gap(6)
+      .when(card.verifyFailures > 0 && card.status !== "pr_ready",
+        (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
+      .when(Boolean(card.prUrl), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
+      .child(h_flex().pt(4).gap(6).flex_wrap()
         .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
+        .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card))))
+        .when(card.canNudge, (el) => el.child(this.button(`nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card))))
+        .when(Boolean(card.prUrl), (el) => el.child(this.button(`pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card))))
         .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
         .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", () => this.openSession(card)))));
   }
@@ -254,6 +330,25 @@ export default class BondBoard extends View {
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
         this.button("dlg-confirm", this.busy ? "Cancelando…" : "Cancelar run", "danger", (cx) => this.cancel(cx)),
+      ]);
+    }
+    if (this.view === "deliver") {
+      return this.renderDialog(`Entregar «${p.title ?? ""}»`, [
+        div().text_size(12.5).text_color(t.muted).child("Se ejecutan los comandos de verificación del ticket; si pasan, se hace commit de lo que dejó el agente, se empuja la rama y se abre el PR."),
+        div().text_size(11.5).text_color(t.dim).child(`Rama ${p.branch ?? "?"} → ${p.repo ?? "?"} (solo esa rama y ese repo).`),
+      ], [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-deliver", this.busy ? "Entregando…" : "Entregar", "primary", (cx) => this.deliver(cx)),
+      ]);
+    }
+    if (this.view === "nudge") {
+      return this.renderDialog(`Desbloquear «${p.title ?? ""}»`, [
+        div().text_size(12.5).text_color(t.muted).child(p.reason ? `Bloqueado: ${p.reason}` : "El run está bloqueado."),
+        div().text_size(11.5).text_color(t.dim).child("El mensaje llega a la terminal del agente y el run vuelve a Running."),
+        Textarea.new(this.message).h(110).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
+      ], [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-nudge", this.busy ? "Enviando…" : "Enviar y reanudar", "primary", (cx) => this.nudge(cx)),
       ]);
     }
     return this.renderBoard();

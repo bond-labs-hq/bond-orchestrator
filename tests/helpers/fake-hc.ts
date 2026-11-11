@@ -5,6 +5,10 @@ export class FakeHcClient extends HcClient {
   machines = new Set<string>();
   terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string }> = [];
   removed: string[] = [];
+  added: string[] = [];
+  sent: Array<{ address: string; text: string }> = [];
+  /** P4: what `hc get` says per terminal address (default: live, no status). */
+  terminalStates = new Map<string, { state: string | null; status: string | null; exit_code: number | null }>();
 
   constructor() {
     super('hc-fake-never-run', async () => {
@@ -15,6 +19,15 @@ export class FakeHcClient extends HcClient {
   override async addMachine(name: string, containerName: string): Promise<void> {
     viaCommandFor(containerName); // same validation as the real client
     this.machines.add(name);
+    this.added.push(name);
+  }
+
+  override async getTerminal(address: string) {
+    return this.terminalStates.get(address) ?? { state: 'live', status: null, exit_code: null };
+  }
+
+  override async sendText(address: string, text: string): Promise<void> {
+    this.sent.push({ address, text });
   }
 
   override async removeMachine(name: string): Promise<void> {
@@ -30,7 +43,7 @@ export class FakeHcClient extends HcClient {
 
   override async startTerminal(machine: string, argv: string[], cwd: string): Promise<string> {
     if (!this.machines.has(machine)) throw new Error(`unknown machine ${machine}`);
-    const address = `${machine}/t1`;
+    const address = `${machine}/t${this.terminals.filter((t) => t.machine === machine).length + 1}`;
     this.terminals.push({ machine, argv, cwd, address });
     return address;
   }

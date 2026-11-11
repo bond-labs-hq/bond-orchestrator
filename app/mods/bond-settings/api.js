@@ -51,7 +51,10 @@ export async function hcGet(address) {
   const r = await hc(["get", address, "--json"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc get ${address} failed`);
   const info = JSON.parse(r.stdout);
-  return { state: info.state ?? null, status: info.status ?? null };
+  // hc 0.1.20 reports the agent status as {app, state}; older cores as a string.
+  const st = info.status;
+  const status = typeof st === "string" ? st : st && typeof st.state === "string" ? st.state : null;
+  return { state: info.state ?? null, status };
 }
 
 /** The API's base URL, for messages. */

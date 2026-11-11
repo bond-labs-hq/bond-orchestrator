@@ -227,6 +227,21 @@ describe('HTTP REST API & SSE', () => {
     assert.ok(patchRes.body.error.includes('Invalid target_branch'));
   });
 
+  it('P4: repo and branches cannot change under an active run; deliver and nudge validate (review M1)', async () => {
+    const ticket = orchestrator.ticketRepo.create({ title: 'Pinned', repo_url: 'https://github.com/org/repo.git' });
+    const run = orchestrator.createRun(ticket.id);
+    const pinned = await request(`/api/v1/tickets/${ticket.id}`, { method: 'PATCH', body: { repo_url: 'https://github.com/org/other' } });
+    assert.strictEqual(pinned.status, 409);
+    const title = await request(`/api/v1/tickets/${ticket.id}`, { method: 'PATCH', body: { title: 'Renamed' } });
+    assert.strictEqual(title.status, 200, 'other fields still editable');
+    const deliver = await request(`/api/v1/runs/${run.id}/deliver`, { method: 'POST', body: {} });
+    assert.strictEqual(deliver.status, 400, 'a ready run cannot be delivered');
+    const nudge = await request(`/api/v1/runs/${run.id}/nudge`, { method: 'POST', body: { message: '' } });
+    assert.strictEqual(nudge.status, 400);
+    assert.strictEqual((await request('/api/v1/runs/nope/deliver', { method: 'POST', body: {} })).status, 404);
+    await orchestrator.cancelRun(run.id);
+  });
+
   it('creates runs and executes valid state transitions', async () => {
     const ticket = orchestrator.ticketRepo.create({
       title: 'Run test',

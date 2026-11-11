@@ -155,6 +155,14 @@ export function createServer(orchestrator: Orchestrator): Server {
         }
         if (method === 'PATCH') {
           const body = await readJson();
+          // P4 review M1: the delivery pushes to the ticket's repo and branch; they cannot
+          // change under a run that cloned the old ones.
+          const pinned = ['repo_url', 'target_branch', 'base_branch'].filter((k) => body[k] !== undefined);
+          const active = orchestrator.runRepo.listActive().find((r) => r.ticket_id === ticketId);
+          if (pinned.length > 0 && active) {
+            sendJson(409, { error: `Cannot change ${pinned.join(', ')} while run '${active.id}' is active` });
+            return;
+          }
           try {
             const updated = orchestrator.ticketRepo.update(ticketId, body);
             if (!updated) {
@@ -252,7 +260,44 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
-      const runTransitionMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/transition$/);
+      // P4: «Entregar»: verify, commit, push the ticket branch and open the PR. Answers
+      // 202 once the run is `verifying`; the outcome arrives as events (run.pr_opened...).
+      const runDeliverMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/deliver$/);
+      if (runDeliverMatch && method === 'POST') {
+        const runId = runDeliverMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        orchestrator.deliverRun(runId).catch(() => {
+          // the delivery records its own failures on the run (blocked, failed)
+        });
+        sendJson(202, orchestrator.runRepo.get(runId));
+        return;
+      }
+
+      // P4 criterion 4: a person's nudge reaches the agent; a blocked run goes back to running.
+      const runNudgeMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/nudge$/);
+      if (runNudgeMatch && method === 'POST') {
+        const runId = runNudgeMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        const body = await readJson(64 * 1024);
+        try {
+          sendJson(200, await orchestrator.nudgeRun(runId, typeof body.message === 'string' ? body.message : ''));
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      const runTransitionMatch =pathname.match(/^\/api\/v1\/runs\/([^/]+)\/transition$/);
       if (runTransitionMatch && method === 'POST') {
         const runId = runTransitionMatch[1];
         const existingRun = orchestrator.runRepo.get(runId);

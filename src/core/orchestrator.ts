@@ -5,9 +5,19 @@ import { EventBus } from '../sse/event-bus.ts';
 import { DockerClient } from '../runner/docker-client.ts';
 import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
-import { HcClient, machineNameForRun } from '../runner/hc-client.ts';
-import { validateTransition } from './state-machine.ts';
+import { HcClient, HcError, machineNameForRun } from '../runner/hc-client.ts';
+import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerVersions } from '../runner/image-builder.ts';
+import { GitHubClient } from '../runner/github-client.ts';
+import {
+  assertPushTarget,
+  BUNDLE_PATH,
+  COMMIT_SCRIPT,
+  PUSH_SCRIPT,
+  PushNotAllowedError,
+  pullRequestBody,
+  tail,
+} from './delivery.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
@@ -36,6 +46,8 @@ export class GitHubCredentialMissingError extends ValidationError {
     this.name = 'GitHubCredentialMissingError';
   }
 }
+
+export { PushNotAllowedError };
 
 export class RebuildInProgressError extends Error {
   constructor(message: string) {
@@ -69,6 +81,8 @@ export class Orchestrator {
   public costTracker: CostTracker;
   // P3 (D19): registers each run's container as an hc machine (docker exec, no SSH).
   public hcClient: HcClient;
+  // P4: opens the run's pull request with the GitHub REST API (token in the header only).
+  public github: GitHubClient;
 
   private reconcileTimer: NodeJS.Timeout | null = null;
   private inFlightTerminations = new Set<string>();
@@ -79,6 +93,10 @@ export class Orchestrator {
   // P2 criterion 7: guard against concurrent image rebuilds.
   private rebuildInFlight = false;
   private rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void>;
+  // P4: deliveries in progress (verify, commit, push, PR), one per run.
+  private deliveries = new Map<string, Promise<Run>>();
+  // P4: a token given explicitly at start (not stored); delivery falls back to the stored one.
+  private runTokens = new Map<string, string>();
 
   constructor(
     ticketRepo: TicketRepository,
@@ -89,8 +107,10 @@ export class Orchestrator {
     config: AppConfig,
     // P2 criterion 7: injectable for tests; the real docker build is never run in unit/UI tests.
     rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void> = rebuildRunnerImageImpl,
-    hcClient: HcClient = new HcClient()
+    hcClient: HcClient = new HcClient(),
+    github: GitHubClient = new GitHubClient()
   ) {
+    this.github = github;
     this.rebuildImpl = rebuildImpl;
     this.hcClient = hcClient;
     this.ticketRepo = ticketRepo;
@@ -281,6 +301,7 @@ export class Orchestrator {
         }
 
         await this.sweepOrphanMachines();
+        await this.reregisterLostMachines();
 
         // 4. Retry any cleanup_pending runs (N3, M3)
         const pendingCleanups = this.runRepo.listCleanupPending();
@@ -344,6 +365,10 @@ export class Orchestrator {
         }
 
         await this.sweepOrphanMachines();
+        await this.reregisterLostMachines();
+        // P4 criterion 6 (M-3): an agent that ended mid-run ends the run's work.
+        await this.checkAgentExits();
+        this.resumeStrandedDeliveries();
 
         // 3. N-1 (P1 debt): detect containers that died while the orchestrator was running
         // (e.g. OOM kill). An active run (running, verifying, blocked) whose container is not
@@ -440,6 +465,379 @@ export class Orchestrator {
   }
 
   /**
+   * P4 criterion 5 (P3 debt M-1): when the host's hc core restarts and comes back without
+   * a live run's machine (a herdr-app update did it in the P3 manual test), add it again
+   * with the same name and `--via`. The agent terminal keeps running inside the container
+   * (its own hc core holds it), so the same address (`bond-<run>/t1`) answers again.
+   * Best effort and never fatal for the run: with hc down, the next sweep retries.
+   */
+  async reregisterLostMachines(): Promise<string[]> {
+    const reregistered: string[] = [];
+    const candidates = this.runRepo
+      .listActive()
+      .filter((r) => (r.state === 'running' || r.state === 'verifying' || r.state === 'blocked') && r.hc_machine && r.container_name)
+      .filter((r) => !this.startingRuns.has(r.id) && !this.inFlightTerminations.has(r.id));
+    if (candidates.length === 0) return reregistered;
+    let machines: Set<string>;
+    try {
+      machines = new Set(await this.hcClient.listMachines());
+    } catch {
+      return reregistered;
+    }
+    for (const r of candidates) {
+      if (machines.has(r.hc_machine!)) continue;
+      const latest = this.runRepo.get(r.id);
+      if (!latest || latest.hc_machine !== r.hc_machine || this.inFlightTerminations.has(r.id)) continue;
+      try {
+        await this.hcClient.addMachine(r.hc_machine!, r.container_name!);
+      } catch (err) {
+        // Added meanwhile by someone else: it is there, which is what we want.
+        if (!(err instanceof HcError && err.kind === 'name_taken')) continue;
+      }
+      reregistered.push(r.id);
+      this.eventBus.publish(r.id, r.ticket_id, 'agent.event', {
+        run_id: r.id,
+        ticket_id: r.ticket_id,
+        event: 'hc.machine_reregistered',
+        payload: { machine: r.hc_machine },
+        timestamp: Date.now(),
+      });
+    }
+    return reregistered;
+  }
+
+  /**
+   * Move a run between non-terminal states atomically, with the ticket status and the
+   * `run.state_changed` event. False if the run was no longer in `from`.
+   */
+  private setState(runId: string, from: RunState, to: RunState, reason: string | null, extra: Partial<Run> = {}): boolean {
+    validateTransition(from, to);
+    const { updated, run } = this.runRepo.updateStateConditionally(runId, from, to, {
+      ...extra,
+      failure_reason: reason || undefined,
+    });
+    if (!updated || !run) return false;
+    this.ticketRepo.updateStatus(run.ticket_id, to);
+    this.eventBus.publish(runId, run.ticket_id, 'run.state_changed', {
+      run_id: runId,
+      ticket_id: run.ticket_id,
+      old_state: from,
+      new_state: to,
+      reason,
+      timestamp: Date.now(),
+    });
+    return true;
+  }
+
+  private agentEvent(run: Run, event: string, payload: Record<string, unknown>): void {
+    this.eventBus.publish(run.id, run.ticket_id, 'agent.event', {
+      run_id: run.id,
+      ticket_id: run.ticket_id,
+      event,
+      payload,
+      timestamp: Date.now(),
+    });
+  }
+
+  /**
+   * P4 criterion 6 (P3 debt M-3): a `running` run whose agent terminal finished leaves
+   * `running` at once: exit code 0 starts the verification and delivery; any other code
+   * fails the run with `agent_exited`. Without hc (or with the machine lost, which M-1
+   * fixes) nothing is decided: the next sweep looks again.
+   */
+  async checkAgentExits(): Promise<string[]> {
+    const ended: string[] = [];
+    for (const r of this.runRepo.list({ state: 'running' })) {
+      if (!r.hc_terminal) continue;
+      if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id)) continue;
+      let t: { state: string | null; exit_code: number | null };
+      try {
+        t = await this.hcClient.getTerminal(r.hc_terminal);
+      } catch {
+        continue;
+      }
+      if (t.state !== 'finished') continue;
+      const latest = this.runRepo.get(r.id);
+      if (!latest || latest.state !== 'running' || latest.hc_terminal !== r.hc_terminal) continue;
+      ended.push(r.id);
+      this.agentEvent(latest, 'agent.exited', { terminal: r.hc_terminal, exit_code: t.exit_code });
+      if (t.exit_code === 0) {
+        this.deliverRun(r.id).catch(() => {
+          // runDelivery records its own failures on the run
+        });
+      } else {
+        try {
+          await this.terminateRun(r.id, 'failed', 'agent_exited');
+        } catch {
+          // retried on the next sweep
+        }
+      }
+    }
+    return ended;
+  }
+
+  /** A `verifying` run with no delivery in progress (e.g. after a restart): resume it. */
+  private resumeStrandedDeliveries(): void {
+    for (const r of this.runRepo.list({ state: 'verifying' })) {
+      if (this.deliveries.has(r.id) || this.inFlightTerminations.has(r.id)) continue;
+      this.deliverRun(r.id).catch(() => {});
+    }
+  }
+
+  /** The delivery in progress for a run, if any (tests wait on it). */
+  deliveryOf(runId: string): Promise<Run> | undefined {
+    return this.deliveries.get(runId);
+  }
+
+  /**
+   * P4: verify, commit, push `feat/<ticket>` and open the PR. Started when the agent exits
+   * with 0 (M-3) or on request (`POST /runs/:id/deliver`, the card's «Entregar»). The run
+   * is `verifying` as soon as this returns; the promise settles with the final run:
+   * `pr_ready` with its PR, back to `running` after a verification failure under the
+   * limit (the agent is told why), `blocked` at the limit or if the delivery fails, or
+   * `failed/no_changes` when the branch has nothing to deliver.
+   */
+  deliverRun(runId: string): Promise<Run> {
+    const existing = this.deliveries.get(runId);
+    if (existing) return existing;
+    const run = this.runRepo.get(runId);
+    if (!run) throw new Error(`Run '${runId}' not found`);
+    if (run.state !== 'running' && run.state !== 'verifying') {
+      throw new InvalidStateTransitionError(run.state, 'verifying');
+    }
+    if (run.state === 'running' && !this.setState(runId, 'running', 'verifying', null)) {
+      throw new InvalidStateTransitionError(this.runRepo.get(runId)?.state ?? run.state, 'verifying');
+    }
+    const p = this.runDelivery(runId).finally(() => this.deliveries.delete(runId));
+    this.deliveries.set(runId, p);
+    return p;
+  }
+
+  private async runDelivery(runId: string): Promise<Run> {
+    const run = this.runRepo.get(runId)!;
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    const current = () => this.runRepo.get(runId)!;
+    const stillVerifying = () => this.runRepo.get(runId)?.state === 'verifying';
+    if (!ticket || !run.container_name) {
+      this.setState(runId, 'verifying', 'blocked', 'delivery_failed: the run has no ticket or container');
+      return current();
+    }
+    const ctr = run.container_name;
+    try {
+      // 1. Verification (criterion 3): every command must pass, as runner, in the clone.
+      const verification: string[] = [];
+      for (const cmd of ticket.verify_commands) {
+        let res: { stdout: string; stderr: string; exitCode: number };
+        try {
+          // `timeout` inside the container too: killing the docker CLI would not stop it.
+          const secs = Math.max(1, Math.floor(this.config.verifyTimeoutMs / 1000));
+          res = await this.dockerClient.exec(
+            ctr,
+            ['timeout', '-k', '5', String(secs), 'sh', '-c', `cd /workspace/repo && ${cmd}`],
+            'runner',
+            this.config.verifyTimeoutMs + 15_000
+          );
+        } catch (err) {
+          res = { stdout: '', stderr: (err as Error).message, exitCode: 124 };
+        }
+        if (!stillVerifying()) return current();
+        if (res.exitCode !== 0) {
+          return await this.verificationFailed(runId, ticket, cmd, res);
+        }
+        verification.push(`\`${cmd}\`: OK`);
+      }
+      this.agentEvent(run, 'verification.passed', { commands: ticket.verify_commands.length });
+
+      // 2. Commit what the agent left on the run's branch; count what it adds to the base.
+      const login = this.settingsRepo.getGitHubSummary().login;
+      const commit = await this.dockerClient.exec(
+        ctr,
+        [
+          'sh', '-c', COMMIT_SCRIPT, 'bond-commit',
+          ticket.target_branch,
+          `${ticket.title}\n\nbond-app run ${runId} (ticket ${ticket.id})`,
+          login || 'bond-app',
+          login ? `${login}@users.noreply.github.com` : 'bond-app@localhost',
+          ticket.base_branch,
+        ],
+        'runner',
+        120_000
+      );
+      if (!stillVerifying()) return current();
+      if (commit.exitCode !== 0) {
+        throw new Error(`commit failed (exit ${commit.exitCode}): ${tail(commit.stderr || commit.stdout, 5)}`);
+      }
+      const ahead = Number(/ahead=(\d+)/.exec(commit.stdout)?.[1] ?? 'NaN');
+      // Review M4: a pushed branch can run GitHub Actions with the repo's secrets. A run
+      // that touches .github/workflows is not pushed: a person reviews it first.
+      const workflows = Number(/workflows=(\d+)/.exec(commit.stdout)?.[1] ?? '0');
+      if (workflows > 0) {
+        throw new Error(`the branch changes .github/workflows (${workflows} file(s)); not pushed: review it by hand`);
+      }
+      if (!Number.isFinite(ahead)) throw new Error('commit step gave no commit count');
+      if (ahead === 0) {
+        this.agentEvent(run, 'delivery.no_changes', { branch: ticket.target_branch });
+        return await this.terminateRun(runId, 'failed', 'no_changes');
+      }
+
+      // 3. Push only the ticket's branch to the ticket's repo (criterion 2).
+      const token = this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
+      if (!token) throw new GitHubCredentialMissingError();
+      await this.pushRunBranch(runId, ticket.repo_url, ticket.target_branch, token);
+      if (!stillVerifying()) return current();
+
+      // 4. The pull request, with the ticket summary (criterion 1).
+      const pr = await this.github.openPullRequest(token, ticket.repo_url, {
+        head: ticket.target_branch,
+        base: ticket.base_branch,
+        title: ticket.title,
+        body: pullRequestBody(ticket, run, verification),
+      });
+      this.runRepo.update(runId, { pr_url: pr.url, pr_number: pr.number });
+      if (!stillVerifying()) {
+        // Cancelled while the PR was being opened: keep its link, but the run is over.
+        this.agentEvent(run, 'delivery.pr_after_cancel', { pr_url: pr.url });
+        return current();
+      }
+      this.eventBus.publish(runId, ticket.id, 'run.pr_opened', {
+        run_id: runId,
+        ticket_id: ticket.id,
+        pr_url: pr.url,
+        pr_number: pr.number,
+        created: pr.created,
+        branch: ticket.target_branch,
+        timestamp: Date.now(),
+      });
+      return await this.terminateRun(runId, 'pr_ready', null);
+    } catch (err) {
+      if (!stillVerifying()) return current();
+      const message = String((err as Error).message || err).slice(0, 300);
+      this.agentEvent(run, 'delivery.failed', { error: message });
+      this.setState(runId, 'verifying', 'blocked', `delivery_failed: ${message}`);
+      return current();
+    }
+  }
+
+  /**
+   * Criterion 3: count the failure. Under the limit the run goes back to `running` and the
+   * agent gets the failing command and its output; at the limit it goes to `blocked`
+   * (`verification_failed`) and waits for a person's nudge.
+   */
+  private async verificationFailed(
+    runId: string,
+    ticket: Ticket,
+    cmd: string,
+    res: { stdout: string; stderr: string; exitCode: number }
+  ): Promise<Run> {
+    const run = this.runRepo.get(runId)!;
+    const failures = (run.verify_failures || 0) + 1;
+    const max = this.config.maxVerifyFailures;
+    const output = tail(`${res.stdout}\n${res.stderr}`);
+    this.agentEvent(run, 'verification.failed', { command: cmd, exit_code: res.exitCode, attempt: failures, max, output });
+    if (failures >= max) {
+      this.setState(runId, 'verifying', 'blocked', 'verification_failed', { verify_failures: failures });
+      return this.runRepo.get(runId)!;
+    }
+    if (this.setState(runId, 'verifying', 'running', null, { verify_failures: failures })) {
+      const message =
+        `La verificación de bond-app falló (intento ${failures} de ${max}): el comando "${cmd}" salió con código ${res.exitCode}.\n` +
+        `${output}\nCorrígelo en la rama ${ticket.target_branch}; cuando termines, sal para que bond-app vuelva a verificar.`;
+      try {
+        await this.notifyAgent(runId, ticket, message);
+      } catch (err) {
+        // Review L6: without an agent to fix it, retrying is pointless: a person decides.
+        const error = String((err as Error).message || err).slice(0, 200);
+        this.agentEvent(run, 'agent.notify_failed', { error });
+        this.setState(runId, 'running', 'blocked', `verification_failed: the agent could not be told (${error})`);
+      }
+    }
+    return this.runRepo.get(runId)!;
+  }
+
+  /**
+   * Get a message to the run's agent: typed into its terminal if it is still alive, else
+   * a new agent terminal on the run's machine with the message as its first prompt.
+   */
+  private async notifyAgent(runId: string, ticket: Ticket, message: string): Promise<string> {
+    const run = this.runRepo.get(runId)!;
+    if (!run.hc_machine) throw new Error('The run has no hc session');
+    if (run.hc_terminal) {
+      let state: string | null = null;
+      try {
+        state = (await this.hcClient.getTerminal(run.hc_terminal)).state;
+      } catch {
+        state = null;
+      }
+      if (state === 'live') {
+        await this.hcClient.sendText(run.hc_terminal, message);
+        return run.hc_terminal;
+      }
+    }
+    const n = Number(/\/t(\d+)$/.exec(run.hc_terminal || '')?.[1] || '1') + 1;
+    const terminal = await this.hcClient.startTerminal(
+      run.hc_machine,
+      this.agentCommandFor(ticket, message),
+      '/workspace/repo',
+      `agent-${n}`
+    );
+    this.runRepo.update(runId, { hc_terminal: terminal });
+    return terminal;
+  }
+
+  /**
+   * Criterion 4: a person's nudge from herdr-app. It reaches the agent (typed into its
+   * terminal, or a new agent terminal if it had exited) and a `blocked` run goes back to
+   * `running` with its failure count reset. A `running` run just gets the message.
+   */
+  async nudgeRun(runId: string, message: string): Promise<Run> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new Error(`Run '${runId}' not found`);
+    const text = typeof message === 'string' ? message.trim() : '';
+    if (!text || text.length > 4000) throw new ValidationError("'message' must be 1 to 4000 characters");
+    if (this.deliveries.has(runId)) {
+      throw new ValidationError('The run is being verified or delivered: wait for it to finish before nudging');
+    }
+    if (run.state !== 'blocked' && run.state !== 'running') {
+      throw new ValidationError(`Only a blocked or running run can be nudged (this one is '${run.state}')`);
+    }
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
+    const terminal = await this.notifyAgent(runId, ticket, text);
+    this.agentEvent(run, 'nudge', { terminal, message: text, from_state: run.state });
+    if (run.state === 'blocked') {
+      this.setState(runId, 'blocked', 'running', null, { verify_failures: 0 });
+    }
+    return this.runRepo.get(runId)!;
+  }
+
+  /**
+   * Criterion 2: push the run's bundled branch from the container, as root, with the token
+   * on stdin (D8). Refuses (PushNotAllowedError) any repo or branch but the ticket's.
+   */
+  async pushRunBranch(runId: string, repoUrl: string, branch: string, token?: string): Promise<void> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new Error(`Run '${runId}' not found`);
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
+    assertPushTarget(ticket, repoUrl, branch);
+    if (!run.container_name) throw new Error('The run has no container');
+    const secret = token || this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
+    if (!secret) throw new GitHubCredentialMissingError();
+    const res = await this.dockerClient.injectStdin(
+      run.container_name,
+      ['bash', '-c', PUSH_SCRIPT, 'runner-push', repoUrl, branch, BUNDLE_PATH],
+      `${secret}\n`,
+      undefined,
+      120_000
+    );
+    if (res.exitCode !== 0) {
+      const out = tail(`${res.stdout}\n${res.stderr}`, 6).split(secret).join('***');
+      throw new Error(`push of ${branch} failed (exit ${res.exitCode}): ${out}`);
+    }
+    this.agentEvent(run, 'branch.pushed', { repo: repoUrl, branch });
+  }
+
+  /**
    * Create a run for a ticket. Rejects if the ticket already has an active run (M10).
    */
   createRun(ticketId: string): Run {
@@ -495,6 +893,7 @@ export class Orchestrator {
       if (!githubToken) {
         throw new GitHubCredentialMissingError();
       }
+      if (options.githubToken) this.runTokens.set(runId, options.githubToken);
       if (!validateGitHubUrl(ticket.repo_url)) {
         throw new ValidationError(`Invalid repo_url '${ticket.repo_url}'`);
       }
@@ -695,6 +1094,7 @@ export class Orchestrator {
     } finally {
       this.startingRuns.delete(runId);
       if (startError) {
+        this.runTokens.delete(runId);
         // M-D: Teardown resources unconditionally in finally
         try {
           await this.teardownRunResources(runId, containerName);
@@ -738,14 +1138,18 @@ export class Orchestrator {
    * ticket's agent with the ticket prompt as its first message (interactive, so the user
    * can watch and steer it from herdr-app).
    */
-  agentCommandFor(ticket: Ticket): string[] {
+  agentCommandFor(ticket: Ticket, promptOverride?: string): string[] {
     if (this.config.agentCommand && this.config.agentCommand.length > 0) {
       return [...this.config.agentCommand];
     }
     if (!isValidAgent(ticket.agent)) {
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
-    const prompt = (ticket.prompt || '').trim();
+    const prompt = (promptOverride ?? ticket.prompt ?? '').trim();
+    // P4: the ticket's model for pi (`--model provider/id`), e.g. llamaswap/flash-halogen.
+    if (ticket.agent === 'pi' && ticket.model) {
+      return prompt ? ['pi', '--model', ticket.model, prompt] : ['pi', '--model', ticket.model];
+    }
     return prompt ? [ticket.agent, prompt] : [ticket.agent];
   }
 
@@ -835,6 +1239,7 @@ export class Orchestrator {
       return this.runRepo.get(runId)!;
     }
     this.inFlightTerminations.add(runId);
+    this.runTokens.delete(runId);
 
     try {
       const run = this.runRepo.get(runId);

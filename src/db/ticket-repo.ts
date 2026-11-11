@@ -4,6 +4,7 @@ import {
   validateGitHubUrl,
   isValidAgent,
   validateBranchName,
+  validateVerifyCommands,
   type Ticket,
   type CreateTicketInput,
   type RunState,
@@ -53,13 +54,21 @@ export class TicketRepository {
       throw new Error(`Invalid agent '${agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
     }
 
+    const verifyCommands = input.verify_commands ?? [];
+    if (!validateVerifyCommands(verifyCommands)) {
+      throw new Error("Field 'verify_commands' must be an array of at most 20 non-empty strings");
+    }
+    if (targetBranch === baseBranch) {
+      throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
+    }
+
     const status: RunState = 'ready';
 
     const stmt = this.db.prepare(`
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
-        budget_usd, timeout_minutes, agent, model, prompt, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        budget_usd, timeout_minutes, agent, model, prompt, verify_commands, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
@@ -74,6 +83,7 @@ export class TicketRepository {
       agent,
       input.model || null,
       input.prompt || null,
+      JSON.stringify(verifyCommands),
       status,
       now,
       now
@@ -117,6 +127,15 @@ export class TicketRepository {
     if (updates.base_branch !== undefined && !validateBranchName(updates.base_branch)) {
       throw new Error(`Invalid base_branch '${updates.base_branch}'`);
     }
+    if (updates.verify_commands !== undefined && !validateVerifyCommands(updates.verify_commands)) {
+      throw new Error("Field 'verify_commands' must be an array of at most 20 non-empty strings");
+    }
+    if (
+      (updates.target_branch !== undefined || updates.base_branch !== undefined) &&
+      (updates.target_branch ?? existing.target_branch) === (updates.base_branch ?? existing.base_branch)
+    ) {
+      throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
+    }
     if (updates.budget_usd !== undefined) {
       const b = Number(updates.budget_usd);
       if (isNaN(b) || b <= 0 || !isFinite(b)) {
@@ -136,7 +155,7 @@ export class TicketRepository {
       UPDATE tickets SET
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
-        status = ?, updated_at = ?
+        verify_commands = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
 
@@ -151,6 +170,7 @@ export class TicketRepository {
       merged.agent,
       merged.model || null,
       merged.prompt || null,
+      JSON.stringify(merged.verify_commands ?? []),
       merged.status,
       merged.updated_at,
       id
@@ -178,9 +198,20 @@ export class TicketRepository {
       agent: String(row.agent),
       model: row.model ? String(row.model) : undefined,
       prompt: row.prompt ? String(row.prompt) : undefined,
+      verify_commands: parseVerifyCommands(row.verify_commands),
       status: row.status as RunState,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
     };
+  }
+}
+
+function parseVerifyCommands(raw: unknown): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(String(raw));
+    return validateVerifyCommands(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }

@@ -41,6 +41,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       agent TEXT NOT NULL DEFAULT 'pi',
       model TEXT,
       prompt TEXT,
+      verify_commands TEXT,
       status TEXT NOT NULL DEFAULT 'ready',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -57,6 +58,9 @@ export function initDatabase(dbPath: string): DatabaseSync {
       hc_terminal TEXT,
       cost_usd REAL NOT NULL DEFAULT 0.0,
       cleanup_pending INTEGER NOT NULL DEFAULT 0,
+      verify_failures INTEGER NOT NULL DEFAULT 0,
+      pr_url TEXT,
+      pr_number INTEGER,
       started_at TEXT,
       finished_at TEXT,
       created_at TEXT NOT NULL,
@@ -121,6 +125,16 @@ export function initDatabase(dbPath: string): DatabaseSync {
   }
   if (!colNames.has('cleanup_pending')) {
     db.exec('ALTER TABLE runs ADD COLUMN cleanup_pending INTEGER NOT NULL DEFAULT 0;');
+  }
+  // P4: delivery (verification failures, the PR) and the ticket's verify commands.
+  if (!colNames.has('verify_failures')) {
+    db.exec('ALTER TABLE runs ADD COLUMN verify_failures INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!colNames.has('pr_url')) db.exec('ALTER TABLE runs ADD COLUMN pr_url TEXT;');
+  if (!colNames.has('pr_number')) db.exec('ALTER TABLE runs ADD COLUMN pr_number INTEGER;');
+  const ticketCols = db.prepare('PRAGMA table_info(tickets)').all() as unknown as Array<{ name: string }>;
+  if (!ticketCols.some((c) => c.name === 'verify_commands')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN verify_commands TEXT;');
   }
 
   return db;

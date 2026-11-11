@@ -292,7 +292,7 @@ export class DockerClient {
     args.push(containerName, ...command);
 
     try {
-      const { stdout, stderr } = await execFileAsync('docker', args, { timeout: timeoutMs });
+      const { stdout, stderr } = await execFileAsync('docker', args, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 });
       return { stdout, stderr, exitCode: 0 };
     } catch (err: unknown) {
       const e = err as { stdout?: string; stderr?: string; code?: number; killed?: boolean; message?: string };
