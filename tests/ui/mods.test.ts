@@ -174,7 +174,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
   it('herdr-app check passes for every bond-* mod', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const mods = fs.readdirSync(modsDir).filter((n) => n.startsWith('bond-'));
-    assert.deepStrictEqual(mods.sort(), ['bond-board', 'bond-settings']);
+    assert.deepStrictEqual(mods.sort(), ['bond-board', 'bond-settings', 'bond-titlebar']);
     for (const m of mods) {
       const out = check(path.join(modsDir, m));
       assert.match(out, /check passed/);
@@ -204,6 +204,29 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     }
   });
 
+  it('herdr-app check passes for bond-titlebar with window buttons drawn (Linux/Windows, maximized or not)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    for (const maximized of [false, true]) {
+      const dir = path.join(scratch, `bond-titlebar-${maximized}`);
+      fs.cpSync(path.join(modsDir, 'bond-titlebar'), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      const src = fs.readFileSync(main, 'utf8');
+      const fake = { platform: 'linux', titlebar: 'none', buttons: true, maximized, fullscreen: false, active: true };
+      const patched = src.replace(', window as win }', ' }') + `\nfunction win() { return ${JSON.stringify(fake)}; }\n`;
+      assert.notStrictEqual(patched, src, 'window import found');
+      fs.writeFileSync(main, patched);
+      assert.match(check(dir), /check passed/, `maximized=${maximized}`);
+    }
+    for (const icon of ['min', 'max', 'restore', 'close']) {
+      assert.ok(fs.existsSync(path.join(modsDir, 'bond-titlebar', `${icon}.svg`)), `${icon}.svg`);
+    }
+    const src = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
+    for (const cmd of ['window.minimize', 'window.maximize', 'window.close']) assert.ok(src.includes(`"${cmd}"`), cmd);
+    assert.match(src, /on_mouse_down\("left", \(_e, cx\) => cx\.stop_propagation\(\)\)/, 'buttons keep their presses');
+  });
+
   it('the bond layout is valid JSON, has unique ids and only references existing mods', () => {
     const layout = JSON.parse(fs.readFileSync(path.join(repoRoot, 'app', 'layouts', 'bond.json'), 'utf8'));
     const ids: string[] = [];
@@ -221,9 +244,18 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     for (const m of mods) {
       assert.ok(SHIPPED_MODS.has(m) || fs.existsSync(path.join(modsDir, m, 'main.js')), `mod ${m} exists`);
     }
-    assert.ok(mods.includes('bond-board') && mods.includes('bond-settings'));
+    assert.ok(mods.includes('bond-board') && mods.includes('bond-settings') && mods.includes('bond-titlebar'));
     assert.ok(hasTab, 'a tab block, so peeked/kept run terminals have a place');
     assert.strictEqual(layout.preview, 'layouts/bond.svg');
+    // Own title bar: no system bar, a draggable bond-titlebar block on top, body below.
+    assert.strictEqual(layout.titlebar, 'none');
+    assert.strictEqual(layout.type, 'column');
+    const [bar, body] = layout.children;
+    assert.deepStrictEqual(bar.content, { mod: 'bond-titlebar' });
+    assert.strictEqual(bar.window_drag, true);
+    assert.deepStrictEqual(bar.size, { px: 34 });
+    assert.strictEqual(body.type, 'row');
+    assert.strictEqual(layout.children.length, 2);
     assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'layouts', 'bond.svg')));
   });
 

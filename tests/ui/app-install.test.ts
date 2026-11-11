@@ -46,7 +46,7 @@ describe('npm run app:install (P3)', () => {
   it('installs the bond layout and the bond-* mods, checks versions, and passes herdr-app check', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
     const res = run('--check', '--api', 'http://127.0.0.1:3999/api/v1', '--token-file', tokenFile);
     assert.strictEqual(res.status, 0, res.stderr);
-    assert.match(res.stdout, /herdr-app check passed: bond-board, bond-settings/);
+    assert.match(res.stdout, /herdr-app check passed: bond-board, bond-settings, bond-titlebar/);
     assert.match(res.stdout, /herdr-app \d+\.\d+\.\d+ \(min 0\.1\.12\), hc \d+\.\d+\.\d+ \(min 0\.1\.17\)/);
 
     assert.ok(fs.existsSync(path.join(home, 'layouts', 'bond.json')));
@@ -61,6 +61,9 @@ describe('npm run app:install (P3)', () => {
       assert.ok(cfg.includes(JSON.stringify(tokenFile)), 'token file path, not the token');
     }
     assert.ok(fs.existsSync(path.join(home, 'mods', 'bond-board', 'model.js')));
+    const bar = path.join(home, 'mods', 'bond-titlebar');
+    for (const f of ['main.js', 'mod.json', 'close.svg', '.bond-app']) assert.ok(fs.existsSync(path.join(bar, f)), `bond-titlebar/${f}`);
+    assert.strictEqual(fs.existsSync(path.join(bar, 'config.js')), false, 'the title bar does not call the API');
     // Nothing else of the user's kind is created (no settings, keys, other mods).
     assert.deepStrictEqual(fs.readdirSync(path.join(home, 'mods')).filter((n) => !n.startsWith('bond-')), []);
   });

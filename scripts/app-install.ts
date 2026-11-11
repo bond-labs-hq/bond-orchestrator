@@ -185,7 +185,10 @@ export function install(opts: InstallOptions): InstallResult {
     const dest = path.join(modsDest, name);
     fs.rmSync(dest, { recursive: true, force: true });
     copyDir(path.join(modsSrc, name), dest);
-    fs.writeFileSync(path.join(dest, 'config.js'), configJs(opts.api, opts.tokenFile));
+    // Only mods that talk to the API carry a config.js (bond-titlebar doesn't).
+    if (fs.existsSync(path.join(modsSrc, name, 'config.js'))) {
+      fs.writeFileSync(path.join(dest, 'config.js'), configJs(opts.api, opts.tokenFile));
+    }
     fs.writeFileSync(path.join(dest, '.bond-app'), JSON.stringify(marker, null, 2) + '\n');
   }
 

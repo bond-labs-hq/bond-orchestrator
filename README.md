@@ -7,7 +7,9 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   (token por instalación en `~/.bond-app/token`, fichero 0600).
 - **Frontend:** herdr-app con el layout `bond` y los mods `bond-board` (tablero de tickets
   por columnas, lanzar y cancelar runs, abrir la sesión del agente) y `bond-settings`
-  (credenciales de agentes y «Rebuild»). Viven en `app/` y se instalan con un comando.
+  (credenciales de agentes y «Rebuild»), más `bond-titlebar`: el layout quita la barra de
+  título del sistema y dibuja la suya («bond», arrastrable, con minimizar, maximizar y
+  cerrar en Linux y Windows). Viven en `app/` y se instalan con un comando.
 - **Sesión del run:** cada contenedor lleva herdr-core (`hc`); al arrancar el run, el
   orquestador lo registra como máquina de hc (`bond-<run>`) por `docker exec`, sin SSH ni
   puertos publicados, y arranca el agente en una terminal de hc como `runner`. Pulsar la
