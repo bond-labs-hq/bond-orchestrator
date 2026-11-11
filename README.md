@@ -38,10 +38,10 @@ de hc termina; con código 0 empieza la entrega, con otro el run falla con
 4. **PR** con la API REST de GitHub desde el host (token solo en la cabecera), con el
    resumen del ticket; evento `run.pr_opened` y el ticket pasa a **PR Ready**.
 
-**Hub en cada run (P5, primera parte):** un ticket trabaja sobre un solo repo
-(`repo_url`, el flujo de P4), sobre una lista de repos (`repos: [{url, base_branch?}]`;
-con dos o más, el run **crea un hub** con `bond hub init`/`add`) o sobre un
-**hub que ya existe** (`hub_url` y `hub_base`, un repo con `hub.toml`). Los tickets
+**Hub en cada run (P5):** un ticket trabaja sobre un solo repo (`repo_url`, el flujo de
+P4), sobre una lista de repos (`repos: [{url, base_branch?, agent?}]`; con dos o más, el
+run **crea un hub** con `bond hub init`/`add`) o sobre un **hub que ya existe**
+(`hub_url`, `hub_base` y, opcional, `repo_agents: {repo: agente}`). Los tickets
 antiguos se leen como lista de uno. En un run con hub:
 
 1. **Montaje:** se clona el hub (o se crea) en `/workspace/hub` y cada repo de su
@@ -51,27 +51,43 @@ antiguos se leen como lista de uno. En un run con hub:
 2. **Análisis** (estado `analyzing`, evento `hub.analysis`): comprobaciones fijas
    (`bond hub sync --yes` y `bond hub check`; repos sin `url`, fuera de github.com o que
    el token no puede leer; bases que no existen; agentes del equipo que no están en la
-   imagen) y después un agente de hub (el pi del ticket en modo `-p`, solo con
-   herramientas de lectura) que lee la historia, `AGENTS.md` y `docs/` y dice qué repos
-   faltan. Con huecos, el run pasa a **Blocked** (`hub_incomplete`) sin lanzar ningún
-   agente de repo, y la tarjeta enseña el análisis. **«Aprobar arreglos…»**
+   imagen; el check `agentes` de `bond hub check` cuenta solo si nombra el agente del
+   equipo en ese repo) y después un agente de hub (el pi del ticket en modo `-p`, solo
+   con herramientas de lectura, con un HOME desechable que solo tiene su propia
+   credencial: las del equipo entran en el contenedor después del análisis) que lee la
+   historia, `AGENTS.md` y `docs/` y dice qué repos faltan, o que falta algo sin lo que
+   la historia no se puede hacer. Con huecos, el run pasa a **Blocked**
+   (`hub_incomplete`) sin lanzar ningún agente de repo, y la tarjeta enseña el análisis. **«Aprobar arreglos…»**
    (`POST /runs/:id/hub/approve`) aplica los que tienen arreglo (`url` de un repo que no
    la tenía, si el token puede leer `github.com/<dueño del hub>/<repo>`; `bond hub add`
    de un repo que falta) en la rama del run del hub, los commitea allí y vuelve a
    analizar. El agente de hub corre con `--no-approve` (ignora el `.pi` del hub, que aún
    no es de confianza). `BOND_APP_ANALYSIS_COMMAND` sustituye el agente de hub (array JSON; el
-   prompt va al final) u `off` lo quita.
+   prompt va al final) u `off` lo quita. **«Desbloquear…»** en ese estado manda
+   instrucciones al agente de hub, reintenta montar lo que falte y vuelve a analizar
+   (también cuando ningún hueco tenía arreglo automático).
 3. **Equipo:** con el hub completo, la terminal de hc del run abre herdr (su TUI) y en
-   ella `bond team feat/<ticket> --yes --agent <agente del ticket>`: un worktree y un
-   agente por repo (todos del mismo tipo: un agente distinto por repo necesita un cambio
-   en bond), que reciben el
+   ella `bond team feat/<ticket> --yes`: un worktree y un agente por repo. El agente de
+   cada repo es el que le da el ticket (o el del ticket): el run lo pone como
+   `default_agent` en el `.bond/bond.toml` de ese repo solo en disco, mientras se abre el
+   equipo, y después lo deja como estaba. Solo valen agentes que la imagen trae
+   (`BOND_APP_IMAGE_AGENTS`, hoy `pi`); otro se rechaza al crear el ticket. Reciben el
    prompt del ticket (`bond team prompt`). «Abrir sesión» en la tarjeta enseña esa sesión
    de herdr con los paneles de los agentes. La imagen trae la config de herdr sin el
    asistente de primer arranque y pi confía en `/workspace` y en los worktrees, para que
    nada se quede esperando una pregunta.
 
-Pendiente (segunda parte de P5): la entrega por repo (y del hub si cambió), que hoy se
-rechaza en un run con hub, y «Desbloquear» como instrucciones al agente de hub.
+4. **Entrega por repo** («Entregar…»): en cada repo con la rama del run, verificación en
+   su worktree, commit de lo que dejó su agente y push de `feat/<ticket>` con las
+   garantías de P4 (root sobre el sha exacto, base real de GitHub, guarda de
+   `.github/workflows`, solo los repos del run y solo esa rama), y su PR; después el hub,
+   si tiene remoto y su rama del run añade commits (p. ej. los arreglos aprobados). Los
+   commits de config de bond (bond init en un repo) son cambios y se entregan. El estado
+   de cada repo queda en el run (`repo_states`): si uno falla, el run pasa a Blocked
+   nombrándolo, y un reintento no vuelve a empujar ni a abrir PR en los ya entregados.
+   El ticket pasa a PR Ready solo cuando todos los repos con cambios tienen su PR. La
+   tarjeta enseña cada repo con su PR. «Desbloquear…» en un run con hub bloqueado por la
+   entrega manda el mensaje a todo el equipo (`bond team prompt`).
 
 Si el push o el PR fallan, el run pasa a Blocked con el motivo. En una tarjeta Blocked,
 «Desbloquear…» manda un mensaje al agente (se escribe en su terminal, o abre otra con el

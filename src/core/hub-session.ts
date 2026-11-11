@@ -14,14 +14,16 @@ import {
   HUB_DIR,
   HubTomlError,
   buildHubLocalToml,
+  agentesFailureMatters,
   githubParts,
   parseHubToml,
+  teamAgentFor,
   repoNameFromUrl,
   setRepoUrlInHubToml,
   type HubProbe,
   type HubToml,
 } from './hub.ts';
-import { isValidAgent, validateBranchName, validateGitHubUrl, type HubFix, type Ticket } from '../types.ts';
+import { isValidAgent, validateBranchName, validateGitHubUrl, type HubAnalysisRepo, type HubFix, type Ticket } from '../types.ts';
 
 export class HubMountError extends Error {
   constructor(message: string) {
@@ -251,11 +253,11 @@ export class HubSession {
    * every agent a repo's bond.toml lists, but a run only starts the team's agents (checked
    * apart, in the image): those failures are warnings.
    */
-  async check(): Promise<{ failures: string[]; warnings: string[] }> {
+  async check(teamAgent: (repo: string) => string = () => ''): Promise<{ failures: string[]; warnings: string[] }> {
     const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && bond hub check --json </dev/null`], 120_000);
     const failures: string[] = [];
     const warnings: string[] = [];
-    let parsed: { repos?: Array<{ repo?: string; checks?: Array<{ check?: string; level?: string; detail?: string }> }> };
+    let parsed: { repos?: Array<{ repo?: string; path?: string; checks?: Array<{ check?: string; level?: string; detail?: string }> }> };
     try {
       parsed = JSON.parse(res.stdout);
     } catch {
@@ -265,8 +267,13 @@ export class HubSession {
       for (const c of repo.checks ?? []) {
         if (c.level !== 'fail') continue;
         const text = `${repo.repo}: ${c.check}${c.detail ? `: ${c.detail}` : ''}`;
-        if (c.check === 'agentes') warnings.push(`bond hub check: ${text}`);
-        else failures.push(text);
+        // Review M-4: an `agentes` failure matters only if it names the team's agent there.
+        // The hub itself starts no agent.
+        if (c.check === 'agentes' && (repo.path === '.' || !agentesFailureMatters(c.detail, teamAgent(String(repo.repo))))) {
+          warnings.push(`bond hub check: ${text}`);
+        } else {
+          failures.push(text);
+        }
       }
     }
     return { failures, warnings };
@@ -287,14 +294,23 @@ export class HubSession {
    * The hub agent: the given command (the prompt as its last argument) in the hub, as
    * runner, bounded by `timeout` inside the container too.
    */
-  async runAgent(argv: string[], prompt: string, timeoutMs: number): Promise<ExecResult> {
+  async runAgent(argv: string[], prompt: string, timeoutMs: number, home = '/home/runner'): Promise<ExecResult> {
     const secs = Math.max(1, Math.floor(timeoutMs / 1000));
     return this.docker.exec(
       this.ctr,
-      [...RUNNER_ENV, 'sh', '-c', `cd ${HUB_DIR} && exec timeout -k 5 "$0" "$@" </dev/null`, String(secs), ...argv, prompt],
+      ['env', `HOME=${home}`, 'USER=runner', 'GIT_TERMINAL_PROMPT=0', 'sh', '-c', `cd ${HUB_DIR} && exec timeout -k 5 "$0" "$@" </dev/null`, String(secs), ...argv, prompt],
       'runner',
       timeoutMs + 15_000
     );
+  }
+
+  /** A fresh, private directory for the hub agent's HOME (review M-1). */
+  async makePrivateDir(dir: string): Promise<void> {
+    await this.mustRunner(['sh', '-c', 'rm -rf -- "$1" && umask 077 && mkdir -p -- "$1"', '--', dir], 'mkdir');
+  }
+
+  async removeDir(dir: string): Promise<void> {
+    await this.runner(['rm', '-rf', '--', dir]);
   }
 
   /** Create or move to the run's branch in the hub (the fixes and the team go there). */
@@ -347,6 +363,57 @@ export class HubSession {
     return { applied, failed };
   }
 
+  /** Set `default_agent` in a repo's .bond/bond.toml (a backup is kept to put it back). */
+  async setDefaultAgent(repoPath: string, agent: string): Promise<void> {
+    if (!isValidAgent(agent)) throw new HubMountError(`Invalid agent '${agent}'`);
+    const file = `${HUB_DIR}/${repoPath}/.bond/bond.toml`;
+    const script = [
+      'f="$1"; a="$2"',
+      '[ -f "$f" ] || exit 0',
+      'cp -p -- "$f" "$f.bond-app-orig"',
+      'if grep -q "^default_agent *=" "$f"; then',
+      '  sed -i "s/^default_agent *=.*/default_agent = \"$a\"/" "$f"',
+      'else',
+      '  { printf \'default_agent = "%s"\\n\' "$a"; cat "$f.bond-app-orig"; } > "$f"',
+      'fi',
+    ].join('\n');
+    await this.mustRunner(['sh', '-c', script, '--', file, agent], `default agent of ${repoPath}`);
+  }
+
+  async restoreDefaultAgent(repoPath: string): Promise<void> {
+    const file = `${HUB_DIR}/${repoPath}/.bond/bond.toml`;
+    await this.runner(['sh', '-c', '[ -f "$1.bond-app-orig" ] && mv -f -- "$1.bond-app-orig" "$1"; true', '--', file]);
+  }
+
+  /** The worktree where a repo's run branch is checked out, if any. */
+  async worktreeOf(repoDir: string, branch: string): Promise<string | null> {
+    const res = await this.runner(['git', '-C', repoDir, 'worktree', 'list', '--porcelain']);
+    if (res.exitCode !== 0) return null;
+    let path: string | null = null;
+    for (const line of res.stdout.split('\n')) {
+      if (line.startsWith('worktree ')) path = line.slice('worktree '.length);
+      else if (line === `branch refs/heads/${branch}` && path) return path;
+    }
+    return null;
+  }
+
+  /** Whether a repo has the run branch. */
+  async hasBranch(repoDir: string, branch: string): Promise<boolean> {
+    const res = await this.runner(['git', '-C', repoDir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+    return res.exitCode === 0;
+  }
+
+  /** Bundle a branch as it is committed (the hub: its working tree is not delivered). */
+  async bundleBranch(repoDir: string, branch: string, bundle: string): Promise<string> {
+    const out = await this.mustRunner(
+      ['sh', '-c', 'set -eu; rm -f -- "$3"; git -C "$1" bundle create -q "$3" "refs/heads/$2"; echo "head=$(git -C "$1" rev-parse "refs/heads/$2")"', '--', repoDir, branch, bundle],
+      `bundle of ${repoDir}`
+    );
+    const sha = /head=([0-9a-f]{40})\b/.exec(out)?.[1];
+    if (!sha) throw new HubMountError(`no head sha for ${repoDir}`);
+    return sha;
+  }
+
   /** The panes of the run's herdr server, or null while it is not up. */
   async herdrPanes(): Promise<string[] | null> {
     const res = await this.runner(['herdr', 'pane', 'list'], 15_000);
@@ -368,6 +435,7 @@ export class HubSession {
     hc: HcClient,
     machine: string,
     ticket: Ticket,
+    repos: HubAnalysisRepo[],
     opts: { waitMs?: number; pollMs?: number } = {}
   ): Promise<string> {
     const waitMs = opts.waitMs ?? 120_000;
@@ -385,12 +453,14 @@ export class HubSession {
     if (!panes || panes.length === 0) throw new HubMountError('herdr did not start in the run');
     const pane = panes[0];
 
+    // P5 (user, 2026-11-11): bond team, without --agent, gives each repo the default agent
+    // of its bond.toml. The run sets it to the ticket's agent for that repo, on disk only,
+    // and puts the file back once the team is open (nothing of it reaches a commit).
+    const agents = new Map(repos.map((r) => [r, teamAgentFor(ticket, r.name)]));
+    for (const [r, agent] of agents) await this.setDefaultAgent(r.path, agent);
     const words = ['bond', 'team', branch, '--yes'];
-    // Review M4: bond team in a hub takes one agent for the whole branch (--agent); per-repo
-    // agents would need a change in bond. The ticket's agent is the team's.
-    if (!isValidAgent(ticket.agent)) throw new HubMountError(`Invalid agent '${ticket.agent}'`);
-    words.push('--agent', ticket.agent);
-    if (ticket.agent === 'pi' && ticket.model) {
+    const allPi = [...agents.values()].every((a) => a === 'pi');
+    if (ticket.model && allPi && agents.size > 0) {
       if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
       words.push('--', '--model', ticket.model);
     }
@@ -408,6 +478,7 @@ export class HubSession {
       }
       await new Promise((r) => setTimeout(r, pollMs));
     }
+    for (const r of agents.keys()) await this.restoreDefaultAgent(r.path);
     if (exit === null) throw new HubMountError('bond team did not finish opening the team');
     if (exit !== 0) throw new HubMountError(`bond team failed (exit ${exit}); open the run's session to see why`);
 
@@ -416,7 +487,8 @@ export class HubSession {
     const prompt = story.trim() ? `Ticket: ${story}` : '';
     if (prompt) {
       let last = '';
-      while (Date.now() < deadline) {
+      // Review L-6: a few tries (the agents may still be starting), not until the deadline.
+      for (let attempt = 0; attempt < 6 && Date.now() < deadline; attempt++) {
         const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && exec bond team prompt "$@" </dev/null`, '--', branch, prompt, '--no-record'], 60_000);
         if (res.exitCode === 0) {
           last = '';

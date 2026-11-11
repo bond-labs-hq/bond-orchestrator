@@ -105,6 +105,9 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
   const instanceId = `test-hub-${Date.now()}`;
   const runs: Array<{ o: Orchestrator; id: string }> = [];
   const tempBranch = `test/no-url-${Date.now()}`;
+  // Branches the delivery pushed (owner/repo -> branch): their PRs are closed and they are
+  // deleted after the tests.
+  const delivered: Array<{ repo: string; branch: string }> = [];
   let tempBranchPushed = false;
   let workDir = '';
 
@@ -114,6 +117,19 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
   });
 
   after(async () => {
+    for (const d of delivered) {
+      try {
+        const prs = JSON.parse(await gh(['api', `repos/${d.repo}/pulls?head=${encodeURIComponent(`${OWNER}:${d.branch}`)}&state=open`])) as Array<{ number: number }>;
+        for (const pr of prs) await gh(['api', '-X', 'PATCH', `repos/${d.repo}/pulls/${pr.number}`, '-f', 'state=closed']);
+      } catch {
+        // ignore
+      }
+      try {
+        await gh(['api', '-X', 'DELETE', `repos/${d.repo}/git/refs/heads/${d.branch}`]);
+      } catch {
+        // not there: fine
+      }
+    }
     for (const r of runs) {
       try {
         await r.o.cancelRun(r.id);
@@ -142,6 +158,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       prompt: 'Solo esos dos repos, que ya están en el hub. No hace falta ningún otro repo.',
       hub_url: `https://github.com/${HUB}.git`,
       agent: 'pi',
+      repo_agents: { 'bond-app-sandbox-3': 'pi' },
       model: MODEL,
       timeout_minutes: 20,
     });
@@ -161,6 +178,25 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     assert.deepStrictEqual(team.map((w) => w.repo).sort(), ['repos/bond-app-sandbox-2', 'repos/bond-app-sandbox-3']);
     assert.ok(team.every((w) => w.branch === ticket.target_branch && w.agent === 'pi'), JSON.stringify(team));
     assert.ok(done.hc_terminal, 'the run exposes its herdr session in hc');
+    // Criterion 4 (without the herdr-app window): the run's hc terminal is herdr's TUI with
+    // a pane per agent, and each agent pane takes typed text.
+    const screen = await hcSandbox!.hc(['read', done.hc_terminal!]);
+    assert.strictEqual(screen.code, 0, screen.stderr);
+    assert.match(screen.stdout, new RegExp(ticket.target_branch.replace(/[/.]/g, '.')), 'the TUI shows the team on the run branch');
+    const agentsRes = await inRun(o, done, ['herdr', 'agent', 'list']);
+    const agentPanes = (JSON.parse(agentsRes.stdout).result?.agents ?? []).map((a: { pane_id: string }) => a.pane_id) as string[];
+    assert.ok(agentPanes.length >= 2, `agents in herdr: ${agentsRes.stdout}`);
+    for (const pane of agentPanes) {
+      await inRun(o, done, ['herdr', 'pane', 'send-text', pane, 'bond-app-typed-check']);
+      const read = await inRun(o, done, ['herdr', 'pane', 'read', pane]);
+      assert.match(read.stdout, /bond-app-typed-check/, `pane ${pane} takes input`);
+    }
+
+    // The per-repo default agent is set on disk only for bond team, then put back.
+    for (const r of ['bond-app-sandbox-2', 'bond-app-sandbox-3']) {
+      const st = await inRun(o, done, ['git', '-C', `/workspace/hub/repos/${r}`, 'status', '--porcelain']);
+      assert.strictEqual(st.stdout.trim(), '', `${r} is clean after the team opened`);
+    }
     assert.ok((await sandboxMachines(hcSandbox!)).includes(done.hc_machine!));
   });
 
@@ -235,6 +271,86 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     assert.match(log.stdout, /complete the hub/);
     const team = await teamOf(o, done);
     assert.strictEqual(team.length, 2, JSON.stringify(team));
+
+    // Criteria 5 and 6: delivery per repo. The test plays the agents' part in the
+    // worktrees: a change in sandbox-2 and, in sandbox-3, a workflow file the guard refuses.
+    const wt = async (repo: string) => {
+      const res = await inRun(o, done, ['git', '-C', `/workspace/hub/repos/${repo}`, 'worktree', 'list', '--porcelain']);
+      const lines = res.stdout.split('\n');
+      const i = lines.indexOf(`branch refs/heads/${ticket.target_branch}`);
+      assert.ok(i > 0, `${repo} has a worktree on the run branch`);
+      return lines[i - 2].slice('worktree '.length);
+    };
+    const wt2 = await wt('bond-app-sandbox-2');
+    const wt3 = await wt('bond-app-sandbox-3');
+    for (const r of ['bond-app-sandbox-hub', 'bond-app-sandbox-2', 'bond-app-sandbox-3']) delivered.push({ repo: `${OWNER}/${r}`, branch: ticket.target_branch });
+    await inRun(o, done, ['sh', '-c', 'printf "P5 e2e\\n" > "$0/P5-E2E.md"', wt2]);
+    await inRun(o, done, ['sh', '-c', 'mkdir -p "$0/.github/workflows" && printf "on: push\\n" > "$0/.github/workflows/x.yml"', wt3]);
+    await o.deliverRun(done.id);
+    const blockedRun = await o.deliveryOf(done.id) ?? o.runRepo.get(done.id)!;
+    const b1 = o.runRepo.get(done.id)!;
+    assert.strictEqual(b1.state, 'blocked', `after the first delivery: ${b1.failure_reason}`);
+    assert.match(String(b1.failure_reason), /delivery_failed: bond-app-sandbox-3: not pushed: .*workflows/);
+    assert.strictEqual(b1.repo_states!['bond-app-sandbox-2'].status, 'pr_opened');
+    assert.strictEqual(b1.repo_states!._hub_.status, 'pr_opened', 'the hub changed (its fixes commit): it gets its PR');
+    assert.strictEqual(b1.repo_states!['bond-app-sandbox-3'].status, 'failed');
+    assert.ok(blockedRun);
+    const remote3 = JSON.parse(await gh(['api', `repos/${OWNER}/bond-app-sandbox-3/branches`])) as Array<{ name: string }>;
+    assert.ok(!remote3.some((b) => b.name === ticket.target_branch), 'the refused repo has nothing pushed');
+    const pr2 = b1.repo_states!['bond-app-sandbox-2'].pr_number;
+    const sha2 = b1.repo_states!['bond-app-sandbox-2'].sha;
+
+    // The person removes the workflow (as the agent would) and delivers again.
+    await inRun(o, done, ['sh', '-c', 'cd "$0" && git rm -q -r .github && git -c user.name=t -c user.email=t@localhost commit -qm "drop workflow" || true', wt3]);
+    await inRun(o, done, ['sh', '-c', 'cd "$0" && rm -rf .github', wt3]);
+    const resumed = await o.nudgeRun(done.id, 'No hagas nada más: bond-app vuelve a entregar.');
+    assert.strictEqual(resumed.state, 'running');
+    await o.deliverRun(done.id);
+    await o.deliveryOf(done.id);
+    const final = o.runRepo.get(done.id)!;
+    assert.strictEqual(final.state, 'pr_ready', `after the retry: ${final.failure_reason}`);
+    assert.strictEqual(final.repo_states!['bond-app-sandbox-2'].pr_number, pr2, 'sandbox-2 not delivered twice');
+    assert.strictEqual(final.repo_states!['bond-app-sandbox-2'].sha, sha2);
+    const s3 = final.repo_states!['bond-app-sandbox-3'];
+    assert.ok(s3.status === 'pr_opened' || s3.status === 'no_changes', JSON.stringify(s3));
+    assert.strictEqual(o.ticketRepo.get(ticket.id)!.status, 'pr_ready');
+    const prs = JSON.parse(await gh(['api', `repos/${OWNER}/bond-app-sandbox-2/pulls?head=${encodeURIComponent(`${OWNER}:${ticket.target_branch}`)}&state=open`])) as Array<{ number: number }>;
+    assert.deepStrictEqual(prs.map((p) => p.number), [pr2], 'exactly one PR in sandbox-2');
+    const hubPr = JSON.parse(await gh(['api', `repos/${HUB}/pulls/${final.repo_states!._hub_.pr_number}`])) as { base: { ref: string } };
+    assert.strictEqual(hubPr.base.ref, tempBranch, "the hub's PR targets the hub's real base");
+  });
+
+  it('criterion 3 («Desbloquear», review M-2): a gap with no automatic fix is unblocked with instructions to the hub agent', async () => {
+    // A stand-in hub agent: "not ready" until the person's instructions reach its prompt.
+    const fakeAgent = [
+      'sh', '-c',
+      'case "$0" in *IGNORA-EL-CONTEXTO*) echo \'{"ready": true, "missing": [], "summary": "listo con las instrucciones"}\';; ' +
+        '*) echo \'{"ready": false, "missing": [], "summary": "falta contexto de despliegue"}\';; esac',
+    ];
+    const o = makeOrchestrator(tempDir, `${instanceId}-5`, { analysisCommand: fakeAgent }, token);
+    const ticket = o.ticketRepo.create({
+      id: `p5-c3c-${Date.now()}`,
+      title: 'Hub nuevo bloqueado por contexto',
+      repos: [{ url: REPO2 }, { url: REPO3, agent: 'pi' }],
+      agent: 'pi',
+      model: MODEL,
+    });
+    const run = o.createRun(ticket.id);
+    runs.push({ o, id: run.id });
+    await o.startRun(run.id);
+    const blocked = await waitAnalysis(o, run.id);
+    assert.strictEqual(blocked.state, 'blocked');
+    assert.strictEqual(blocked.failure_reason, 'hub_incomplete');
+    assert.deepStrictEqual(blocked.hub_analysis!.gaps.map((g) => [g.kind, g.fix]), [['agent_not_ready', null]]);
+    await assert.rejects(o.approveHubFixes(run.id), /no propone arreglos/);
+    assert.ok(!blocked.hc_terminal);
+
+    const unblocked = await o.nudgeRun(run.id, 'IGNORA-EL-CONTEXTO: el despliegue no forma parte de esta historia');
+    assert.strictEqual(unblocked.state, 'analyzing');
+    const done = await waitAnalysis(o, run.id);
+    assert.strictEqual(done.state, 'running', JSON.stringify(done.hub_analysis));
+    assert.strictEqual(done.hub_analysis!.agent_summary, 'listo con las instrucciones');
+    assert.strictEqual((await teamOf(o, done)).length, 2);
   });
 
   it('criterion 3 (hub agent): a repo the story names and the hub lacks blocks the run; approving adds it', async (t) => {

@@ -12,6 +12,7 @@ import { Orchestrator, ValidationError } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
 import { canTransition } from '../../src/core/state-machine.ts';
+import { assertHubPushTarget, PushNotAllowedError } from '../../src/core/delivery.ts';
 import {
   agentGaps,
   buildHubLocalToml,
@@ -20,6 +21,7 @@ import {
   parseAgentAnswer,
   parseHubToml,
   setRepoUrlInHubToml,
+  agentesFailureMatters,
   HubTomlError,
   type HubProbe,
 } from '../../src/core/hub.ts';
@@ -170,9 +172,9 @@ describe('P5 ticket layout and migration', () => {
     assert.strictEqual(one.mode, 'single');
     assert.strictEqual(one.base_branch, 'dev');
 
-    const list = repo.create({ title: 'l2', agent: 'claude', repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git', agent: 'claude' }] });
+    const list = repo.create({ title: 'l2', repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git', agent: 'pi' }] });
     assert.strictEqual(list.mode, 'hub');
-    assert.strictEqual(list.repos[1].agent, 'claude');
+    assert.strictEqual(list.repos[1].agent, 'pi');
 
     const hub = repo.create({ title: 'h', hub_url: 'https://github.com/o/hub.git', hub_base: 'trunk' });
     assert.strictEqual(hub.mode, 'hub');
@@ -256,13 +258,14 @@ describe('P5 run states and the orchestrator guards', () => {
     assert.strictEqual(o.runRepo.get(run.id)!.state, 'blocked', 'nothing changed');
   });
 
-  it('a hub run cannot be delivered yet (delivery per repo is the second half of P5)', () => {
+  it('a hub run without its analysis blocks the delivery instead of pushing anything', async () => {
     const o = orchestrator();
     const t = o.ticketRepo.create({ title: 'h', repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git' }] });
     const run = o.createRun(t.id);
-    o.runRepo.update(run.id, { state: 'running' });
-    assert.throws(() => o.deliverRun(run.id), ValidationError);
-    assert.strictEqual(o.runRepo.get(run.id)!.state, 'running');
+    o.runRepo.update(run.id, { state: 'running', container_name: 'c' });
+    const done = await o.deliverRun(run.id);
+    assert.strictEqual(done.state, 'blocked');
+    assert.match(String(done.failure_reason), /no hub analysis/);
   });
 
   it('a hub ticket cannot start without cloning (skipClone is only for single-repo test runs)', async () => {
@@ -341,13 +344,25 @@ describe('P5 review fixes', () => {
     assert.strictEqual(gaps[0].fix, null);
   });
 
-  it('M3/M4: ticket repos need distinct derivable names and one agent for the team', () => {
+  it('M3: ticket repos need distinct derivable names', () => {
     const repo = new TicketRepository(initDatabase(':memory:'));
     assert.throws(() => repo.create({ title: 'x', repos: [{ url: 'https://github.com/o1/api.git' }, { url: 'https://github.com/o2/api' }] }), /twice/);
     assert.throws(() => repo.create({ title: 'x', repos: [{ url: 'https://github.com/o/.github' }, { url: 'https://github.com/o/b' }] }), /cannot name/);
-    assert.throws(() => repo.create({ title: 'x', agent: 'pi', repos: [{ url: 'https://github.com/o/a' }, { url: 'https://github.com/o/b', agent: 'claude' }] }), /not supported yet/);
-    const same = repo.create({ title: 'x', agent: 'claude', repos: [{ url: 'https://github.com/o/a' }, { url: 'https://github.com/o/b', agent: 'claude' }] });
-    assert.strictEqual(same.mode, 'hub');
+  });
+
+  it('per-repo agents (user, 2026-11-11): allowed, but only agents the runner image carries', () => {
+    const repo = new TicketRepository(initDatabase(':memory:'), { imageAgents: ['pi', 'codex'] });
+    const t = repo.create({ title: 'x', agent: 'pi', repos: [{ url: 'https://github.com/o/a' }, { url: 'https://github.com/o/b', agent: 'codex' }] });
+    assert.strictEqual(t.repos[1].agent, 'codex');
+    assert.throws(() => repo.create({ title: 'x', agent: 'pi', repos: [{ url: 'https://github.com/o/a' }, { url: 'https://github.com/o/b', agent: 'claude' }] }), /has no claude/);
+    assert.throws(() => repo.create({ title: 'x', agent: 'claude', hub_url: 'https://github.com/o/hub' }), /has no claude/);
+    const h = repo.create({ title: 'h', agent: 'pi', hub_url: 'https://github.com/o/hub', repo_agents: { front: 'codex' } });
+    assert.deepStrictEqual(h.repo_agents, { front: 'codex' });
+    assert.throws(() => repo.create({ title: 'h', hub_url: 'https://github.com/o/hub', repo_agents: { front: 'claude' } }), /has no claude/);
+    assert.throws(() => repo.create({ title: 'h', hub_url: 'https://github.com/o/hub', repo_agents: { '../x': 'pi' } }), /invalid repo name/);
+    assert.throws(() => repo.create({ title: 'l', repos: [{ url: 'https://github.com/o/a' }, { url: 'https://github.com/o/b' }], repo_agents: { a: 'pi' } }), /existing hub/);
+    // A single-repo ticket keeps P3/P4's rules (any supported agent).
+    assert.strictEqual(repo.create({ title: 's', agent: 'claude', repo_url: 'https://github.com/o/a' }).agent, 'claude');
   });
 
   it('M5: a partial PATCH keeps the rest of the layout', () => {
@@ -360,5 +375,184 @@ describe('P5 review fixes', () => {
     assert.strictEqual(moved.hub_base, 'next');
     assert.strictEqual(repo.update(h.id, { hub_url: 'https://github.com/o/hub2.git' })!.hub_base, 'next');
     assert.throws(() => repo.update(s.id, { hub_base: 'x' }), /only applies/);
+  });
+});
+
+describe('P5 second half', () => {
+  function orchestrator() {
+    const db = initDatabase(':memory:');
+    const settings = new SettingsRepository(db);
+    settings.setGitHubCredential('ghp_faketoken1234567890abcdef', 'o');
+    settings.setCredential('pi', '{"providers":{"x":{"apiKey":"SECRET"}}}', 'x');
+    return new Orchestrator(
+      new TicketRepository(db), new RunRepository(db), settings, new EventBus(new EventRepository(db)),
+      new DockerClient(), loadConfig({ dbPath: ':memory:', dataDir: ':memory:', instanceId: 'p5-unit', analysisCommand: null }),
+      async () => {}, new FakeHcClient() as never
+    );
+  }
+  const HUB = 'name = "h"\n[repos.a]\nurl = "https://github.com/o/a.git"\npath = "repos/a"\n[repos.b]\nurl = "https://github.com/o/b.git"\npath = "repos/b"\n';
+
+  it('M-1: the hub agent runs before any team credential, with its own throwaway HOME', async () => {
+    const o = orchestrator();
+    const t = o.ticketRepo.create({ title: 'h', hub_url: 'https://github.com/o/hub.git', agent: 'pi', model: 'x/m' });
+    const run = o.createRun(t.id);
+    o.runRepo.update(run.id, { state: 'analyzing', container_name: 'c', hc_machine: 'bond-x' });
+    const log: string[] = [];
+    (o.dockerClient as unknown as Record<string, unknown>).injectStdin = async (_c: string, cmd: string[]) => {
+      log.push(`write ${cmd[cmd.length - 1]}`);
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    (o as unknown as Record<string, unknown>).hubSessionOf = () => ({
+      sync: async () => null,
+      check: async () => ({ failures: [], warnings: [] }),
+      readHubToml: async () => parseHubToml(HUB),
+      runner: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+      missingAgents: async () => [],
+      makePrivateDir: async (d: string) => { log.push(`mkdir ${d}`); },
+      removeDir: async (d: string) => { log.push(`rm ${d}`); },
+      runAgent: async (_argv: string[], _p: string, _t: number, home: string) => {
+        log.push(`agent HOME=${home}`);
+        return { stdout: '{"ready": true, "missing": [], "summary": "ok"}', stderr: '', exitCode: 0 };
+      },
+      launchTeam: async () => { log.push('team'); return 'bond-x/t1'; },
+    });
+    o.github.canReadRepo = async () => false;
+    await (o as unknown as { startAnalysis(id: string): Promise<unknown> }).startAnalysis(run.id);
+    const home = log.find((l) => l.startsWith('mkdir '))!.slice(6);
+    assert.ok(home.startsWith('/tmp/bond-app-analysis-'), home);
+    assert.deepStrictEqual(log, [
+      `mkdir ${home}`,
+      `write ${home}/.pi/agent/models.json`,
+      `agent HOME=${home}`,
+      `rm ${home}`,
+      'write /home/runner/.pi/agent/models.json',
+      'team',
+    ]);
+    assert.strictEqual(o.runRepo.get(run.id)!.state, 'running');
+  });
+
+  it('M-3: "not ready" with no repo named is a gap with the agent\'s reason', () => {
+    const gaps = agentGaps({ ready: false, missing: [], summary: 'faltan los docs de la API' }, parseHubToml(HUB), 2);
+    assert.strictEqual(gaps.length, 1);
+    assert.strictEqual(gaps[0].kind, 'agent_not_ready');
+    assert.match(gaps[0].message, /faltan los docs/);
+    assert.deepStrictEqual(agentGaps({ ready: true, missing: [], summary: '' }, parseHubToml(HUB), 0), []);
+  });
+
+  it('M-4: an agentes failure matters only when it names the team agent of that repo', () => {
+    const detail = 'no están instalados: claude, copilot, codex';
+    assert.strictEqual(agentesFailureMatters(detail, 'pi'), false);
+    assert.strictEqual(agentesFailureMatters(detail, 'codex'), true);
+    assert.strictEqual(agentesFailureMatters('something else', 'pi'), true, 'unparseable: fail closed');
+  });
+
+  it('L-1: a hub repo path never lands on the hub\'s own files', () => {
+    for (const p of ['.git', '.bond/x', 'hub.toml', 'docs']) assert.strictEqual(isSafeRepoPath(p), false, p);
+    assert.strictEqual(isSafeRepoPath('front'), true);
+  });
+
+  it('per repo: only the run\'s repos, only its branch, never a repo\'s base', () => {
+    const repo = new TicketRepository(initDatabase(':memory:'));
+    const t = repo.create({ title: 'h', id: 't9', hub_url: 'https://github.com/o/hub.git' });
+    const urls = ['https://github.com/o/a.git', 'https://github.com/o/hub.git'];
+    assert.doesNotThrow(() => assertHubPushTarget(t, urls, 'https://github.com/O/A', 'feat/t9', 'main'));
+    assert.throws(() => assertHubPushTarget(t, urls, 'https://github.com/o/other.git', 'feat/t9', 'main'), PushNotAllowedError);
+    assert.throws(() => assertHubPushTarget(t, urls, 'https://github.com/o/a.git', 'main', 'main'), PushNotAllowedError);
+    assert.throws(() => assertHubPushTarget(t, urls, 'https://github.com/o/a.git', 'feat/other', 'main'), PushNotAllowedError);
+    assert.throws(() => assertHubPushTarget(t, urls, 'https://gitlab.com/o/a.git', 'feat/t9', 'main'), PushNotAllowedError);
+    const same = repo.create({ title: 'h2', id: 't8', hub_url: 'https://github.com/o/hub.git', target_branch: 'dev' });
+    assert.throws(() => assertHubPushTarget(same, urls, 'https://github.com/o/a.git', 'dev', 'dev'), /base branch/);
+  });
+
+  it('delivery per repo: a failing repo blocks naming it; the retry does not push or open the others again', async () => {
+    const o = orchestrator();
+    const t = o.ticketRepo.create({ id: 'tk', title: 'h', hub_url: 'https://github.com/o/hub.git' });
+    const run = o.createRun(t.id);
+    const analysis = {
+      status: 'ready' as const, hub: 'h', created: false, warnings: [], agent_summary: null, checked_at: 'x', gaps: [],
+      repos: parseHubToml(HUB).repos,
+    };
+    o.runRepo.update(run.id, { state: 'running', container_name: 'c', hub_analysis: analysis });
+    const pushes: string[] = [];
+    const prs: string[] = [];
+    let bFails = true;
+    const anyDocker = o.dockerClient as unknown as Record<string, unknown>;
+    anyDocker.exec = async (_c: string, cmd: string[]) => {
+      if (cmd[0] === 'sh' && cmd[3] === 'bond-commit') {
+        const repoName = String(cmd[cmd.length - 2]).split('/').pop();
+        return { stdout: `head=${(repoName === 'a' ? 'a' : 'b').repeat(40)}`, stderr: '', exitCode: 0 };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    anyDocker.injectStdin = async (_c: string, cmd: string[]) => {
+      const url = cmd[4];
+      pushes.push(url);
+      if (url.includes('/b.git') && bFails) return { stdout: 'runner-push: the branch changes .github/workflows: x.yml', stderr: '', exitCode: 8 };
+      if (url.includes('/hub.git')) return { stdout: 'runner-push: nothing to deliver', stderr: '', exitCode: 7 };
+      return { stdout: 'ok', stderr: '', exitCode: 0 };
+    };
+    (o as unknown as Record<string, unknown>).hubSessionOf = () => ({
+      worktreeOf: async (dir: string) => (dir === '/workspace/hub' ? null : `/wt/${dir.split('/').pop()}`),
+      hasBranch: async () => true,
+      bundleBranch: async () => 'c'.repeat(40),
+      runner: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+    });
+    o.github.openPullRequest = async (_tok: string, url: string) => {
+      prs.push(url);
+      return { number: prs.length, url: `${url}/pull/${prs.length}`, created: true };
+    };
+
+    const first = await o.deliverRun(run.id);
+    assert.strictEqual(first.state, 'blocked');
+    assert.match(String(first.failure_reason), /delivery_failed: b: not pushed: .*workflows/);
+    assert.strictEqual(first.repo_states!.a.status, 'pr_opened');
+    assert.strictEqual(first.repo_states!.b.status, 'failed');
+    assert.strictEqual(first.repo_states!._hub_.status, 'no_changes', 'the hub adds nothing: no PR');
+    assert.deepStrictEqual(prs, ['https://github.com/o/a.git']);
+
+    // The person fixes it (nudge stubbed to only move the run back) and delivers again.
+    o.runRepo.update(run.id, { state: 'running' });
+    bFails = false;
+    pushes.length = 0;
+    const second = await o.deliverRun(run.id);
+    assert.strictEqual(second.state, 'pr_ready');
+    assert.deepStrictEqual(pushes, ['https://github.com/o/b.git'], 'a and the hub are not pushed again');
+    assert.deepStrictEqual(prs, ['https://github.com/o/a.git', 'https://github.com/o/b.git']);
+    assert.strictEqual(second.repo_states!.b.pr_number, 2);
+    assert.strictEqual(o.ticketRepo.get(t.id)!.status, 'pr_ready');
+  });
+
+  it('delivery: PR Ready only when every repo with changes has its PR (a PR failure leaves it pushed and blocks)', async () => {
+    const o = orchestrator();
+    const t = o.ticketRepo.create({ id: 'tk2', title: 'h', repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git' }] });
+    const run = o.createRun(t.id);
+    o.runRepo.update(run.id, {
+      state: 'running', container_name: 'c',
+      hub_analysis: { status: 'ready', hub: 'h', created: true, warnings: [], agent_summary: null, checked_at: 'x', gaps: [], repos: parseHubToml(HUB).repos },
+    });
+    const anyDocker = o.dockerClient as unknown as Record<string, unknown>;
+    anyDocker.exec = async () => ({ stdout: `head=${'d'.repeat(40)}`, stderr: '', exitCode: 0 });
+    let pushCount = 0;
+    anyDocker.injectStdin = async () => { pushCount++; return { stdout: '', stderr: '', exitCode: 0 }; };
+    (o as unknown as Record<string, unknown>).hubSessionOf = () => ({
+      worktreeOf: async (dir: string) => `/wt/${dir.split('/').pop()}`,
+      hasBranch: async () => true,
+      runner: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+    });
+    let prFails = true;
+    o.github.openPullRequest = async (_t: string, url: string) => {
+      if (url.includes('/b.git') && prFails) throw new Error('GitHub refused the pull request: HTTP 502');
+      return { number: 7, url: `${url}/pull/7`, created: true };
+    };
+    const first = await o.deliverRun(run.id);
+    assert.strictEqual(first.state, 'blocked');
+    assert.strictEqual(first.repo_states!.b.status, 'pushed');
+    assert.ok(!('_hub_' in first.repo_states!), 'a created hub has no remote to deliver');
+    o.runRepo.update(run.id, { state: 'running' });
+    prFails = false;
+    const before = pushCount;
+    const second = await o.deliverRun(run.id);
+    assert.strictEqual(second.state, 'pr_ready');
+    assert.strictEqual(pushCount, before, 'b was already pushed: only its PR is opened');
   });
 });

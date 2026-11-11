@@ -158,7 +158,7 @@ export function createServer(orchestrator: Orchestrator): Server {
           const body = await readJson();
           // P4 review M1: the delivery pushes to the ticket's repo and branch; they cannot
           // change under a run that cloned the old ones.
-          const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base'].filter((k) => body[k] !== undefined);
+          const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base', 'repo_agents'].filter((k) => body[k] !== undefined);
           const active = orchestrator.runRepo.listActive().find((r) => r.ticket_id === ticketId);
           if (pinned.length > 0 && active) {
             sendJson(409, { error: `Cannot change ${pinned.join(', ')} while run '${active.id}' is active` });

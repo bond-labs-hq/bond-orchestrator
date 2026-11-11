@@ -228,7 +228,7 @@ export default class BondBoard extends View {
   openNudge(card) {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 480,
-      props: { view: "nudge", runId: card.run.id, title: card.title, reason: card.failureReason },
+      props: { view: "nudge", runId: card.run.id, title: card.title, reason: card.failureReason, hubBlocked: card.hubBlocked, hub: Boolean(card.hub) },
     });
   }
 
@@ -293,16 +293,21 @@ export default class BondBoard extends View {
       .when(Boolean(card.failureReason) && (card.status === "failed" || card.status === "blocked"),
         (el) => el.child(div().text_size(11).text_color(t.blocked).child(`motivo: ${card.failureReason}`)))
       .when(Boolean(card.hub), (el) => el.child(dim(`repos: ${card.hub.repos.join(", ") || "?"}`)))
-      .when(Boolean(card.analysis), (el) => el.child(this.analysisBlock(card.analysis)))
+      .when(Boolean(card.analysis) && card.deliveries.length === 0, (el) => el.child(this.analysisBlock(card.analysis)))
+      .children(card.deliveries.map((d) => div().text_size(11).truncate()
+        .text_color(d.status === "failed" ? t.blocked : d.prUrl ? t.accent : t.dim)
+        .child(`${d.name}: ${d.prUrl ? `PR #${d.prNumber} · ${d.prUrl}` : d.statusText}${d.error ? ` (${d.error})` : ""}`)))
       .when(card.verifyFailures > 0 && card.status !== "pr_ready",
         (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
-      .when(Boolean(card.prUrl), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
+      .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
       .child(h_flex().pt(4).gap(6).flex_wrap()
         .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
         .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card))))
         .when(card.canNudge, (el) => el.child(this.button(`nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card))))
         .when(card.canApprove, (el) => el.child(this.button(`approve-${card.id}`, "Aprobar arreglos…", "primary", () => this.openApprove(card))))
-        .when(Boolean(card.prUrl), (el) => el.child(this.button(`pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card))))
+        .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(this.button(`pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card))))
+      .children(card.deliveries.filter((d) => d.prUrl).map((d) =>
+        this.button(`pr-${card.id}-${d.name}`, `PR ${d.name}`, "plain", () => this.openPr({ ...card, prUrl: d.prUrl, prNumber: d.prNumber }))))
         .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
         .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", () => this.openSession(card)))));
   }
@@ -381,7 +386,7 @@ export default class BondBoard extends View {
     }
     if (this.view === "deliver") {
       return this.renderDialog(`Entregar «${p.title ?? ""}»`, [
-        div().text_size(12.5).text_color(t.muted).child("Se ejecutan los comandos de verificación del ticket; si pasan, se hace commit de lo que dejó el agente, se empuja la rama y se abre el PR."),
+        div().text_size(12.5).text_color(t.muted).child("Se ejecutan los comandos de verificación del ticket; si pasan, se hace commit de lo que dejó el agente, se empuja la rama y se abre el PR (en un run con hub, en cada repo con cambios y en el hub si cambió)."),
         div().text_size(11.5).text_color(t.dim).child(`Rama ${p.branch ?? "?"} → ${p.repo ?? "?"} (solo esa rama y ese repo).`),
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
@@ -402,7 +407,11 @@ export default class BondBoard extends View {
     if (this.view === "nudge") {
       return this.renderDialog(`Desbloquear «${p.title ?? ""}»`, [
         div().text_size(12.5).text_color(t.muted).child(p.reason ? `Bloqueado: ${p.reason}` : "El run está bloqueado."),
-        div().text_size(11.5).text_color(t.dim).child("El mensaje llega a la terminal del agente y el run vuelve a Running."),
+        div().text_size(11.5).text_color(t.dim).child(p.hubBlocked
+          ? "El mensaje llega al agente de hub como instrucciones; se reintenta montar lo que falte y el hub se vuelve a analizar."
+          : p.hub
+            ? "El mensaje llega a todos los agentes del equipo (bond team prompt) y el run vuelve a Running."
+            : "El mensaje llega a la terminal del agente y el run vuelve a Running."),
         Textarea.new(this.message).h(110).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),

@@ -10,7 +10,9 @@ import { validateTransition, InvalidStateTransitionError } from './state-machine
 import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubClient } from '../runner/github-client.ts';
 import {
+  assertHubPushTarget,
   assertPushTarget,
+  bundlePathFor,
   BUNDLE_PATH,
   COMMIT_SCRIPT,
   PUSH_EXIT,
@@ -20,12 +22,13 @@ import {
   tail,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
-import { HUB_DIR, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgents, type HubToml } from './hub.ts';
+import { HUB_DIR, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
   type HubAnalysis,
   type HubFix,
+  type RepoDelivery,
   type Run,
   type Ticket,
   type RunState,
@@ -109,6 +112,8 @@ export class Orchestrator {
   private mountFailures = new Map<string, Record<string, string>>();
   // P5 review H1: runs whose fixes are being applied (analyzing, but not stranded).
   private approving = new Set<string>();
+  // P5 review M-2: a person's instructions for the hub agent («Desbloquear»), per run.
+  private analysisNotes = new Map<string, string>();
 
   constructor(
     ticketRepo: TicketRepository,
@@ -181,6 +186,30 @@ export class Orchestrator {
       case 'agy':
         return '/home/runner/.gemini/antigravity-cli/config.json';
     }
+  }
+
+  /**
+   * Write each agent's stored credential into the container as runner (0600), under
+   * `home` (the runner's HOME, or the hub agent's throwaway one; review M-1).
+   */
+  async injectCredentials(containerName: string, agents: string[], home = '/home/runner'): Promise<string[]> {
+    const written: string[] = [];
+    for (const agent of new Set(agents)) {
+      const credential = this.settingsRepo.getCredential(agent);
+      if (!credential) continue;
+      const destPath = home + this.getAgentConfigPath(agent).slice('/home/runner'.length);
+      const credRes = await this.dockerClient.injectStdin(
+        containerName,
+        ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', destPath],
+        credential.config_json,
+        'runner'
+      );
+      if (credRes.exitCode !== 0) {
+        throw new Error(`Agent credential injection failed with code ${credRes.exitCode}: ${credRes.stderr}`);
+      }
+      written.push(destPath);
+    }
+    return written;
   }
 
   /**
@@ -618,10 +647,6 @@ export class Orchestrator {
     if (existing) return existing;
     const run = this.runRepo.get(runId);
     if (!run) throw new Error(`Run '${runId}' not found`);
-    if (this.ticketRepo.get(run.ticket_id)?.mode === 'hub') {
-      // P5, second half: delivery per repo (and of the hub). Until then, nothing is pushed.
-      throw new ValidationError('La entrega por repo de un run con hub aún no está disponible (P5, segunda parte)');
-    }
     if (run.state !== 'running' && run.state !== 'verifying') {
       throw new InvalidStateTransitionError(run.state, 'verifying');
     }
@@ -642,6 +667,7 @@ export class Orchestrator {
       this.setState(runId, 'verifying', 'blocked', 'delivery_failed: the run has no ticket or container');
       return current();
     }
+    if (ticket.mode === 'hub') return this.runHubDelivery(runId, ticket);
     const ctr = run.container_name;
     try {
       // 1. Verification (criterion 3): every command must pass, as runner, in the clone.
@@ -759,7 +785,8 @@ export class Orchestrator {
         `La verificación de bond-app falló (intento ${failures} de ${max}): el comando "${cmd}" salió con código ${res.exitCode}.\n` +
         `${output}\nCorrígelo en la rama ${ticket.target_branch}; cuando termines, sal para que bond-app vuelva a verificar.`;
       try {
-        await this.notifyAgent(runId, ticket, message);
+        if (ticket.mode === 'hub') await this.messageTeam(run, ticket, message);
+        else await this.notifyAgent(runId, ticket, message);
       } catch (err) {
         // Review L6: without an agent to fix it, retrying is pointless: a person decides.
         const error = String((err as Error).message || err).slice(0, 200);
@@ -847,9 +874,29 @@ export class Orchestrator {
     if (!run.container_name) throw new Error('The run has no container');
     const secret = token || this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
     if (!secret) throw new GitHubCredentialMissingError();
+    return this.pushBundle(run, repoUrl, branch, BUNDLE_PATH, expectedSha, ticket.base_branch, secret);
+  }
+
+  /**
+   * Push a bundled branch from the container as root, with the token on stdin (D8). Root
+   * decides on the exact object: it is the expected sha, it adds commits to the real base
+   * fetched from GitHub and it changes nothing under .github/workflows (P4 review HIGH-1).
+   * Callers check the target first (assertPushTarget / assertHubPushTarget).
+   */
+  private async pushBundle(
+    run: Run,
+    repoUrl: string,
+    branch: string,
+    bundle: string,
+    expectedSha: string,
+    base: string,
+    secret: string
+  ): Promise<'pushed' | 'nothing_to_deliver'> {
+    if (!/^[0-9a-f]{40}$/.test(expectedSha)) throw new Error('Invalid expected head sha');
+    if (!run.container_name) throw new Error('The run has no container');
     const res = await this.dockerClient.injectStdin(
       run.container_name,
-      ['bash', '-c', PUSH_SCRIPT, 'runner-push', repoUrl, branch, BUNDLE_PATH, expectedSha, ticket.base_branch],
+      ['bash', '-c', PUSH_SCRIPT, 'runner-push', repoUrl, branch, bundle, expectedSha, base],
       `${secret}\n`,
       undefined,
       180_000
@@ -868,6 +915,176 @@ export class Orchestrator {
     }
     this.agentEvent(run, 'branch.pushed', { repo: repoUrl, branch, sha: expectedSha });
     return 'pushed';
+  }
+
+  /**
+   * P5: deliver a hub run, repo by repo and then the hub (if it has a remote and its run
+   * branch adds commits): verify in each repo's worktree, commit what its agent left,
+   * push `feat/<ticket>` (root, exact sha, real base, workflows guard: P4's guarantees per
+   * repo; only the run's repos and branch) and open its PR. Each repo's state is kept on
+   * the run: a retry never pushes or opens again what is already delivered. A repo that
+   * fails blocks the run naming it; the run is PR Ready only when every repo with changes
+   * has its PR. bond's own config commits (bond init in a repo of the hub) are changes too.
+   */
+  private async runHubDelivery(runId: string, ticket: Ticket): Promise<Run> {
+    const current = () => this.runRepo.get(runId)!;
+    const stillVerifying = () => this.runRepo.get(runId)?.state === 'verifying';
+    const run = current();
+    const analysis = run.hub_analysis;
+    if (!analysis || !run.container_name) {
+      this.setState(runId, 'verifying', 'blocked', 'delivery_failed: the run has no hub analysis or container');
+      return current();
+    }
+    const session = this.hubSessionOf(run);
+    const branch = ticket.target_branch;
+    const HUB_KEY = '_hub_';
+    const targets = analysis.repos
+      .filter((r) => r.url && validateGitHubUrl(r.url))
+      .map((r) => ({ key: r.name, dir: `${HUB_DIR}/${r.path}`, url: r.url!, base: r.base, hub: false }));
+    if (ticket.hub_url) {
+      targets.push({ key: HUB_KEY, dir: HUB_DIR, url: ticket.hub_url, base: ticket.hub_base || 'main', hub: true });
+    }
+    const allowedUrls = targets.map((t) => t.url);
+    const states: Record<string, RepoDelivery> = { ...(run.repo_states ?? {}) };
+    for (const t of targets) {
+      states[t.key] ??= { url: t.url, base: t.base, branch, status: 'pending', ...(t.hub ? { hub: true } : {}) };
+    }
+    const save = () => this.runRepo.update(runId, { repo_states: states });
+    save();
+    const done = (k: string) => states[k].status === 'pr_opened' || states[k].status === 'no_changes';
+    const nameOf = (t: { key: string }) => (t.key === HUB_KEY ? 'hub' : t.key);
+
+    try {
+      // 1. Verification in each repo still to deliver (criterion 3 of P4, per repo).
+      const verification: string[] = [];
+      const secs = Math.max(1, Math.floor(this.config.verifyTimeoutMs / 1000));
+      for (const t of targets.filter((x) => !x.hub && !done(x.key))) {
+        const wt = await session.worktreeOf(t.dir, branch);
+        if (!wt) continue;
+        for (const cmd of ticket.verify_commands) {
+          let res: { stdout: string; stderr: string; exitCode: number };
+          try {
+            res = await this.dockerClient.exec(
+              run.container_name,
+              ['timeout', '-k', '5', String(secs), 'sh', '-c', 'cd "$0" && eval "$1"', wt, cmd],
+              'runner',
+              this.config.verifyTimeoutMs + 15_000
+            );
+          } catch (err) {
+            res = { stdout: '', stderr: (err as Error).message, exitCode: 124 };
+          }
+          if (!stillVerifying()) return current();
+          if (res.exitCode !== 0) return await this.verificationFailed(runId, ticket, `${t.key}: ${cmd}`, res);
+          verification.push(`${t.key}: \`${cmd}\`: OK`);
+        }
+      }
+
+      // 2. Commit, push and PR, repo by repo.
+      const token = this.tokenFor(runId);
+      const login = this.settingsRepo.getGitHubSummary().login;
+      const failed: string[] = [];
+      for (const t of targets) {
+        if (!stillVerifying()) return current();
+        const st = states[t.key];
+        if (done(t.key)) continue;
+        try {
+          assertHubPushTarget(ticket, allowedUrls, t.url, branch, t.base);
+          if (!(st.status === 'pushed' && st.sha)) {
+            if (!(await session.hasBranch(t.dir, branch))) {
+              st.status = 'no_changes';
+              save();
+              continue;
+            }
+            const bundle = bundlePathFor(t.key);
+            const wt = t.hub ? null : await session.worktreeOf(t.dir, branch);
+            let sha: string;
+            if (wt) {
+              const commit = await this.dockerClient.exec(
+                run.container_name,
+                [
+                  'sh', '-c', COMMIT_SCRIPT, 'bond-commit', branch,
+                  `${ticket.title}\n\nbond-app run ${runId} (ticket ${ticket.id})`,
+                  login || 'bond-app',
+                  login ? `${login}@users.noreply.github.com` : 'bond-app@localhost',
+                  wt, bundle,
+                ],
+                'runner',
+                120_000
+              );
+              if (commit.exitCode !== 0) throw new Error(`commit failed (exit ${commit.exitCode}): ${tail(commit.stderr || commit.stdout, 5)}`);
+              const head = /head=([0-9a-f]{40})\b/.exec(commit.stdout)?.[1];
+              if (!head) throw new Error('commit step gave no head sha');
+              sha = head;
+            } else {
+              // The hub (its working tree is the run's, not an agent's) or a repo with no
+              // worktree: what is committed on the branch.
+              sha = await session.bundleBranch(t.dir, branch, bundle);
+            }
+            if (!stillVerifying()) return current();
+            const pushed = await this.pushBundle(run, t.url, branch, bundle, sha, t.base, token);
+            st.sha = sha;
+            if (pushed === 'nothing_to_deliver') {
+              st.status = 'no_changes';
+              save();
+              continue;
+            }
+            st.status = 'pushed';
+            delete st.error;
+            save();
+          }
+          if (!stillVerifying()) return current();
+          const others = targets.filter((o) => o !== t).map(nameOf);
+          const pr = await this.github.openPullRequest(token, t.url, {
+            head: branch,
+            base: t.base,
+            title: ticket.title,
+            body: pullRequestBody(ticket, run, verification, { base: t.base, others }),
+          });
+          st.status = 'pr_opened';
+          st.pr_url = pr.url;
+          st.pr_number = pr.number;
+          delete st.error;
+          save();
+          this.eventBus.publish(runId, ticket.id, 'run.pr_opened', {
+            run_id: runId,
+            ticket_id: ticket.id,
+            repo: nameOf(t),
+            pr_url: pr.url,
+            pr_number: pr.number,
+            created: pr.created,
+            branch,
+            timestamp: Date.now(),
+          });
+        } catch (err) {
+          const message = String((err as Error).message || err).slice(0, 300);
+          if (st.status !== 'pushed') st.status = 'failed';
+          st.error = message;
+          save();
+          failed.push(nameOf(t));
+          this.agentEvent(run, 'delivery.repo_failed', { repo: nameOf(t), error: message });
+        }
+      }
+      if (!stillVerifying()) return current();
+      if (failed.length > 0) {
+        const first = states[targets.find((t) => nameOf(t) === failed[0])!.key].error ?? '';
+        this.setState(runId, 'verifying', 'blocked', `delivery_failed: ${failed.join(', ')}: ${first}`.slice(0, 400));
+        return current();
+      }
+      const opened = targets.filter((t) => states[t.key].status === 'pr_opened');
+      if (opened.length === 0) {
+        this.agentEvent(run, 'delivery.no_changes', { branch });
+        return await this.terminateRun(runId, 'failed', 'no_changes');
+      }
+      const firstPr = states[opened[0].key];
+      this.runRepo.update(runId, { pr_url: firstPr.pr_url, pr_number: firstPr.pr_number });
+      return await this.terminateRun(runId, 'pr_ready', null);
+    } catch (err) {
+      if (!stillVerifying()) return current();
+      const message = String((err as Error).message || err).slice(0, 300);
+      this.agentEvent(run, 'delivery.failed', { error: message });
+      this.setState(runId, 'verifying', 'blocked', `delivery_failed: ${message}`);
+      return current();
+    }
   }
 
   /** P5: the hub analysis in progress for a run, if any (tests wait on it). */
@@ -918,7 +1135,7 @@ export class Orchestrator {
     const warnings: string[] = [];
 
     const syncError = await session.sync();
-    const checked = await session.check();
+    const checked = await session.check((name) => teamAgentFor(ticket, name));
     warnings.push(...checked.warnings);
     const hub: HubToml = await session.readHubToml();
     // Review H2: a created hub only lists the repos it could add; the ticket's other repos
@@ -966,7 +1183,18 @@ export class Orchestrator {
     let agentSummary: string | null = null;
     const argv = this.analysisArgv(ticket);
     if (argv) {
-      const res = await session.runAgent(argv, analysisPrompt(ticket, hub), this.config.analysisTimeoutMs);
+      // Review M-1: the hub agent reads untrusted hub content. It runs with a throwaway HOME
+      // holding only its own provider config, before any team credential is in the
+      // container, and that HOME is removed right after.
+      const home = `/tmp/bond-app-analysis-${runId.replace(/[^A-Za-z0-9_-]/g, '')}`;
+      await session.makePrivateDir(home);
+      let res: { stdout: string; stderr: string; exitCode: number };
+      try {
+        if (argv[0] === 'pi') await this.injectCredentials(run.container_name!, ['pi'], home);
+        res = await session.runAgent(argv, analysisPrompt(ticket, hub, this.analysisNotes.get(runId)), this.config.analysisTimeoutMs, home);
+      } finally {
+        await session.removeDir(home);
+      }
       const answer = res.exitCode === 0 ? parseAgentAnswer(res.stdout) : null;
       if (answer) {
         agentSummary = answer.summary || (answer.ready ? 'El hub cubre la historia' : null);
@@ -992,7 +1220,8 @@ export class Orchestrator {
     // Review M2: --no-approve ignores the hub's .pi (extensions, MCP, settings): the hub's
     // content is untrusted until a person approves the run.
     const argv = ['pi', '-p', '--no-session', '--no-approve', '--tools', 'read,grep,find,ls'];
-    if (ticket.model) argv.push('--model', ticket.model);
+    // Review L-4: same model check as the team's.
+    if (ticket.model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(ticket.model)) argv.push('--model', ticket.model);
     return argv;
   }
 
@@ -1026,7 +1255,10 @@ export class Orchestrator {
     // The hub covers the story: the team, one agent per repo, on the ticket's branch.
     const ticket = this.ticketRepo.get(run.ticket_id)!;
     try {
-      const terminal = await this.hubSessionOf(run).launchTeam(this.hcClient, run.hc_machine!, ticket);
+      // Review M-1: the team's credentials go in only now, after the analysis.
+      await this.injectCredentials(run.container_name!, analysis.repos.map((r) => teamAgentFor(ticket, r.name)));
+      if (!stillAnalyzing()) return current();
+      const terminal = await this.hubSessionOf(run).launchTeam(this.hcClient, run.hc_machine!, ticket, analysis.repos);
       this.runRepo.update(runId, { hc_terminal: terminal });
     } catch (err) {
       if (!stillAnalyzing()) return current();
@@ -1035,7 +1267,10 @@ export class Orchestrator {
       return this.terminateRun(runId, 'failed', `team_launch_failed: ${message}`);
     }
     if (!this.setState(runId, 'analyzing', 'running', null)) return current();
-    this.agentEvent(run, 'team.started', { branch: ticket.target_branch, repos: analysis.repos.map((r) => r.name) });
+    this.agentEvent(run, 'team.started', {
+      branch: ticket.target_branch,
+      repos: analysis.repos.map((r) => ({ name: r.name, agent: teamAgentFor(ticket, r.name) })),
+    });
     return current();
   }
 
@@ -1079,11 +1314,28 @@ export class Orchestrator {
     return { run: this.runRepo.get(runId)!, ...result };
   }
 
-  /** P5: a person's message to a hub run's team (every agent of the branch). */
+  /**
+   * P5: a person's message on a hub run.
+   * - blocked by an incomplete hub («Desbloquear», review M-2): the message goes to the hub
+   *   agent as instructions, repos that are not mounted are tried again, and the hub is
+   *   analysed again (also when no gap had an automatic fix);
+   * - blocked for another reason (delivery, verification): to the team, and back to running;
+   * - running: to the team (every agent of the branch).
+   */
   private async nudgeTeam(run: Run, ticket: Ticket, text: string): Promise<Run> {
-    if (run.state !== 'running') {
-      throw new ValidationError('Un run con hub bloqueado se desbloquea con «Aprobar arreglos» (o se relanza tras arreglar el hub)');
+    if (run.state === 'blocked' && run.failure_reason === 'hub_incomplete') {
+      return this.unblockHub(run, ticket, text);
     }
+    await this.messageTeam(run, ticket, text);
+    this.agentEvent(run, 'nudge', { team: ticket.target_branch, message: text, from_state: run.state });
+    if (run.state === 'blocked') {
+      this.setState(run.id, 'blocked', 'running', null, { verify_failures: 0 });
+    }
+    return this.runRepo.get(run.id)!;
+  }
+
+  /** `bond team prompt <branch> <text>` to every agent of the hub run's branch. */
+  private async messageTeam(run: Run, ticket: Ticket, text: string): Promise<void> {
     const res = await this.hubSessionOf(run).runner(
       // Review L3: bond team prompt has no end of options; a message never starts with '-'.
       ['sh', '-c', `cd ${HUB_DIR} && exec bond team prompt "$@" </dev/null`, '--', ticket.target_branch, text.startsWith('-') ? `Mensaje: ${text}` : text, '--no-record'],
@@ -1092,8 +1344,55 @@ export class Orchestrator {
     if (res.exitCode !== 0) {
       throw new ValidationError(`bond team prompt failed: ${(res.stderr || res.stdout).trim().split('\n')[0].slice(0, 200)}`);
     }
-    this.agentEvent(run, 'nudge', { team: ticket.target_branch, message: text, from_state: run.state });
-    return this.runRepo.get(run.id)!;
+  }
+
+  private async unblockHub(run: Run, ticket: Ticket, text: string): Promise<Run> {
+    const runId = run.id;
+    if (this.analyses.has(runId) || this.approving.has(runId)) throw new ValidationError('El hub ya se está analizando');
+    const token = this.tokenFor(runId);
+    this.approving.add(runId);
+    try {
+      if (!this.setState(runId, 'blocked', 'analyzing', null)) {
+        throw new ValidationError('El run cambió de estado mientras se desbloqueaba');
+      }
+      this.analysisNotes.set(runId, text);
+      this.agentEvent(run, 'hub.unblock', { message: text });
+      const session = this.hubSessionOf(run);
+      try {
+        // Whatever the person fixed outside (access, a base branch...): mount it again.
+        const hub = await session.readHubToml();
+        const missing = new Set<string>();
+        for (const r of hub.repos) {
+          if (!r.url || !validateGitHubUrl(r.url)) continue;
+          const present = await session.runner(['test', '-e', `${HUB_DIR}/${r.path}/.git`]);
+          if (present.exitCode !== 0) {
+            await session.removeDir(`/workspace/repos/${r.name}`);
+            missing.add(r.name);
+          }
+        }
+        if (missing.size > 0) {
+          const res = await session.mountRepos(hub, token, missing);
+          const failures = { ...(this.mountFailures.get(runId) ?? {}) };
+          for (const name of missing) delete failures[name];
+          this.mountFailures.set(runId, { ...failures, ...res.inaccessible });
+        }
+        if (!ticket.hub_url) {
+          const adds: HubFix[] = ticket.repos
+            .map((r) => ({ name: repoNameFromUrl(r.url), url: r.url, base: r.base_branch }))
+            .filter((r) => !hub.repos.some((h) => h.name === r.name))
+            .map((r) => ({ action: 'hub_add' as const, name: r.name, url: r.url, base_branch: r.base }));
+          for (const fix of adds) await session.removeDir(`/workspace/repos/${fix.name}`);
+          if (adds.length > 0) await session.applyFixes(adds, ticket.target_branch, token);
+        }
+      } catch (err) {
+        // The analysis below says what is still missing.
+        this.agentEvent(run, 'hub.remount_failed', { error: String((err as Error).message || err).slice(0, 300) });
+      }
+      if (this.runRepo.get(runId)?.state === 'analyzing') this.startAnalysis(runId);
+    } finally {
+      this.approving.delete(runId);
+    }
+    return this.runRepo.get(runId)!;
   }
 
   /**
@@ -1294,21 +1593,10 @@ export class Orchestrator {
         assertQueued();
       }
 
-      // 5. Inject Agent credentials (D7, M7, L6). P5: every agent of the ticket's repos.
-      const agents = new Set([ticket.agent, ...ticket.repos.map((r) => r.agent).filter((a): a is string => Boolean(a))]);
-      for (const agent of agents) {
-        const credential = this.settingsRepo.getCredential(agent);
-        if (!credential) continue;
-        const destPath = this.getAgentConfigPath(agent);
-        const credRes = await this.dockerClient.injectStdin(
-          containerInfo.containerName,
-          ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', destPath],
-          credential.config_json,
-          'runner'
-        );
-        if (credRes.exitCode !== 0) {
-          throw new Error(`Agent credential injection failed with code ${credRes.exitCode}: ${credRes.stderr}`);
-        }
+      // 5. Inject Agent credentials (D7, M7, L6). P5 review M-1: a hub run gets them only
+      // when its team starts, after the analysis (the hub agent reads untrusted content).
+      if (ticket.mode !== 'hub') {
+        await this.injectCredentials(containerInfo.containerName, [ticket.agent]);
       }
 
       assertQueued();
@@ -1384,6 +1672,7 @@ export class Orchestrator {
       if (startError) {
         this.runTokens.delete(runId);
         this.mountFailures.delete(runId);
+        this.analysisNotes.delete(runId);
         // M-D: Teardown resources unconditionally in finally
         try {
           await this.teardownRunResources(runId, containerName);
@@ -1537,6 +1826,7 @@ export class Orchestrator {
     this.inFlightTerminations.add(runId);
     this.runTokens.delete(runId);
     this.mountFailures.delete(runId);
+    this.analysisNotes.delete(runId);
 
     try {
       const run = this.runRepo.get(runId);

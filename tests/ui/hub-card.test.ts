@@ -32,7 +32,8 @@ describe('P5 board: hub cards', () => {
     assert.strictEqual(card.analysis.fixable, 1);
     assert.deepStrictEqual(card.analysis.gaps.map((g: { fixable: boolean }) => g.fixable), [true, false]);
     assert.strictEqual(card.canApprove, true);
-    assert.strictEqual(card.canNudge, false);
+    assert.strictEqual(card.canNudge, true, '«Desbloquear» sends instructions to the hub agent (review M-2)');
+    assert.strictEqual(card.hubBlocked, true);
     assert.strictEqual(card.status, 'blocked');
   });
 
@@ -42,14 +43,28 @@ describe('P5 board: hub cards', () => {
     assert.strictEqual(card.canApprove, false);
   });
 
-  it('an analyzing run sits in Running and says so; a running hub run is not delivered from the card yet', () => {
+  it('an analyzing run sits in Running and says so; a running hub run can be delivered', () => {
     const [a] = model.buildCards([hubTicket], [run({ state: 'analyzing', failure_reason: null, hub_analysis: null })]);
     assert.strictEqual(a.agentState, 'analizando el hub…');
     const cols = model.groupByColumn([a]);
     assert.strictEqual(cols.find((c: { id: string }) => c.id === 'running').cards.length, 1);
     const [r] = model.buildCards([hubTicket], [run({ state: 'running', failure_reason: null, hc_terminal: 'bond-r1/t1' })]);
-    assert.strictEqual(r.canDeliver, false);
+    assert.strictEqual(r.canDeliver, true);
     assert.strictEqual(r.canOpen, true);
+  });
+
+  it('a delivered hub run shows each repo with its PR (and the hub)', () => {
+    const states = {
+      front: { url: 'u', base: 'main', branch: 'feat/t1', status: 'pr_opened', pr_url: 'https://github.com/o/front/pull/3', pr_number: 3 },
+      back: { url: 'u', base: 'main', branch: 'feat/t1', status: 'no_changes' },
+      _hub_: { url: 'u', base: 'main', branch: 'feat/t1', status: 'failed', error: 'push failed', hub: true },
+    };
+    const [c] = model.buildCards([hubTicket], [run({ state: 'blocked', failure_reason: 'delivery_failed: hub', repo_states: states })]);
+    assert.deepStrictEqual(c.deliveries.map((d: { name: string; status: string; prNumber: number | null }) => [d.name, d.status, d.prNumber]), [
+      ['front', 'pr_opened', 3], ['back', 'no_changes', null], ['hub', 'failed', null],
+    ]);
+    assert.strictEqual(c.canApprove, false);
+    assert.strictEqual(c.canNudge, true);
   });
 
   it('a ticket that creates its hub shows its listed repos; a single-repo ticket is unchanged', () => {

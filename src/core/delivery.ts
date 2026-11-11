@@ -37,6 +37,30 @@ export function assertPushTarget(ticket: Ticket, repoUrl: string, branch: string
   }
 }
 
+/**
+ * P5: the same guarantee per repo of a hub run. The repos of the run (the hub's, as the
+ * analysis found them, and the hub itself) are the only targets; the branch is only the
+ * ticket's and never that repo's base.
+ */
+export function assertHubPushTarget(ticket: Ticket, allowedUrls: string[], repoUrl: string, branch: string, base: string): void {
+  const allowed = new Set(allowedUrls.map(normalizeRepoUrl));
+  if (!validateGitHubUrl(repoUrl) || !allowed.has(normalizeRepoUrl(repoUrl))) {
+    throw new PushNotAllowedError(`Push refused: '${repoUrl}' is not a repo of this run`);
+  }
+  if (!validateBranchName(branch) || branch.startsWith('refs/') || branch !== ticket.target_branch) {
+    throw new PushNotAllowedError(`Push refused: '${branch}' is not this ticket's branch (${ticket.target_branch})`);
+  }
+  if (!validateBranchName(base) || branch === base) {
+    throw new PushNotAllowedError(`Push refused: '${branch}' is the base branch of ${repoUrl}`);
+  }
+}
+
+/** P5: a hub repo's bundle (one per repo, so a retry never mixes them). */
+export function bundlePathFor(name: string): string {
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(name)) throw new PushNotAllowedError(`Invalid repo name '${name}'`);
+  return `/tmp/bond-delivery-${name}.bundle`;
+}
+
 /** Where the runner leaves the bundle of the run's branch for the root push. */
 export const BUNDLE_PATH = '/tmp/bond-delivery.bundle';
 
@@ -49,15 +73,17 @@ export const BUNDLE_PATH = '/tmp/bond-delivery.bundle';
  */
 export const COMMIT_SCRIPT = [
   'set -eu',
-  'cd /workspace/repo',
+  // P5: $5 is the clone (a hub repo's worktree) and $6 the bundle; the single repo's by default.
+  'cd "${5:-/workspace/repo}"',
+  `bundle="\${6:-${BUNDLE_PATH}}"`,
   'cur=$(git symbolic-ref --quiet --short HEAD || true)',
   'if [ "$cur" != "$1" ]; then echo "the clone is on \'$cur\', not on the run branch \'$1\'" >&2; exit 3; fi',
   'git -c core.hooksPath=/dev/null add -A',
   'if ! git diff --cached --quiet; then',
   '  git -c core.hooksPath=/dev/null -c user.name="$3" -c user.email="$4" commit -q --no-verify -m "$2"',
   'fi',
-  `rm -f ${BUNDLE_PATH}`,
-  `git bundle create -q ${BUNDLE_PATH} "refs/heads/$1"`,
+  'rm -f -- "$bundle"',
+  'git bundle create -q "$bundle" "refs/heads/$1"',
   'echo "head=$(git rev-parse "refs/heads/$1")"',
 ].join('\n');
 
@@ -116,12 +142,13 @@ export const PUSH_SCRIPT = [
   .replace('${PUSH_EXIT_WORKFLOWS}', String(PUSH_EXIT.workflows));
 
 /** The pull request's body: the ticket summary, the run and its verification. */
-export function pullRequestBody(ticket: Ticket, run: Run, verification: string[]): string {
+export function pullRequestBody(ticket: Ticket, run: Run, verification: string[], target?: { base: string; others: string[] }): string {
   const lines = [`## ${ticket.title}`, ''];
   if (ticket.description) lines.push(ticket.description.trim(), '');
   if (ticket.prompt) lines.push('**Encargo al agente**', '', '> ' + ticket.prompt.trim().split('\n').join('\n> '), '');
   lines.push(`- Ticket: \`${ticket.id}\``, `- Run: \`${run.id}\``, `- Agente: ${ticket.agent}${ticket.model ? ` (${ticket.model})` : ''}`);
-  lines.push(`- Rama: \`${ticket.target_branch}\` → \`${ticket.base_branch}\``);
+  lines.push(`- Rama: \`${ticket.target_branch}\` → \`${target?.base ?? ticket.base_branch}\``);
+  if (target && target.others.length > 0) lines.push(`- Mismo ticket en: ${target.others.join(', ')}`);
   if (verification.length > 0) {
     lines.push('', '**Verificación**', '', ...verification.map((v) => `- ${v}`));
   } else {

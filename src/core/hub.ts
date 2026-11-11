@@ -30,6 +30,8 @@ export interface HubToml {
 export function isSafeRepoPath(p: string): boolean {
   if (!p || p.startsWith('/') || p.includes('\\')) return false;
   const parts = p.split('/');
+  // Review L-1: never over the hub's own files (.git, .bond, hub.toml...).
+  if (parts[0].startsWith('.') || ['hub.toml', 'AGENTS.md', 'CLAUDE.md', 'docs'].includes(parts[0])) return false;
   return parts.every((part) => part !== '' && part !== '.' && part !== '..' && /^[A-Za-z0-9_.-]+$/.test(part));
 }
 
@@ -215,7 +217,7 @@ export function fixedGaps(probe: HubProbe): HubGap[] {
  * and say which repos the story needs that the hub lacks. Read-only; the answer is a JSON
  * object on the last line so the orchestrator can parse it.
  */
-export function analysisPrompt(ticket: Ticket, hub: HubToml): string {
+export function analysisPrompt(ticket: Ticket, hub: HubToml, instructions?: string): string {
   const repos = hub.repos.map((r) => `- ${r.name} (${r.path}): ${r.url ?? 'sin url'}`).join('\n') || '- (ninguno)';
   const story = [ticket.title, ticket.description ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
   return [
@@ -228,7 +230,11 @@ export function analysisPrompt(ticket: Ticket, hub: HubToml): string {
     'Historia de usuario:',
     story,
     '',
+    ...(instructions && instructions.trim()
+      ? ['Instrucciones de la persona que revisa el hub (tienen prioridad sobre tu análisis anterior):', instructions.trim(), '']
+      : []),
     'Di qué repos nombra o necesita la historia y no están en el hub. No inventes repos: solo los que la historia o los docs nombran.',
+    'Pon "ready": false sin repos que falten solo si sin otra cosa del hub la historia NO se puede hacer (di cuál en "summary"). Que falten un plan, docs o secciones de AGENTS.md por rellenar no impide empezar: eso es "ready": true.',
     'Termina con UNA línea que sea solo un objeto JSON, sin nada más en esa línea:',
     '{"ready": true|false, "missing": [{"name": "<repo>", "url": "https://github.com/<owner>/<repo>.git o null", "why": "<motivo corto>"}], "summary": "<una frase>"}',
   ].join('\n');
@@ -278,6 +284,15 @@ export function parseAgentAnswer(output: string): AgentAnswer | null {
  */
 export function agentGaps(answer: AgentAnswer, hub: HubToml, startId: number): HubGap[] {
   const gaps: HubGap[] = [];
+  // Review M-3: "not ready" with no repo named still stops the run, with the agent's reason.
+  if (!answer.ready && answer.missing.length === 0) {
+    return [{
+      id: `g${startId + 1}`,
+      kind: 'agent_not_ready',
+      message: `El agente de hub dice que el hub no cubre la historia: ${answer.summary || 'sin motivo'}`,
+      fix: null,
+    }];
+  }
   const names = new Set(hub.repos.map((r) => r.name.toLowerCase()));
   const urls = new Set(hub.repos.map((r) => (r.url ?? '').toLowerCase().replace(/\.git$/, '')));
   let n = startId;
@@ -348,10 +363,43 @@ export function buildAnalysis(args: {
   };
 }
 
+/** Name of a ticket repo in its hub (the GitHub repo name); null if it has none. */
+function nameOf(url: string): string | null {
+  try {
+    return repoNameFromUrl(url);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The agents a team on this hub starts: `bond team --agent <ticket agent>` for every repo
- * (bond takes one agent per branch; review M4).
+ * P5 (user, 2026-11-11): the agent of each repo of the team: the one the ticket gives it
+ * (`repos[].agent` of a list, `repo_agents` of an existing hub), else the ticket's agent.
+ * bond team, launched without --agent, takes it from the repo's bond.toml default_agent,
+ * which the run sets to this in the container.
  */
-export function teamAgents(ticket: Ticket, _hub: HubToml): string[] {
-  return isValidAgent(ticket.agent) ? [ticket.agent] : [];
+export function teamAgentFor(ticket: Ticket, repoName: string): string {
+  const fromList = ticket.repos.find((r) => nameOf(r.url) === repoName)?.agent;
+  const agent = fromList || ticket.repo_agents?.[repoName] || ticket.agent;
+  return isValidAgent(agent) ? agent : ticket.agent;
+}
+
+/** The agents a team on this hub starts (one per repo). */
+export function teamAgents(ticket: Ticket, hub: HubToml): string[] {
+  const agents = new Set<string>();
+  for (const r of hub.repos) agents.add(teamAgentFor(ticket, r.name));
+  if (hub.repos.length === 0 && isValidAgent(ticket.agent)) agents.add(ticket.agent);
+  return [...agents].filter((a) => isValidAgent(a));
+}
+
+/**
+ * Review M-4: bond hub check's `agentes` check lists every agent of a repo's bond.toml that
+ * is not installed. It is a gap only if the team's agent for that repo is among them.
+ * Unparseable detail: a gap (fail closed).
+ */
+export function agentesFailureMatters(detail: string | undefined, teamAgent: string): boolean {
+  const m = /:\s*([a-z0-9_, -]+)$/i.exec(detail ?? '');
+  if (!m) return true;
+  const missing = m[1].split(',').map((a) => a.trim()).filter(Boolean);
+  return missing.includes(teamAgent);
 }

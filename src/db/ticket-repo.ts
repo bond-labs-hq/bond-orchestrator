@@ -38,7 +38,7 @@ export function repoKey(url: string): string {
  * P5: a ticket is exactly one of: a single repo (`repo_url`), a list of repos (`repos`; two
  * or more make the run create a hub) or an existing hub (`hub_url`, optional `hub_base`).
  */
-export function normalizeLayout(input: LayoutInput, ticketAgent = 'pi'): TicketLayout {
+export function normalizeLayout(input: LayoutInput): TicketLayout {
   const hasHub = input.hub_url !== undefined && input.hub_url !== null && input.hub_url !== '';
   const hasRepos = Array.isArray(input.repos);
   const hasRepo = typeof input.repo_url === 'string' && input.repo_url !== '';
@@ -79,11 +79,7 @@ export function normalizeLayout(input: LayoutInput, ticketAgent = 'pi'): TicketL
       const base = r.base_branch || 'main';
       if (!validateBranchName(base)) throw new Error(`Invalid repos[${i}].base_branch '${base}'`);
       if (r.agent !== undefined && !isValidAgent(r.agent)) throw new Error(`Invalid repos[${i}].agent '${r.agent}'`);
-      // Review M4: bond team in a hub takes one agent per branch (--agent); a different
-      // agent per repo needs a change in bond (its own phase). Same as the ticket's: fine.
-      if (r.agent !== undefined && list.length >= 2 && r.agent !== ticketAgent) {
-        throw new Error(`repos[${i}].agent: an agent per repo is not supported yet; use the ticket's 'agent' for the whole team`);
-      }
+
       return r.agent ? { url, base_branch: base, agent: r.agent } : { url, base_branch: base };
     });
     return { repo_url: repos[0].url, base_branch: repos[0].base_branch, hub_url: null, hub_base: null, repos };
@@ -103,11 +99,48 @@ function layoutBases(l: TicketLayout): string[] {
   return [l.base_branch, ...(l.hub_base ? [l.hub_base] : []), ...(l.repos ?? []).map((r) => r.base_branch)];
 }
 
+/** P5: the agents the runner image carries (a hub team can only start these). */
+export function imageAgents(): string[] {
+  const raw = process.env.BOND_APP_IMAGE_AGENTS;
+  const list = raw ? raw.split(',').map((a) => a.trim()).filter(Boolean) : ['pi'];
+  return list.filter((a) => isValidAgent(a));
+}
+
+/** P5: agent per repo of an existing hub: hub.toml repo name -> agent. */
+function normalizeRepoAgents(raw: unknown): Record<string, string> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error("Field 'repo_agents' must be an object { repo: agent }");
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_TICKET_REPOS * 4) throw new Error("Field 'repo_agents' lists too many repos");
+  for (const [name, agent] of entries) {
+    if (!REPO_NAME_RE.test(name)) throw new Error(`repo_agents: invalid repo name '${name}'`);
+    if (typeof agent !== 'string' || !isValidAgent(agent)) throw new Error(`repo_agents.${name}: invalid agent '${String(agent)}'`);
+    out[name] = agent;
+  }
+  return out;
+}
+
 export class TicketRepository {
   private db: DatabaseSync;
+  private available: string[];
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, opts: { imageAgents?: string[] } = {}) {
     this.db = db;
+    this.available = opts.imageAgents ?? imageAgents();
+  }
+
+  /**
+   * P5 (user, 2026-11-11): a hub team only starts agents the image carries; refuse the
+   * others when the ticket is written, not when the run fails.
+   */
+  private assertTeamAgents(layout: TicketLayout, agent: string, repoAgents: Record<string, string>): void {
+    if (!layout.hub_url && (layout.repos?.length ?? 0) < 2) return;
+    const wanted = new Set([agent, ...(layout.repos ?? []).map((r) => r.agent).filter((a): a is string => Boolean(a)), ...Object.values(repoAgents)]);
+    const missing = [...wanted].filter((a) => !this.available.includes(a));
+    if (missing.length > 0) {
+      throw new Error(`The runner image has no ${missing.join(', ')} (it carries ${this.available.join(', ') || 'no agent'}): pick one of those for the team`);
+    }
   }
 
   create(input: CreateTicketInput): Ticket {
@@ -115,7 +148,7 @@ export class TicketRepository {
       throw new Error("Ticket 'title' is required");
     }
 
-    const layout = normalizeLayout(input, input.agent || 'pi');
+    const layout = normalizeLayout(input);
 
     const id = input.id || `ticket-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
@@ -141,6 +174,12 @@ export class TicketRepository {
       throw new Error(`Invalid agent '${agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
     }
 
+    const repoAgents = normalizeRepoAgents(input.repo_agents);
+    if (Object.keys(repoAgents).length > 0 && !layout.hub_url) {
+      throw new Error("'repo_agents' is for an existing hub; in a list, give each repo its 'agent'");
+    }
+    this.assertTeamAgents(layout, agent, repoAgents);
+
     const verifyCommands = input.verify_commands ?? [];
     if (!validateVerifyCommands(verifyCommands)) {
       throw new Error("Field 'verify_commands' must be an array of at most 20 non-empty strings");
@@ -155,8 +194,8 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        hub_url, hub_base, repos, repo_agents, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
@@ -175,6 +214,7 @@ export class TicketRepository {
       layout.hub_url,
       layout.hub_base,
       layout.repos ? JSON.stringify(layout.repos) : null,
+      Object.keys(repoAgents).length ? JSON.stringify(repoAgents) : null,
       status,
       now,
       now
@@ -241,7 +281,11 @@ export class TicketRepository {
           base_branch: u.base_branch ?? (wasSingle ? existing.base_branch : undefined),
         };
       }
-      layout = normalizeLayout(next, updates.agent ?? existing.agent);
+      layout = normalizeLayout(next);
+    }
+    const repoAgents = updates.repo_agents !== undefined ? normalizeRepoAgents(updates.repo_agents) : existing.repo_agents;
+    if (Object.keys(repoAgents).length > 0 && !layout.hub_url) {
+      throw new Error("'repo_agents' is for an existing hub; in a list, give each repo its 'agent'");
     }
     if (updates.agent !== undefined && !isValidAgent(updates.agent)) {
       throw new Error(`Invalid agent '${updates.agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
@@ -270,11 +314,12 @@ export class TicketRepository {
 
     // Preserve status: status is managed via run lifecycle, not arbitrary ticket patch
     const merged = { ...existing, ...updates, status: existing.status, updated_at: new Date().toISOString() };
+    this.assertTeamAgents(layout, merged.agent, repoAgents);
     const stmt = this.db.prepare(`
       UPDATE tickets SET
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
-        verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, status = ?, updated_at = ?
+        verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
 
@@ -293,6 +338,7 @@ export class TicketRepository {
       layout.hub_url,
       layout.hub_base,
       layout.repos ? JSON.stringify(layout.repos) : null,
+      Object.keys(repoAgents).length ? JSON.stringify(repoAgents) : null,
       merged.status,
       merged.updated_at,
       id
@@ -323,6 +369,7 @@ export class TicketRepository {
       hub_url: hubUrl,
       hub_base: row.hub_base ? String(row.hub_base) : null,
       repos,
+      repo_agents: parseRepoAgents(row.repo_agents),
       mode,
       target_branch: String(row.target_branch),
       budget_usd: Number(row.budget_usd),
@@ -355,5 +402,15 @@ function parseRepos(raw: unknown): TicketRepo[] | null {
     return Array.isArray(parsed) ? (parsed as TicketRepo[]) : null;
   } catch {
     return null;
+  }
+}
+
+function parseRepoAgents(raw: unknown): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
   }
 }

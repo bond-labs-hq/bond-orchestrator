@@ -53,6 +53,26 @@ export function analysisInfo(run) {
   };
 }
 
+/**
+ * P5: each repo of a hub run (and the hub) with its delivery: status and PR. Before the
+ * delivery, the repos of the analysis as pending.
+ */
+export function repoDeliveries(run) {
+  const states = run?.repo_states ?? null;
+  const label = { pending: "pendiente", pushed: "rama subida, sin PR", pr_opened: "PR abierto", no_changes: "sin cambios", failed: "falló" };
+  if (states && typeof states === "object") {
+    return Object.entries(states).map(([key, st]) => ({
+      name: st.hub ? "hub" : key,
+      status: st.status,
+      statusText: label[st.status] ?? st.status,
+      prUrl: st.pr_url ?? null,
+      prNumber: st.pr_number ?? null,
+      error: st.error ?? null,
+    }));
+  }
+  return [];
+}
+
 /** "1 h 02 min", "4 min 05 s", "12 s" from milliseconds. */
 export function formatDuration(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -99,6 +119,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       repo: hub ? `${hub.label} · ${hub.repos.length} repos` : shortRepo(t.repo_url),
       hub,
       analysis,
+      deliveries: repoDeliveries(run),
       branch: t.target_branch || `feat/${t.id}`,
       agent: t.agent || "pi",
       status,
@@ -116,9 +137,11 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       canOpen: Boolean(terminal) && run.state !== "queued",
       // P4: delivery, blocked runs and the PR.
       verifyFailures: Number(run?.verify_failures || 0),
-      // P5: a hub run's delivery per repo is not there yet; its gaps are approved, not nudged.
-      canDeliver: Boolean(run && run.state === "running" && !hub),
-      canNudge: Boolean(run && run.state === "blocked" && !hubBlocked),
+      // P5: a hub run delivers repo by repo; «Desbloquear» on an incomplete hub sends
+      // instructions to the hub agent and analyses again (review M-2).
+      canDeliver: Boolean(run && run.state === "running"),
+      canNudge: Boolean(run && run.state === "blocked"),
+      hubBlocked,
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
       prUrl: run?.pr_url ?? null,
       prNumber: run?.pr_number ?? null,

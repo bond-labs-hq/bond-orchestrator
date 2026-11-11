@@ -67,6 +67,8 @@ export interface Ticket {
   hub_base?: string | null;
   /** P5: the session's repos (old tickets read as a list of one). */
   repos: TicketRepo[];
+  /** P5: agent per repo of an existing hub (hub.toml name -> agent); the ticket's otherwise. */
+  repo_agents: Record<string, string>;
   mode: TicketMode;
   target_branch: string;
   budget_usd: number;
@@ -91,6 +93,7 @@ export interface CreateTicketInput {
   repos?: Array<{ url: string; base_branch?: string; agent?: string }>;
   hub_url?: string;
   hub_base?: string;
+  repo_agents?: Record<string, string>;
   target_branch?: string;
   budget_usd?: number;
   timeout_minutes?: number;
@@ -132,12 +135,29 @@ export interface Run {
   pr_number?: number | null;
   /** P5: the last hub analysis (see HubAnalysis), as stored. */
   hub_analysis?: HubAnalysis | null;
+  /** P5: delivery state of each repo of a hub run (and of the hub), by name. */
+  repo_states?: Record<string, RepoDelivery> | null;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;
   updated_at: string;
 }
 
+
+/** P5: where each repo of a hub run stands in its delivery. */
+export interface RepoDelivery {
+  url: string;
+  base: string;
+  branch: string;
+  /** pending: not delivered yet; pushed: branch on GitHub, no PR yet; pr_opened: done. */
+  status: 'pending' | 'pushed' | 'pr_opened' | 'no_changes' | 'failed';
+  sha?: string;
+  pr_url?: string;
+  pr_number?: number;
+  error?: string;
+  /** The hub itself, not one of its repos. */
+  hub?: boolean;
+}
 
 /** P5: one thing the hub misses for the ticket, with the fix bond-app can apply. */
 export interface HubGap {
@@ -149,7 +169,8 @@ export interface HubGap {
     | 'base_missing'
     | 'agent_missing'
     | 'hub_check'
-    | 'missing_repo';
+    | 'missing_repo'
+    | 'agent_not_ready';
   /** The repo's name in hub.toml (or the proposed name for a missing one). */
   repo?: string;
   message: string;
