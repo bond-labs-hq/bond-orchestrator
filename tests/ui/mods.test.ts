@@ -223,7 +223,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
   it('herdr-app check passes for every bond-* mod', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const mods = fs.readdirSync(modsDir).filter((n) => n.startsWith('bond-'));
-    assert.deepStrictEqual(mods.sort(), ['bond-board', 'bond-settings', 'bond-titlebar']);
+    assert.deepStrictEqual(mods.sort(), ['bond-board', 'bond-settings', 'bond-status', 'bond-titlebar']);
     for (const m of mods) {
       const out = check(path.join(modsDir, m));
       assert.match(out, /check passed/);
@@ -253,6 +253,23 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
          ['this.agentStatus = {};', 'this.agentStatus = { "bond-r-run/t1": { state: "live", status: "working" } };'],
          ['this.loaded = false;', 'this.loaded = true;'],
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      // P6: the new-ticket dialog (each mode, and with errors shown), the filter picker,
+      // and the board filtered with folded columns.
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo', []],
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-list-errors',
+        [['this.mode = "repo";', 'this.mode = "list";'], ['this.errors = {};', 'this.errors = { title: "Pon un título", repos: "Una lista lleva al menos dos repos" };']]],
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub', [['this.mode = "repo";', 'this.mode = "hub";']]],
+      ['bond-board', { view: 'pick', overlay: 'o1', field: 'repo', options: ['org/api', 'org/app'], current: 'org/api' }, 'pick', []],
+      ['bond-board', { view: 'pick', overlay: 'o1', field: 'agent', options: [], current: null }, 'pick-empty', []],
+      ['bond-board', {}, 'board-filtered',
+        [['this.tickets = [];', `this.tickets = ${JSON.stringify(tickets)};`],
+         ['this.runs = [];', `this.runs = ${JSON.stringify(runs)};`],
+         ['this.loaded = false;', 'this.loaded = true; this.search.set_value("one");'],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      ['bond-status', {}, 'status-up',
+        [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs })}; return;`]]],
+      ['bond-status', {}, 'status-down',
+        [['this.state = { api: null, github: null, runs: null };', 'this.state = { api: { ok: false, error: "x" }, github: null, runs: null }; return;']]],
       ['bond-board', { view: 'deliver', overlay: 'o1', runId: 'r-run', title: 'Running one', branch: 'feat/x', repo: 'org/api' }, 'deliver', []],
       ['bond-board', { view: 'nudge', overlay: 'o1', runId: 'r-b', title: 'Blocked', reason: 'verification_failed' }, 'nudge', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
@@ -277,8 +294,10 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       });
       const main = path.join(dir, 'main.js');
       const src = fs.readFileSync(main, 'utf8');
-      let patched = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(props)}; }\n`;
-      assert.notStrictEqual(patched, src, `${mod}: props import found`);
+      let patched = /\bprops, /.test(src)
+        ? src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(props)}; }\n`
+        : src;
+      assert.ok(patched !== src || Object.keys(props).length === 0, `${mod}: props import found`);
       for (const [find, replace] of replacements) {
         assert.ok(patched.includes(find), `${mod} ${name}: '${find}' found`);
         patched = patched.replace(find, replace);
@@ -291,7 +310,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
   it('the launch dialog has no token field and settings never keep the gh token (D20)', () => {
     const board = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
-    assert.ok(!/InputState|set_masked|github_pat/.test(board), 'no token input in the launch dialog');
+    assert.ok(!/set_masked|github_pat|github_token/.test(board), 'no token field anywhere on the board');
+    // P6: the board has inputs now (new ticket, search), but the launch dialog has none.
+    const launch = board.slice(board.indexOf('if (this.view === "launch") {', board.indexOf('  render() {')));
+    const launchView = launch.slice(0, launch.indexOf('if (this.view === "cancel")'));
+    assert.ok(launchView.length > 0 && !/Input\.new|Textarea\.new/.test(launchView), 'no input in the launch dialog');
     assert.match(board, /conéctala en Ajustes/);
     const settings = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(settings, /exec\("gh", \["auth", "token", "--hostname", "github\.com"\]\)/);
@@ -310,6 +333,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       const src = fs.readFileSync(main, 'utf8');
       const fake = { platform: 'linux', titlebar: 'none', buttons: true, maximized, fullscreen: false, active: true };
       const patched = src.replace(', window as win }', ' }') + `\nfunction win() { return ${JSON.stringify(fake)}; }\n`;
+      // (P6) the logo images and the panel toggles render in the same check.
       assert.notStrictEqual(patched, src, 'window import found');
       fs.writeFileSync(main, patched);
       assert.match(check(dir), /check passed/, `maximized=${maximized}`);
@@ -342,23 +366,50 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(mods.includes('bond-board') && mods.includes('bond-settings') && mods.includes('bond-titlebar'));
     assert.ok(hasTab, 'a tab block, so peeked/kept run terminals have a place');
     assert.strictEqual(layout.preview, 'layouts/bond.svg');
-    // Own title bar: no system bar, a draggable bond-titlebar block on top, body below.
+    // Own title bar on top, body, status bar below (P6 criterion 4).
     assert.strictEqual(layout.titlebar, 'none');
     assert.strictEqual(layout.type, 'column');
-    const [bar, body] = layout.children;
+    assert.strictEqual(layout.children.length, 3);
+    const [bar, body, status] = layout.children;
     assert.deepStrictEqual(bar.content, { mod: 'bond-titlebar' });
     assert.strictEqual(bar.window_drag, true);
-    assert.deepStrictEqual(bar.size, { px: 34 });
+    assert.deepStrictEqual(status.content, { mod: 'bond-status' });
+    assert.ok(status.size.px <= 30, 'a thin status bar');
     assert.strictEqual(body.type, 'row');
-    assert.strictEqual(layout.children.length, 2);
+    // P6: bond's themes follow the system's appearance; fonts are the ones herdr-app ships.
+    assert.deepStrictEqual(layout.theme, { light: 'bond-light', dark: 'bond-dark' });
+    for (const name of ['bond-light', 'bond-dark']) assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'themes', `${name}.json`)), name);
+    // Settings fold away (hidden at first, toggled by id); the board and the session get the room.
+    const find = (n: Record<string, unknown>, id: string): Record<string, unknown> | null => {
+      if (n.id === id) return n;
+      for (const c of (n.children as Array<Record<string, unknown>> | undefined) ?? []) {
+        const f = find(c, id);
+        if (f) return f;
+      }
+      return null;
+    };
+    const settings = find(layout, 'settings');
+    assert.deepStrictEqual(settings?.content, { mod: 'bond-settings' });
+    assert.strictEqual(settings?.hidden, true);
+    assert.deepStrictEqual(find(layout, 'agents')?.content, { mod: 'agents' });
+    assert.deepStrictEqual((find(layout, 'board')?.size as { weight: number }).weight, 3);
+    assert.deepStrictEqual((find(layout, 'main')?.size as { weight: number }).weight, 3);
+    const titlebar = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
+    for (const id of ['settings', 'agents']) assert.ok(titlebar.includes(`"${id}")`), `the title bar toggles ${id}`);
+    assert.match(titlebar, /run\("layout\.toggle", \{ id: node \}\)/);
     assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'layouts', 'bond.svg')));
   });
 
-  it('api.js and config.js are the same in every bond-* mod (mods cannot share a folder)', () => {
-    for (const f of ['api.js', 'config.js']) {
-      const a = fs.readFileSync(path.join(modsDir, 'bond-board', f), 'utf8');
-      const b = fs.readFileSync(path.join(modsDir, 'bond-settings', f), 'utf8');
-      assert.strictEqual(a, b, `${f} differs between bond-board and bond-settings`);
+  it('api.js, config.js and brand.js are the same in every bond-* mod (mods cannot share a folder)', () => {
+    for (const [f, mods] of [
+      ['api.js', ['bond-board', 'bond-settings', 'bond-status']],
+      ['config.js', ['bond-board', 'bond-settings', 'bond-status']],
+      ['brand.js', ['bond-board', 'bond-settings', 'bond-status', 'bond-titlebar']],
+    ] as const) {
+      const a = fs.readFileSync(path.join(modsDir, mods[0], f), 'utf8');
+      for (const m of mods.slice(1)) {
+        assert.strictEqual(fs.readFileSync(path.join(modsDir, m, f), 'utf8'), a, `${f} differs between ${mods[0]} and ${m}`);
+      }
     }
   });
 
@@ -366,7 +417,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const cfg = fs.readFileSync(path.join(modsDir, 'bond-board', 'config.js'), 'utf8');
     assert.match(cfg, /api: "http:\/\/127\.0\.0\.1:3000\/api\/v1"/);
     assert.match(cfg, /tokenFile: null/);
-    for (const m of ['bond-board', 'bond-settings']) {
+    for (const m of ['bond-board', 'bond-settings', 'bond-status']) {
       for (const f of fs.readdirSync(path.join(modsDir, m)).filter((x) => x.endsWith('.js') && x !== 'gpui-kit.d.ts')) {
         const src = fs.readFileSync(path.join(modsDir, m, f), 'utf8');
         assert.ok(!/[a-f0-9]{64}/.test(src), `${m}/${f}: no hex token literal`);

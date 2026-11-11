@@ -1,0 +1,57 @@
+// bond-status: what the status bar says. Pure JavaScript with no herdr or gpui imports, so
+// Node tests can import it (tests/ui). The view (main.js) only draws what this returns.
+
+/** Minimum versions bond-app is tested with (src/runner/hc-client.ts has the same). */
+export const MIN_HERDR_APP = "0.1.12";
+export const MIN_HC = "0.1.17";
+
+/** How often the bar asks the API. */
+export const POLL_MS = 5000;
+
+/** Run states that hold a container (the board's ACTIVE_STATES). */
+const ACTIVE = ["queued", "analyzing", "running", "verifying", "blocked"];
+
+/** -1, 0 or 1, comparing "0.1.20" with "v0.1.17". */
+export function compareVersions(a, b) {
+  const pa = String(a).replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * The bar's items from what the API answered: `state` is `{ api, github, runs, error }`,
+ * each null while unknown; `api` is `{ ok, error? }` from GET /health (no token); `error`
+ * is why the authenticated calls failed while /health answered (no token file, a rotated
+ * token). Tones: ok, warn, bad, unknown.
+ */
+export function statusSummary(state, versions) {
+  const api = state?.api ?? null;
+  const apiItem = api === null
+    ? { tone: "unknown", text: "API: conectando…" }
+    : api.ok
+      ? state?.error
+        ? { tone: "bad", text: `API: ${String(state.error).slice(0, 60)}` }
+        : { tone: "ok", text: "API en marcha" }
+      : { tone: "bad", text: "API caída" };
+  const gh = state?.github ?? null;
+  const githubItem = !api?.ok || gh === null
+    ? { tone: "unknown", text: "GitHub: ?" }
+    : gh.configured
+      ? { tone: "ok", text: `GitHub: ${gh.login ?? "conectado"}` }
+      : { tone: "warn", text: "GitHub: sin credencial" };
+  const runs = Array.isArray(state?.runs) ? state.runs : null;
+  const active = runs ? runs.filter((r) => ACTIVE.includes(r.state)).length : 0;
+  const runsItem = runs === null
+    ? { active: 0, text: "runs: ?" }
+    : { active, text: active === 1 ? "1 run activo" : `${active} runs activos` };
+  return {
+    api: apiItem,
+    github: githubItem,
+    runs: runsItem,
+    versions: { app: versions?.app ?? null, core: versions?.core ?? null },
+  };
+}

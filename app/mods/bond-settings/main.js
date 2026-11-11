@@ -1,28 +1,19 @@
 // bond-settings: bond-app's settings in herdr-app (P3 criterion 5, D7). Which agents have
 // a credential and which don't, renewing one, and rebuilding the runner image, with the
-// same API the web board of P2 used. Also shows herdr-app and hc versions against the
-// minimums bond-app is tested with.
+// same API the web board of P2 used.
+//
+// P6: a side panel of the bond layout that folds away (node `settings`, toggled from the
+// title bar or the status bar; its ✕ hides it). The versions moved to the status bar.
 //
 // Props: none (the panel), or { view: "credential", agent, provider } /
 // { view: "rebuild" } when this mod is opened as a dialog by the panel itself.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { props, theme, openOverlay, closeOverlay, notify, updates, shared, setShared, exec, run } from "herdr";
+import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
 import { api } from "./api.js";
+import { UI } from "./brand.js";
 
-const MIN_HERDR_APP = "0.1.12";
-const MIN_HC = "0.1.17";
 const RELOAD_KEY = "bond.settings.reload";
-
-function compareVersions(a, b) {
-  const pa = String(a).replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = String(b).replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d !== 0) return d < 0 ? -1 : 1;
-  }
-  return 0;
-}
 
 export default class BondSettings extends View {
   init(_props, cx) {
@@ -207,23 +198,10 @@ export default class BondSettings extends View {
 
   button(id, text, primary, action) {
     const t = theme();
-    return h_flex().id(id).h(26).px(10).items_center().rounded(6).border_1()
+    return h_flex().id(id).h(UI.button).px(10).items_center().rounded(UI.radius).border_1()
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(12).font_medium()
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
-  }
-
-  versions() {
-    const t = theme();
-    const u = updates();
-    const app = u?.app?.version ?? null;
-    const core = u?.core?.version ?? null;
-    const line = (name, have, min) => {
-      const ok = have && compareVersions(have, min) >= 0;
-      return div().text_size(11).text_color(ok ? t.dim : t.blocked)
-        .child(`${name} ${have ?? "?"} (mínimo ${min})${ok ? "" : " · actualiza"}`);
-    };
-    return v_flex().gap(2).child(line("herdr-app", app, MIN_HERDR_APP)).child(line("hc", core, MIN_HC));
   }
 
   renderPanel() {
@@ -237,7 +215,11 @@ export default class BondSettings extends View {
         props: { view: "credential", agent: c.agent, provider: c.provider ?? "" },
       })));
     return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).overflow_y_scrollbar()
-      .child(div().text_size(14).font_semibold().child("bond · ajustes"))
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(UI.text.title).font_semibold().child("Ajustes"))
+        .child(div().id("settings-close").w(24).h(22).rounded(UI.radius).flex().items_center().justify_center()
+          .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click(() => run("layout.toggle", { id: "settings" })).child("✕")))
       .child(this.githubSection())
       .child(div().text_size(11).font_semibold().text_color(t.muted).child("CREDENCIALES DE AGENTES (D7)"))
       .when(Boolean(this.loadError), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(`API: ${this.loadError}`)))
@@ -248,9 +230,7 @@ export default class BondSettings extends View {
       .child(this.button("rebuild", "Rebuild…", false, () => openOverlay({
         mod: "bond-settings", kind: "dialog", modal: true, width: 420, props: { view: "rebuild" },
       })))
-      .child(div().text_size(11).text_color(t.dim).child("El rebuild no toca ni renueva las credenciales."))
-      .child(div().pt(8).text_size(11).font_semibold().text_color(t.muted).child("VERSIONES"))
-      .child(this.versions());
+      .child(div().text_size(11).text_color(t.dim).child("El rebuild no toca ni renueva las credenciales."));
   }
 
   renderDialog(title, body, actions) {

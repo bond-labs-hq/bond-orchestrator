@@ -3,12 +3,18 @@
   "type": "column",
   "titlebar": "none",
   "preview": "layouts/bond.svg",
+  "theme": {
+    "light": "bond-light",
+    "dark": "bond-dark"
+  },
+  "font": "JetBrains Mono",
+  "ui_font": "Geist",
   "children": [
     {
       "id": "titlebar",
       "type": "block",
       "size": {
-        "px": 34
+        "px": 38
       },
       "window_drag": true,
       "content": {
@@ -37,7 +43,7 @@
               "size": {
                 "weight": 3
               },
-              "min": 160,
+              "min": 180,
               "content": {
                 "mod": "bond-board"
               }
@@ -56,13 +62,15 @@
               "id": "main",
               "type": "block",
               "size": {
-                "weight": 2
+                "weight": 3
               },
+              "min": 120,
+              "background": "canvas",
               "content": {
                 "tab": "active",
                 "pane": {
                   "gap": 6,
-                  "radius": 6,
+                  "radius": 8,
                   "border": {
                     "width": 1,
                     "color": "border"
@@ -77,41 +85,41 @@
           ]
         },
         {
-          "id": "side",
-          "type": "column",
+          "id": "agents",
+          "type": "block",
           "size": {
-            "px": 300
+            "px": 240
           },
-          "min": 200,
-          "max": 480,
-          "divider": {
-            "width": 1,
-            "color": "border"
+          "min": 160,
+          "max": 420,
+          "content": {
+            "mod": "agents"
+          }
+        },
+        {
+          "id": "settings",
+          "type": "block",
+          "hidden": true,
+          "size": {
+            "px": 320
           },
-          "children": [
-            {
-              "id": "settings",
-              "type": "block",
-              "size": {
-                "weight": 3
-              },
-              "content": {
-                "mod": "bond-settings"
-              }
-            },
-            {
-              "id": "agents",
-              "type": "block",
-              "size": {
-                "weight": 2
-              },
-              "content": {
-                "mod": "agents"
-              }
-            }
-          ]
+          "min": 260,
+          "max": 520,
+          "content": {
+            "mod": "bond-settings"
+          }
         }
       ]
+    },
+    {
+      "id": "status",
+      "type": "block",
+      "size": {
+        "px": 26
+      },
+      "content": {
+        "mod": "bond-status"
+      }
     }
   ]
 }

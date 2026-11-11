@@ -57,6 +57,13 @@ export async function hcGet(address) {
   return { state: info.state ?? null, status };
 }
 
+/** P6: is the orchestrator up? GET /health needs no token, so a token problem is not «down». */
+export async function health() {
+  const res = await fetch(`${CONFIG.api}/health`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return true;
+}
+
 /** The API's base URL, for messages. */
 export function apiUrl() {
   return CONFIG.api;
