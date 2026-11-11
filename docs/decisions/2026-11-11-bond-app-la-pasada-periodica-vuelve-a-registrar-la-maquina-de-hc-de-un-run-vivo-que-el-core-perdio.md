@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-bond-app-la-pasada-periodica-vuelve-a-registrar-la-maquina-de-hc-de-un-run-vivo-que-el-core-perdio"
 title: "bond-app: la pasada periódica vuelve a registrar la máquina de hc de un run vivo que el core perdió"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "Revisión de decisiones del usuario (2026-11-11): «2.- Ok 3.- acepto 4.- Acepto 5.- acepto 6.- acepto»"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

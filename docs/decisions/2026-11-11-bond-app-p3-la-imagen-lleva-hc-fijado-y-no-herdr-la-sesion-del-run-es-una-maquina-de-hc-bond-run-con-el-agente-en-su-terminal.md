@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-bond-app-p3-la-imagen-lleva-hc-fijado-y-no-herdr-la-sesion-del-run-es-una-maquina-de-hc-bond-run-con-el-agente-en-su-terminal"
 title: "bond-app P3: la imagen lleva hc fijado y no herdr; la sesión del run es una máquina de hc bond-<run> con el agente en su terminal"
-status: "proposed"
+status: "rejected"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "«1.- pero quiero bond-team en cada maquina, como voy a construir un hub y varios agentes dentro de eso?» (usuario, 2026-11-11)"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

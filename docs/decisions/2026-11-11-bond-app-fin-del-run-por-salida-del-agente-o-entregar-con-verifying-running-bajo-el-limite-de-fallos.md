@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-bond-app-fin-del-run-por-salida-del-agente-o-entregar-con-verifying-running-bajo-el-limite-de-fallos"
 title: "bond-app: fin del run por salida del agente o «Entregar», con verifying -> running bajo el límite de fallos"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "Revisión de decisiones del usuario (2026-11-11): «2.- Ok 3.- acepto 4.- Acepto 5.- acepto 6.- acepto»"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

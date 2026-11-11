@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-bond-app-root-decide-la-entrega-sobre-el-objeto-que-empuja-contra-la-base-real-de-github"
 title: "bond-app: root decide la entrega sobre el objeto que empuja, contra la base real de GitHub"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "Revisión de decisiones del usuario (2026-11-11): «2.- Ok 3.- acepto 4.- Acepto 5.- acepto 6.- acepto»"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

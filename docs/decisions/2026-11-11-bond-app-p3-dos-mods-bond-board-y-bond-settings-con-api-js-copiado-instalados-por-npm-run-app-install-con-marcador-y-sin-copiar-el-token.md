@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-bond-app-p3-dos-mods-bond-board-y-bond-settings-con-api-js-copiado-instalados-por-npm-run-app-install-con-marcador-y-sin-copiar-el-token"
 title: "bond-app P3: dos mods bond-board y bond-settings con api.js copiado, instalados por npm run app:install con marcador y sin copiar el token"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "Revisión de decisiones del usuario (2026-11-11): «2.- Ok 3.- acepto 4.- Acepto 5.- acepto 6.- acepto»"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:
