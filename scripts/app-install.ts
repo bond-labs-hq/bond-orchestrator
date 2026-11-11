@@ -11,8 +11,16 @@
  * - Does not touch the running window: switching to the layout is the person's call
  *   (`ctrl-shift-l`, or `herdr-app do layout.switch --name bond`).
  *
+ * - P6: installs bond's themes (app/themes/*.json -> <home>/themes/, never over a theme it
+ *   did not install) and the brand images (app/brand/ -> mods/bond-titlebar/brand/).
+ * - P6, opt-in (--launcher): a «bond» desktop launcher with bond's icon in the XDG data dir
+ *   ($XDG_DATA_HOME, else ~/.local/share): applications/bond-app.desktop,
+ *   icons/hicolor/scalable/apps/bond-app.svg and bond-app/bond-launch (opens herdr-app and
+ *   shows the bond layout). herdr-app's own files (herdr-app.desktop, its icon) are never
+ *   touched; --remove-launcher removes only what --launcher wrote.
+ *
  * Options: --home <dir>, --api <url>, --token-file <path>, --check (run `herdr-app check`
- * on each installed mod), --skip-version-check, --force.
+ * on each installed mod), --skip-version-check, --force, --launcher, --remove-launcher.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,6 +43,11 @@ export interface InstallOptions {
   check: boolean;
   skipVersionCheck: boolean;
   force: boolean;
+  launcher: boolean;
+  /** Where the launcher goes ($XDG_DATA_HOME, else ~/.local/share). */
+  dataHome: string;
+  /** --home or HERDR_APP_HOME given: the launcher passes it on to herdr-app. */
+  customHome: boolean;
 }
 
 export interface InstallResult {
@@ -43,6 +56,14 @@ export interface InstallResult {
   layout: string;
   versions: { herdrApp: string | null; hc: string | null };
   checked: string[];
+  themes: string[];
+  launcher: LauncherPaths | null;
+}
+
+export interface LauncherPaths {
+  desktop: string;
+  icon: string;
+  script: string;
 }
 
 function parseArgs(argv: string[]): InstallOptions {
@@ -54,15 +75,24 @@ function parseArgs(argv: string[]): InstallOptions {
     return v;
   };
   const port = process.env.BOND_APP_PORT || '3000';
+  const homeArg = get('--home') || process.env.HERDR_APP_HOME || null;
   const dataDir = process.env.BOND_APP_DATA_DIR || null;
   return {
-    home: get('--home') || process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app'),
+    home: homeArg || path.join(os.homedir(), '.config', 'herdr-app'),
     api: get('--api') || `http://127.0.0.1:${port}/api/v1`,
     tokenFile: get('--token-file') || (dataDir ? path.join(dataDir, 'token') : null),
     check: argv.includes('--check'),
     skipVersionCheck: argv.includes('--skip-version-check'),
     force: argv.includes('--force'),
+    launcher: argv.includes('--launcher'),
+    dataHome: dataHome(),
+    customHome: Boolean(homeArg),
   };
+}
+
+function dataHome(): string {
+  const xdg = process.env.XDG_DATA_HOME;
+  return xdg && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), '.local', 'share');
 }
 
 function versionOf(cmd: string): string | null {
@@ -119,6 +149,8 @@ interface Marker {
   installed_by: 'bond-app';
   layout_sha256?: string;
   preview_sha256?: string;
+  /** Theme file name -> sha256 of the copy installed (P6). */
+  themes_sha256?: Record<string, string>;
 }
 
 function readMarker(modDir: string): Marker | null {
@@ -171,20 +203,46 @@ export function install(opts: InstallOptions): InstallResult {
     }
   }
 
+  const themesSrc = path.join(appDir, 'themes');
+  const themesDest = path.join(opts.home, 'themes');
+  const themeNames = fs.readdirSync(themesSrc).filter((n) => n.endsWith('.json')).sort();
+  for (const name of themeNames) {
+    const dest = path.join(themesDest, name);
+    if (fs.existsSync(dest) && !opts.force && previous?.themes_sha256?.[name] !== sha256(dest)) {
+      throw new Error(`${dest} exists and is not the copy bond-app installed (edited, or someone else's): use --force to replace it`);
+    }
+  }
+  if (opts.launcher) checkLauncher(opts.dataHome, opts.force);
+
   fs.mkdirSync(modsDest, { recursive: true });
   fs.mkdirSync(layoutsDest, { recursive: true });
+  fs.mkdirSync(themesDest, { recursive: true });
+  const themesSha: Record<string, string> = {};
+  for (const name of themeNames) {
+    const dest = path.join(themesDest, name);
+    fs.copyFileSync(path.join(themesSrc, name), dest);
+    themesSha[name] = sha256(dest);
+  }
   fs.copyFileSync(layoutSrc, layoutDest);
   fs.copyFileSync(previewSrc, previewDest);
   const marker: Marker = {
     installed_by: 'bond-app',
     layout_sha256: sha256(layoutDest),
     preview_sha256: sha256(previewDest),
+    themes_sha256: themesSha,
   };
 
   for (const name of modNames) {
     const dest = path.join(modsDest, name);
     fs.rmSync(dest, { recursive: true, force: true });
     copyDir(path.join(modsSrc, name), dest);
+    // The brand images live once in app/brand; the title bar's folder carries them.
+    if (name === 'bond-titlebar') {
+      fs.mkdirSync(path.join(dest, 'brand'), { recursive: true });
+      for (const f of fs.readdirSync(path.join(appDir, 'brand')).filter((n) => n.endsWith('.svg'))) {
+        fs.copyFileSync(path.join(appDir, 'brand', f), path.join(dest, 'brand', f));
+      }
+    }
     // Only mods that talk to the API carry a config.js (bond-titlebar doesn't).
     if (fs.existsSync(path.join(modsSrc, name, 'config.js'))) {
       fs.writeFileSync(path.join(dest, 'config.js'), configJs(opts.api, opts.tokenFile));
@@ -192,6 +250,8 @@ export function install(opts: InstallOptions): InstallResult {
     fs.writeFileSync(path.join(dest, '.bond-app'), JSON.stringify(marker, null, 2) + '\n');
   }
 
+  // The launcher before --check, so a failing check never leaves it half done.
+  const launcher = opts.launcher ? writeLauncher(opts) : null;
   const checked: string[] = [];
   if (opts.check) {
     for (const name of modNames) {
@@ -205,15 +265,180 @@ export function install(opts: InstallOptions): InstallResult {
     }
   }
 
-  return { home: opts.home, mods: modNames, layout: layoutDest, versions, checked };
+  return { home: opts.home, mods: modNames, layout: layoutDest, versions, checked, themes: themeNames, launcher };
+}
+
+// ---- P6: the opt-in «bond» desktop launcher ----
+
+export function launcherPaths(dataDir: string): LauncherPaths {
+  return {
+    desktop: path.join(dataDir, 'applications', 'bond-app.desktop'),
+    icon: path.join(dataDir, 'icons', 'hicolor', 'scalable', 'apps', 'bond-app.svg'),
+    script: path.join(dataDir, 'bond-app', 'bond-launch'),
+  };
+}
+
+/** What --launcher wrote: file -> sha256 (only those copies are ours to replace or remove). */
+function manifestPath(dataDir: string): string {
+  return path.join(dataDir, 'bond-app', '.installed');
+}
+
+function readManifest(dataDir: string): Record<string, string> {
+  try {
+    const m = JSON.parse(fs.readFileSync(manifestPath(dataDir), 'utf8')) as { installed_by?: string; files?: Record<string, string> };
+    return m.installed_by === 'bond-app' && m.files ? m.files : {};
+  } catch {
+    return {};
+  }
+}
+
+function isSymlink(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Is `file` the exact copy --launcher wrote? */
+function ours(file: string, manifest: Record<string, string>): boolean {
+  return !isSymlink(file) && fs.existsSync(file) && manifest[file] === sha256(file);
+}
+
+/**
+ * Refuse before writing: an unsafe data dir (it goes into a .desktop file and a sh script),
+ * a symlink at any of our paths, or a file there that is not the copy bond-app wrote
+ * (someone else's, or edited: --force replaces an edited one).
+ */
+function checkLauncher(dataDir: string, force: boolean): void {
+  if (!/^[A-Za-z0-9/._ -]+$/.test(dataDir)) {
+    throw new Error(`the XDG data dir '${dataDir}' has characters a .desktop file would need escaped: not writing a launcher there`);
+  }
+  const p = launcherPaths(dataDir);
+  const manifest = readManifest(dataDir);
+  for (const file of [p.desktop, p.icon, p.script, manifestPath(dataDir), path.dirname(p.script)]) {
+    if (isSymlink(file)) throw new Error(`${file} is a symlink: not writing through it`);
+  }
+  for (const file of [p.desktop, p.icon, p.script]) {
+    if (fs.existsSync(file) && !force && !ours(file, manifest)) {
+      throw new Error(`${file} exists and is not the copy bond-app wrote (edited, or someone else's): use --force to replace it`);
+    }
+  }
+}
+
+/** herdr-app's absolute path on PATH, so the launcher works from a desktop session's PATH. */
+function herdrAppPath(): string {
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!path.isAbsolute(dir)) continue; // a relative entry would resolve against the session's cwd
+    const candidate = path.join(dir, 'herdr-app');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // next
+    }
+  }
+  return 'herdr-app';
+}
+
+/** Single-quote for sh. */
+function shq(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Quote an Exec= argument for a .desktop file (spec: double quotes, escape " ` $ \\). */
+function desktopq(value: string): string {
+  return `"${value.replace(/[\\"`$]/g, (c) => `\\${c}`)}"`;
+}
+
+function launchScript(herdrApp: string, home: string | null): string {
+  return [
+    '#!/bin/sh',
+    '# bond-app launcher (written by \`npm run app:install -- --launcher\`; --remove-launcher removes it).',
+    '# Opens herdr-app (or uses the open window) and shows the bond layout.',
+    `HERDR_APP=\${HERDR_APP:-${shq(herdrApp)}}`,
+    ...(home ? [`HERDR_APP_HOME=${shq(home)}`, 'export HERDR_APP_HOME'] : []),
+    'if ! "$HERDR_APP" status >/dev/null 2>&1; then',
+    '  "$HERDR_APP" >/dev/null 2>&1 &',
+    '  i=0',
+    '  while [ "$i" -lt 50 ] && ! "$HERDR_APP" status >/dev/null 2>&1; do sleep 0.2; i=$((i + 1)); done',
+    'fi',
+    'exec "$HERDR_APP" do layout.switch --name bond',
+    '',
+  ].join('\n');
+}
+
+function desktopEntry(p: LauncherPaths): string {
+  return [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Name=bond',
+    'Comment=bond-app: tickets en hub-contenedores con agentes de código (herdr-app, layout bond)',
+    `Exec=${desktopq(p.script)}`,
+    `Icon=${p.icon}`,
+    'Terminal=false',
+    'Categories=Development;',
+    'X-Bond-App=true',
+    '',
+  ].join('\n');
+}
+
+function writeLauncher(opts: InstallOptions): LauncherPaths {
+  const p = launcherPaths(opts.dataHome);
+  for (const f of [p.desktop, p.icon, p.script]) fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.copyFileSync(path.join(appDir, 'brand', 'bond-app.svg'), p.icon);
+  fs.writeFileSync(p.script, launchScript(herdrAppPath(), opts.customHome ? opts.home : null), { mode: 0o755 });
+  fs.chmodSync(p.script, 0o755);
+  fs.writeFileSync(p.desktop, desktopEntry(p));
+  const files = Object.fromEntries([p.desktop, p.icon, p.script].map((f) => [f, sha256(f)]));
+  fs.writeFileSync(manifestPath(opts.dataHome), JSON.stringify({ installed_by: 'bond-app', files }, null, 2) + '\n');
+  return p;
+}
+
+/**
+ * Remove what --launcher wrote: only the exact copies in its manifest. An edited or foreign
+ * file stays (and is listed in `kept`).
+ */
+export function removeLauncher(dataDir: string): { removed: string[]; kept: string[] } {
+  const p = launcherPaths(dataDir);
+  const manifest = readManifest(dataDir);
+  const removed: string[] = [];
+  const kept: string[] = [];
+  for (const file of [p.desktop, p.icon, p.script]) {
+    if (ours(file, manifest)) {
+      fs.rmSync(file);
+      removed.push(file);
+    } else if (fs.existsSync(file) || isSymlink(file)) {
+      kept.push(file);
+    }
+  }
+  if (kept.length === 0 && !isSymlink(manifestPath(dataDir))) fs.rmSync(manifestPath(dataDir), { force: true });
+  try {
+    fs.rmdirSync(path.dirname(p.script));
+  } catch {
+    // not empty, or gone
+  }
+  return { removed, kept };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   try {
-    const res = install(parseArgs(process.argv.slice(2)));
+    const argv = process.argv.slice(2);
+    if (argv.includes('--remove-launcher')) {
+      const { removed, kept } = removeLauncher(dataHome());
+      console.log(removed.length ? `bond-app: launcher removed:\n  ${removed.join('\n  ')}` : 'bond-app: no bond launcher to remove');
+      if (kept.length) console.log(`  kept (edited, or not bond-app's):\n  ${kept.join('\n  ')}`);
+      process.exit(0);
+    }
+    const res = install(parseArgs(argv));
     console.log(`bond-app: installed in ${res.home}`);
     console.log(`  layout: ${res.layout}`);
     console.log(`  mods: ${res.mods.join(', ')}`);
+    console.log(`  themes: ${res.themes.join(', ')}`);
+    if (res.launcher) {
+      console.log(`  launcher «bond»: ${res.launcher.desktop}`);
+      console.log('  (the open window keeps herdr-app\'s own taskbar icon: see README, «Lanzador bond»)');
+    }
     console.log(`  herdr-app ${res.versions.herdrApp ?? '?'} (min ${MIN_HERDR_APP_VERSION}), hc ${res.versions.hc ?? '?'} (min ${MIN_HC_VERSION})`);
     if (process.env.BOND_APP_AUTH_TOKEN) {
       console.warn('  warning: BOND_APP_AUTH_TOKEN is set; the mods read the token FILE, so the orchestrator must use that same token or every call returns 401');

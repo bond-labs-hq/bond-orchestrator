@@ -27,10 +27,11 @@ function hasTools(): boolean {
 describe('npm run app:install (P3)', () => {
   let tmp: string;
   let home: string;
+  let dataHome: string;
   const tokenFile = '/var/empty/bond-app-test/token';
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [script, ...args], {
-      env: { ...process.env, HERDR_APP_HOME: home },
+      env: { ...process.env, HERDR_APP_HOME: home, XDG_DATA_HOME: dataHome },
       encoding: 'utf8',
       timeout: 120_000,
     });
@@ -38,6 +39,7 @@ describe('npm run app:install (P3)', () => {
   before(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-install-'));
     home = path.join(tmp, 'herdr-app');
+    dataHome = path.join(tmp, 'xdg-data');
   });
   after(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -46,12 +48,12 @@ describe('npm run app:install (P3)', () => {
   it('installs the bond layout and the bond-* mods, checks versions, and passes herdr-app check', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
     const res = run('--check', '--api', 'http://127.0.0.1:3999/api/v1', '--token-file', tokenFile);
     assert.strictEqual(res.status, 0, res.stderr);
-    assert.match(res.stdout, /herdr-app check passed: bond-board, bond-settings, bond-titlebar/);
+    assert.match(res.stdout, /herdr-app check passed: bond-board, bond-settings, bond-status, bond-titlebar/);
     assert.match(res.stdout, /herdr-app \d+\.\d+\.\d+ \(min 0\.1\.12\), hc \d+\.\d+\.\d+ \(min 0\.1\.17\)/);
 
     assert.ok(fs.existsSync(path.join(home, 'layouts', 'bond.json')));
     assert.ok(fs.existsSync(path.join(home, 'layouts', 'bond.svg')));
-    for (const m of ['bond-board', 'bond-settings']) {
+    for (const m of ['bond-board', 'bond-settings', 'bond-status']) {
       const dir = path.join(home, 'mods', m);
       for (const f of ['main.js', 'api.js', 'config.js', 'mod.json', '.bond-app']) {
         assert.ok(fs.existsSync(path.join(dir, f)), `${m}/${f}`);
@@ -64,6 +66,16 @@ describe('npm run app:install (P3)', () => {
     const bar = path.join(home, 'mods', 'bond-titlebar');
     for (const f of ['main.js', 'mod.json', 'close.svg', '.bond-app']) assert.ok(fs.existsSync(path.join(bar, f)), `bond-titlebar/${f}`);
     assert.strictEqual(fs.existsSync(path.join(bar, 'config.js')), false, 'the title bar does not call the API');
+    // P6: bond's themes and the brand images (the title bar's folder carries them).
+    for (const t of ['bond-light.json', 'bond-dark.json']) {
+      assert.strictEqual(fs.readFileSync(path.join(home, 'themes', t), 'utf8'), fs.readFileSync(path.join(repoRoot, 'app', 'themes', t), 'utf8'), t);
+    }
+    for (const f of ['isotype-light.svg', 'isotype-dark.svg', 'wordmark-light.svg', 'wordmark-dark.svg']) {
+      assert.ok(fs.existsSync(path.join(bar, 'brand', f)), `brand/${f}`);
+    }
+    assert.strictEqual(fs.existsSync(path.join(bar, 'brand', 'TOKENS.md')), false, 'only the images');
+    // No launcher unless asked for (opt-in).
+    assert.strictEqual(fs.existsSync(path.join(dataHome, 'applications', 'bond-app.desktop')), false);
     // Nothing else of the user's kind is created (no settings, keys, other mods).
     assert.deepStrictEqual(fs.readdirSync(path.join(home, 'mods')).filter((n) => !n.startsWith('bond-')), []);
   });
@@ -91,6 +103,98 @@ describe('npm run app:install (P3)', () => {
     assert.notStrictEqual(res.status, 0);
     assert.match(res.stderr, /bond-settings exists and was not installed by bond-app/);
     assert.strictEqual(fs.existsSync(path.join(home, 'mods', 'bond-settings', 'main.js')), true, 'left untouched');
+  });
+
+  it('refuses to overwrite a theme it did not install (negative)', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
+    // The test above left a bond-settings without marker (not ours): clear it first.
+    fs.rmSync(path.join(home, 'mods', 'bond-settings'), { recursive: true, force: true });
+    assert.strictEqual(run('--skip-version-check').status, 0);
+    const theme = path.join(home, 'themes', 'bond-dark.json');
+    fs.writeFileSync(theme, '{"background":"#000000"}');
+    let res = run('--skip-version-check');
+    assert.notStrictEqual(res.status, 0);
+    assert.match(res.stderr, /bond-dark\.json exists and is not the copy bond-app installed/);
+    assert.strictEqual(fs.readFileSync(theme, 'utf8'), '{"background":"#000000"}', 'left untouched');
+    res = run('--skip-version-check', '--force');
+    assert.strictEqual(res.status, 0, res.stderr);
+  });
+
+  it('--launcher adds a «bond» launcher with bond\'s icon in the XDG data dir only, and --remove-launcher takes it away', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
+    const res = run('--skip-version-check', '--launcher');
+    assert.strictEqual(res.status, 0, res.stderr);
+    const desktop = path.join(dataHome, 'applications', 'bond-app.desktop');
+    const icon = path.join(dataHome, 'icons', 'hicolor', 'scalable', 'apps', 'bond-app.svg');
+    const script = path.join(dataHome, 'bond-app', 'bond-launch');
+    const entry = fs.readFileSync(desktop, 'utf8');
+    assert.match(entry, /^Name=bond$/m);
+    assert.ok(entry.includes(`Icon=${icon}`));
+    assert.ok(entry.includes(`Exec="${script}"`));
+    assert.match(entry, /^X-Bond-App=true$/m);
+    assert.ok(!/StartupWMClass/.test(entry), 'does not claim herdr-app\'s window');
+    assert.strictEqual(fs.readFileSync(icon, 'utf8'), fs.readFileSync(path.join(repoRoot, 'app', 'brand', 'bond-app.svg'), 'utf8'));
+    assert.ok((fs.statSync(script).mode & 0o111) !== 0, 'executable');
+    // herdr-app's own launcher is never written.
+    assert.strictEqual(fs.existsSync(path.join(dataHome, 'applications', 'herdr-app.desktop')), false);
+
+    // The script with a fake herdr-app: no window -> opens it, waits, then shows the bond layout.
+    const bin = path.join(tmp, 'fake-herdr-app');
+    const log = path.join(tmp, 'calls');
+    fs.writeFileSync(bin, `#!/bin/sh\necho "$@" >> '${log}'\n[ "$1" = status ] && [ -f '${log}.up' ] && exit 0\n[ "$1" = status ] && exit 1\n[ -z "$1" ] && touch '${log}.up'\nexit 0\n`, { mode: 0o755 });
+    const out = spawnSync('sh', [script], { env: { ...process.env, HERDR_APP: bin }, encoding: 'utf8', timeout: 30_000 });
+    assert.strictEqual(out.status, 0, out.stderr);
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+    assert.strictEqual(calls[0], 'status');
+    assert.strictEqual(calls[calls.length - 1], 'do layout.switch --name bond');
+    assert.ok(calls.includes(''), 'started the window (herdr-app with no arguments)');
+    assert.match(fs.readFileSync(script, 'utf8'), /HERDR_APP_HOME=/, 'a custom home travels with the launcher');
+
+    const rm = run('--remove-launcher');
+    assert.strictEqual(rm.status, 0, rm.stderr);
+    for (const f of [desktop, icon, script]) assert.strictEqual(fs.existsSync(f), false, f);
+  });
+
+  it('--launcher never overwrites or removes a launcher that is not its exact copy, nor writes through a symlink (negative)', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
+    const desktop = path.join(dataHome, 'applications', 'bond-app.desktop');
+    fs.mkdirSync(path.dirname(desktop), { recursive: true });
+    // Someone else's file, even one that carries bond-app's key.
+    fs.writeFileSync(desktop, '[Desktop Entry]\nName=mine\nX-Bond-App=true\n');
+    let res = run('--skip-version-check', '--launcher');
+    assert.notStrictEqual(res.status, 0);
+    assert.match(res.stderr, /bond-app\.desktop exists and is not the copy bond-app wrote/);
+    assert.strictEqual(fs.readFileSync(desktop, 'utf8'), '[Desktop Entry]\nName=mine\nX-Bond-App=true\n');
+    let rm = run('--remove-launcher');
+    assert.strictEqual(rm.status, 0);
+    assert.match(rm.stdout, /kept/);
+    assert.ok(fs.existsSync(desktop), '--remove-launcher leaves someone else\'s file');
+    fs.rmSync(desktop);
+
+    // Its own copy, edited by the person: refused without --force, kept by --remove-launcher.
+    assert.strictEqual(run('--skip-version-check', '--launcher').status, 0);
+    fs.appendFileSync(desktop, 'Env=X=1\n');
+    res = run('--skip-version-check', '--launcher');
+    assert.notStrictEqual(res.status, 0);
+    rm = run('--remove-launcher');
+    assert.ok(fs.existsSync(desktop), 'an edited launcher stays');
+    assert.strictEqual(fs.existsSync(path.join(dataHome, 'icons', 'hicolor', 'scalable', 'apps', 'bond-app.svg')), false, 'the untouched icon goes');
+    fs.rmSync(desktop);
+
+    // A symlink at one of its paths: never written through, even with --force.
+    const target = path.join(tmp, 'elsewhere.desktop');
+    fs.symlinkSync(target, desktop);
+    res = run('--skip-version-check', '--launcher', '--force');
+    assert.notStrictEqual(res.status, 0);
+    assert.match(res.stderr, /is a symlink/);
+    assert.strictEqual(fs.existsSync(target), false, 'nothing written at the link target');
+    fs.rmSync(desktop);
+
+    // A data dir a .desktop file would need escaped.
+    const odd = spawnSync(process.execPath, [script, '--skip-version-check', '--launcher'], {
+      env: { ...process.env, HERDR_APP_HOME: home, XDG_DATA_HOME: path.join(tmp, 'a%d"b') },
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    assert.notStrictEqual(odd.status, 0);
+    assert.match(odd.stderr, /characters a \.desktop file would need escaped/);
   });
 
   it('only accepts a loopback http API and an absolute token path (D13)', () => {

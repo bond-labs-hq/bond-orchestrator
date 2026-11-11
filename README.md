@@ -5,11 +5,18 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
 
 - **Backend:** el orquestador (`npm start`), solo en loopback, con la API local de D13
   (token por instalación en `~/.bond-app/token`, fichero 0600).
-- **Frontend:** herdr-app con el layout `bond` y los mods `bond-board` (tablero de tickets
-  por columnas, lanzar y cancelar runs, abrir la sesión del agente) y `bond-settings`
-  (credenciales de agentes y «Rebuild»), más `bond-titlebar`: el layout quita la barra de
-  título del sistema y dibuja la suya («bond», arrastrable, con minimizar, maximizar y
-  cerrar en Linux y Windows). Viven en `app/` y se instalan con un comando.
+- **Frontend:** herdr-app con el layout `bond` y sus mods. `bond-board` es el tablero de
+  tickets por columnas: lanzar y cancelar runs, abrir la sesión del agente, crear tickets,
+  contadores y filtros. `bond-settings` es el panel plegable de Ajustes (credenciales de
+  agentes, GitHub y «Rebuild»). `bond-titlebar` es la barra de título propia: logo de bond,
+  botones Agentes y Ajustes, arrastrable, con minimizar, maximizar y cerrar en Linux y
+  Windows. `bond-status` es la barra de estado: API, GitHub, versiones y runs activos. Todo
+  vive en `app/` y se instala con un comando.
+- **Identidad visual (P6):** temas `bond-light` y `bond-dark` sacados de la guía de estilo
+  de la web, y el logo rediseñado en SVG (`app/brand/`). El mapeo de tokens, las diferencias
+  con la web y lo que no se puede cambiar están en [`app/brand/TOKENS.md`](app/brand/TOKENS.md).
+  Para retocar colores se editan `app/themes/*.json` (y su fila en TOKENS.md) y se ejecuta
+  `npm run app:install`.
 - **Sesión del run:** cada contenedor lleva herdr-core (`hc`); al arrancar el run, el
   orquestador lo registra como máquina de hc (`bond-<run>`) por `docker exec`, sin SSH ni
   puertos publicados, y arranca el agente en una terminal de hc como `runner`. Pulsar la
@@ -102,7 +109,7 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
 ## Versiones
 
 - herdr-app **0.1.12** o posterior y hc **0.1.17** o posterior en el host (las comprueba
-  `npm run app:install`; el panel de ajustes las muestra).
+  `npm run app:install`; la barra de estado las muestra).
 - La imagen del runner (`runner/Dockerfile`, etiqueta `bond-app-runner:p5`) fija hc
   0.1.17 y herdr 0.9.3 con su sha256, bond y pi; sigue sin sshd ni puertos. Para otra
   versión de hc, «Rebuild» acepta `{"hc": "<versión>", "hc_sha256": "<sha256>"}` (de
@@ -116,15 +123,33 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
 npm ci --ignore-scripts
 DOCKER_BUILDKIT=0 docker build -t bond-app-runner:p5 runner/   # o «Rebuild» desde ajustes
 npm start                                                       # orquestador en 127.0.0.1:3000
-npm run app:install -- --check                                  # layout y mods en ~/.config/herdr-app
+npm run app:install -- --check                                  # layout, mods y temas en ~/.config/herdr-app
+npm run app:install -- --check --launcher                       # además, el lanzador «bond» (opcional)
 ```
 
 Después, en herdr-app: `ctrl-shift-l` hasta el layout «bond» (o
 `herdr-app do layout.switch --name bond`). El instalador no toca la ventana abierta, ni
 sobrescribe mods o layouts que no instaló él. Opciones: `--home <dir>` (o
 `HERDR_APP_HOME`), `--api <url>` (loopback), `--token-file <ruta>` (por defecto
-`$BOND_APP_DATA_DIR/token` o `~/.bond-app/token`), `--force` (sustituir un `bond.json`
-editado).
+`$BOND_APP_DATA_DIR/token` o `~/.bond-app/token`), `--force` (sustituir un `bond.json` o un
+tema `bond-*.json` editado). Los temas se instalan en `themes/` del home de herdr-app y el
+logo en `mods/bond-titlebar/brand/`; sin tocar temas que no instaló él.
+
+### Lanzador «bond» (opcional)
+
+`--launcher` añade al menú del escritorio un lanzador «bond» con el icono de bond, en el
+directorio de datos XDG (`$XDG_DATA_HOME`, si no `~/.local/share`):
+`applications/bond-app.desktop`, `icons/hicolor/scalable/apps/bond-app.svg` y
+`bond-app/bond-launch`. Este último abre herdr-app, o usa la ventana abierta, y muestra el
+layout `bond`. No toca `herdr-app.desktop` ni su icono, ni pisa un lanzador que no sea suyo.
+`npm run app:install -- --remove-launcher` lo quita.
+
+Lo que no se puede cambiar sin tocar ficheros de herdr-app: el icono de la ventana abierta y
+de su entrada en la barra de tareas. El escritorio los asocia por la clase de la ventana
+(`herdr-app`) con `herdr-app.desktop` (`Icon=herdr-app`), así que, aunque se abra desde
+«bond», la ventana sigue llevando el icono de herdr-app. Tampoco se pueden cambiar las
+pantallas propias de herdr-app (bienvenida, ajustes, novedades), que no son mods del layout.
+Dentro de la ventana, nada de lo que dibuja el layout `bond` usa el logo de herdr.
 
 `BOND_APP_AGENT_COMMAND` (array JSON, p. ej. `'["bash"]'`) sustituye el agente del ticket
 en la terminal del run: sirve para probar sin un agente de pago.
@@ -134,7 +159,8 @@ en la terminal del run: sirve para probar sin un agente de pago.
 - `npm run typecheck` — tipos (orquestador, tests e instalador)
 - `npm test` — unitarias
 - `npm run test:ui` — frontend de herdr-app sin ventana: modelo del tablero, `herdr-app check`
-  de cada mod y vista, layout e instalador contra un `HERDR_APP_HOME` temporal
+  de cada mod y vista, layout, contraste AA de los temas, TOKENS.md frente a los temas, e
+  instalador (con lanzador) contra un `HERDR_APP_HOME` y un `XDG_DATA_HOME` temporales
 - `npm run test:integration` — con Docker y hc reales (sesión de hc propia en `/tmp/bhc-*`,
   nunca la del usuario); necesita la imagen `bond-app-runner:p5`
 - Entrega de extremo a extremo (P4): `BOND_APP_E2E_SANDBOX=<owner>/<repo privado de prueba>

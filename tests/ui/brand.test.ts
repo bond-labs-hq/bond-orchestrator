@@ -1,0 +1,267 @@
+/**
+ * P6: bond's look in herdr-app, without a window.
+ * - The themes: every color herdr-app names, AA contrast (4.5:1) of the text colors on every
+ *   background they are drawn on in both modes (criterion 5), 3:1 for the state colors.
+ * - app/brand/TOKENS.md's table says exactly what the theme files hold (criterion 1).
+ * - The brand SVGs (light and dark) exist and parse; the layout preview carries the logo.
+ * - brand.js (stateColor, isDark, logo) and the board's P6 model: counters, filters and the
+ *   new-ticket validation (criterion 3); the status bar's summary (criterion 4).
+ */
+import { describe, it, before } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const appDir = path.join(repoRoot, 'app');
+const modsDir = path.join(appDir, 'mods');
+
+type Theme = { background: string; foreground: string; selection: string; cursor?: string; ansi: string[]; colors: Record<string, string> };
+const MODES = ['light', 'dark'] as const;
+const loadTheme = (mode: string): Theme => JSON.parse(fs.readFileSync(path.join(appDir, 'themes', `bond-${mode}.json`), 'utf8'));
+const all = (t: Theme): Record<string, string> => ({ background: t.background, foreground: t.foreground, selection: t.selection, ...t.colors });
+
+function luminance(hex: string): number {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+function contrast(a: string, b: string): number {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+// Text colors and the backgrounds the mods draw them on.
+const TEXT = ['foreground', 'muted', 'dim', 'accent', 'blocked', 'working', 'done'];
+const BACKGROUNDS = ['canvas', 'chrome', 'surface', 'popover', 'raised', 'background'];
+const STATES = ['ready', 'running', 'verifying', 'pr_ready', 'blocked', 'failed'];
+// Every panel color herdr-app derives (herdr.d.ts theme()); the theme sets each one itself.
+const HERDR_NAMES = ['canvas', 'chrome', 'surface', 'popover', 'raised', 'hover', 'selected', 'border', 'input', 'foreground',
+  'muted', 'dim', 'accent', 'accent_foreground', 'solid', 'solid_foreground', 'working', 'blocked', 'done', 'idle', 'unknown'];
+
+describe('bond themes (P6 criteria 1 and 5)', () => {
+  it('both themes set every herdr color, the bond_* colors and 16 ANSI colors, all #rrggbb[aa]', () => {
+    for (const mode of MODES) {
+      const t = loadTheme(mode);
+      assert.strictEqual(t.ansi.length, 16, mode);
+      for (const name of [...HERDR_NAMES, ...STATES.map((s) => `bond_${s}`), 'bond_teal', 'bond_cyan', 'bond_indigo']) {
+        assert.ok(t.colors[name], `${mode}: ${name}`);
+      }
+      for (const [k, v] of Object.entries({ ...all(t), ...Object.fromEntries(t.ansi.map((a, i) => [`ansi${i}`, a])) })) {
+        assert.match(String(v), /^#[0-9a-f]{6}([0-9a-f]{2})?$/i, `${mode}: ${k}`);
+      }
+    }
+    assert.ok(luminance(loadTheme('light').background) > 0.5 && luminance(loadTheme('dark').background) < 0.1, 'light is light, dark is dark');
+  });
+
+  it('text is AA (4.5:1) on every background in both modes; buttons too', () => {
+    for (const mode of MODES) {
+      const c = all(loadTheme(mode));
+      for (const fg of TEXT) {
+        for (const bg of BACKGROUNDS) {
+          const r = contrast(c[fg], c[bg]);
+          assert.ok(r >= 4.5, `${mode}: ${fg} ${c[fg]} on ${bg} ${c[bg]} is ${r.toFixed(2)}:1`);
+        }
+      }
+      assert.ok(contrast(c.solid, c.solid_foreground) >= 4.5, `${mode}: primary button`);
+      assert.ok(contrast(c.accent, c.accent_foreground) >= 4.5, `${mode}: accent`);
+    }
+  });
+
+  it('state colors (dots, stripes, column bars) stand out at 3:1 from the board backgrounds', () => {
+    for (const mode of MODES) {
+      const c = all(loadTheme(mode));
+      for (const s of STATES) {
+        for (const bg of ['canvas', 'chrome', 'surface']) {
+          const r = contrast(c[`bond_${s}`], c[bg]);
+          assert.ok(r >= 3, `${mode}: bond_${s} on ${bg} is ${r.toFixed(2)}:1`);
+        }
+      }
+    }
+  });
+
+  it('TOKENS.md maps every theme color and says the same values as the theme files', () => {
+    const md = fs.readFileSync(path.join(appDir, 'brand', 'TOKENS.md'), 'utf8');
+    const rows = [...md.matchAll(/^\| `([a-z_]+)` \| `(#[0-9a-f]+)` \| `(#[0-9a-f]+)` \|/gim)];
+    const table = Object.fromEntries(rows.map((m) => [m[1], { light: m[2], dark: m[3] }]));
+    const light = all(loadTheme('light'));
+    const dark = all(loadTheme('dark'));
+    for (const name of Object.keys(loadTheme('dark').colors).concat(['background'])) {
+      assert.ok(table[name], `TOKENS.md has a row for ${name}`);
+      assert.strictEqual(table[name].light.toLowerCase(), light[name].toLowerCase(), `${name} (light)`);
+      assert.strictEqual(table[name].dark.toLowerCase(), dark[name].toLowerCase(), `${name} (dark)`);
+    }
+    for (const topic of ['#0369a1', '#8391a7', 'bond-light', 'herdr-app.desktop']) assert.ok(md.includes(topic), `the differences mention ${topic}`);
+  });
+});
+
+describe('bond brand assets (P6 criterion 2)', () => {
+  it('isotype and wordmark exist in light and dark, plus the launcher icon, and parse as SVG', () => {
+    const files = ['isotype-light', 'isotype-dark', 'wordmark-light', 'wordmark-dark', 'bond-app'];
+    for (const f of files) {
+      const src = fs.readFileSync(path.join(appDir, 'brand', `${f}.svg`), 'utf8');
+      assert.match(src, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox=/, f);
+      assert.ok(!/<image|href=|<script/i.test(src), `${f}: self-contained, no raster or scripts`);
+    }
+    assert.match(fs.readFileSync(path.join(appDir, 'brand', 'isotype-dark.svg'), 'utf8'), /linearGradient/);
+    let rsvg = false;
+    try {
+      execFileSync('rsvg-convert', ['--version'], { stdio: 'pipe' });
+      rsvg = true;
+    } catch {
+      // optional local check
+    }
+    if (rsvg) {
+      for (const f of files) execFileSync('rsvg-convert', [path.join(appDir, 'brand', `${f}.svg`)], { stdio: 'pipe' });
+      execFileSync('rsvg-convert', [path.join(appDir, 'layouts', 'bond.svg')], { stdio: 'pipe' });
+    }
+  });
+
+  it('nothing the bond layout draws uses herdr\'s logo; the title bar and the preview carry bond\'s', () => {
+    for (const m of fs.readdirSync(modsDir)) {
+      for (const f of fs.readdirSync(path.join(modsDir, m)).filter((x) => x.endsWith('.js'))) {
+        const src = fs.readFileSync(path.join(modsDir, m, f), 'utf8');
+        assert.ok(!/herdr\.png|herdr\.svg|herdr-app\.svg|frame\/welcome/.test(src), `${m}/${f}`);
+      }
+    }
+    const bar = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
+    assert.match(bar, /image\(l\.isotype\)/);
+    assert.match(bar, /image\(l\.wordmark\)/);
+    const preview = fs.readFileSync(path.join(appDir, 'layouts', 'bond.svg'), 'utf8');
+    const wordmark = /d="([^"]+)"/.exec(fs.readFileSync(path.join(appDir, 'brand', 'wordmark-dark.svg'), 'utf8'))![1];
+    assert.ok(preview.includes(wordmark), 'the preview draws the wordmark');
+    assert.ok(preview.includes('M5 0H87L227 152L87 304H5L131 152Z'), 'the preview draws the isotype');
+  });
+});
+
+describe('brand.js and the P6 models', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let brand: any, board: any, status: any;
+  before(async () => {
+    brand = await import(path.join(modsDir, 'bond-titlebar', 'brand.js'));
+    board = await import(path.join(modsDir, 'bond-board', 'model.js'));
+    status = await import(path.join(modsDir, 'bond-status', 'model.js'));
+  });
+
+  it('stateColor reads bond_* from the theme and falls back to herdr names on another theme', () => {
+    const dark = all(loadTheme('dark'));
+    assert.strictEqual(brand.stateColor(dark, 'running'), dark.bond_running);
+    const graphite = { idle: '#696a6d', working: '#e5c07b', accent: '#96b2d7', done: '#76a8ff', blocked: '#f0705f', chrome: '#101114' };
+    assert.strictEqual(brand.stateColor(graphite, 'ready'), graphite.idle);
+    assert.strictEqual(brand.stateColor(graphite, 'running'), graphite.working);
+    assert.strictEqual(brand.stateColor(graphite, 'failed'), graphite.blocked);
+    assert.strictEqual(brand.stateColor(graphite, 'nope'), graphite.accent);
+  });
+
+  it('logo picks the light or dark version by the shown theme', () => {
+    assert.match(brand.logo(all(loadTheme('dark'))).isotype, /isotype-dark\.svg$/);
+    assert.match(brand.logo(all(loadTheme('light'))).wordmark, /wordmark-light\.svg$/);
+    assert.match(brand.logo({ chrome: '#101114' }).isotype, /-dark\.svg$/, 'another dark theme');
+    assert.match(brand.logo({ chrome: '#f5f5f4' }).isotype, /-light\.svg$/, 'another light theme');
+    for (const mode of MODES) {
+      for (const f of ['isotype', 'wordmark']) assert.ok(fs.existsSync(path.join(appDir, 'brand', `${f}-${mode}.svg`)));
+    }
+  });
+
+  const cards = () => board.buildCards([
+    { id: 'a', title: 'Fix login', repo_url: 'https://github.com/org/api', agent: 'pi', budget_usd: 1, status: 'ready' },
+    { id: 'b', title: 'Docs', repo_url: 'https://github.com/org/web', agent: 'claude', budget_usd: 1, status: 'ready' },
+    { id: 'c', title: 'Team', repos: [{ url: 'https://github.com/org/api' }, { url: 'https://github.com/org/web', agent: 'codex' }], agent: 'pi', budget_usd: 1, status: 'failed' },
+    { id: 'd', title: 'Hub', hub_url: 'https://github.com/org/hub', agent: 'pi', budget_usd: 1, status: 'blocked' },
+  ], [{ id: 'r', ticket_id: 'b', state: 'queued', created_at: 'z' }], {});
+
+  it('counts tickets per column and gives each card its column', () => {
+    const cs = cards();
+    assert.deepStrictEqual(board.columnCounts(cs), { ready: 1, running: 1, verifying: 0, pr_ready: 0, blocked: 1, failed: 1 });
+    assert.deepStrictEqual(cs.map((c: { column: string }) => c.column), ['ready', 'running', 'failed', 'blocked']);
+  });
+
+  it('filters by repo (hub repos too), agent and text; offers the repos and agents in use', () => {
+    const cs = cards();
+    const ids = (f: object) => board.filterCards(cs, f).map((c: { id: string }) => c.id);
+    assert.deepStrictEqual(ids({}), ['a', 'b', 'c', 'd']);
+    assert.deepStrictEqual(ids({ repo: 'org/api' }), ['a', 'c'], 'a repo matches the tickets whose list includes it');
+    assert.deepStrictEqual(ids({ repo: 'org/hub' }), ['d'], 'an existing hub is a repo too');
+    assert.deepStrictEqual(ids({ repo: 'api' }), [], 'only org/name keys, no bare names');
+    assert.deepStrictEqual(ids({ agent: 'claude' }), ['b']);
+    assert.deepStrictEqual(ids({ agent: 'codex' }), ['c'], 'a per-repo agent counts');
+    assert.deepStrictEqual(ids({ text: 'LOGIN' }), ['a']);
+    assert.deepStrictEqual(ids({ agent: 'pi', text: 'team' }), ['c']);
+    assert.deepStrictEqual(ids({ agent: 'crush' }), []);
+    const opts = board.filterOptions(cs);
+    assert.deepStrictEqual(opts.agents, ['claude', 'codex', 'pi']);
+    assert.deepStrictEqual(opts.repos, ['org/api', 'org/hub', 'org/web'], 'one format, no duplicates');
+  });
+
+  it('validates a new ticket for each mode and builds the API body', () => {
+    const base = { title: 'Arreglar login', agent: 'pi', budget: '2', timeout: '30' };
+    let r = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', base: 'main', verify: 'npm test\n\n npm run lint ' });
+    assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+    assert.deepStrictEqual(r.body, { title: 'Arreglar login', agent: 'pi', repo_url: 'https://github.com/org/api', base_branch: 'main', budget_usd: 2, timeout_minutes: 30, verify_commands: ['npm test', 'npm run lint'] });
+
+    r = board.validateNewTicket({ ...base, mode: 'list', repos: 'https://github.com/org/api claude\nhttps://github.com/org/web', budget: '1,5', prompt: ' hazlo ' });
+    assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+    assert.deepStrictEqual(r.body.repos, [{ url: 'https://github.com/org/api', agent: 'claude' }, { url: 'https://github.com/org/web' }]);
+    assert.strictEqual(r.body.budget_usd, 1.5);
+    assert.strictEqual(r.body.prompt, 'hazlo');
+
+    r = board.validateNewTicket({ ...base, mode: 'hub', hub: 'https://github.com/org/hub.git', base: 'develop' });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.body.hub_url, 'https://github.com/org/hub.git');
+    assert.strictEqual(r.body.hub_base, 'develop');
+  });
+
+  it('rejects a bad ticket with a message per field (negative)', () => {
+    const r = board.validateNewTicket({ title: ' ', mode: 'repo', repo: 'git@github.com:org/api.git', agent: 'gpt', budget: '0', timeout: '2.5', base: '-x', verify: Array(21).fill('x').join('\n') });
+    assert.strictEqual(r.ok, false);
+    assert.deepStrictEqual(Object.keys(r.errors).sort(), ['agent', 'base', 'budget', 'repo', 'timeout', 'title', 'verify']);
+    const one = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api', budget: '1', timeout: '5' });
+    assert.match(one.errors.repos, /al menos dos/);
+    const dup = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api\nhttps://github.com/org/api.git', budget: '1', timeout: '5' });
+    assert.match(dup.errors.repos, /repetido/);
+    // Like the server: two repos with the same name clash in the hub even from two orgs.
+    const sameName = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/o1/api\nhttps://github.com/o2/API', budget: '1', timeout: '5' });
+    assert.match(sameName.errors.repos, /repetido/);
+    const nine = Array.from({ length: 9 }, (_, i) => `https://github.com/org/r${i}`).join('\n');
+    assert.match(board.validateNewTicket({ title: 't', mode: 'list', repos: nine, budget: '1', timeout: '5' }).errors.repos, /Como mucho 8/);
+    const src = fs.readFileSync(path.join(repoRoot, 'src', 'db', 'ticket-repo.ts'), 'utf8');
+    assert.ok(src.includes(`MAX_TICKET_REPOS = ${board.MAX_REPOS};`), 'same cap as the orchestrator');
+    const badAgent = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api foo\nhttps://github.com/org/web', budget: '1', timeout: '5' });
+    assert.match(badAgent.errors.repos, /Agente desconocido/);
+    assert.match(board.validateNewTicket({ title: 't', mode: 'hub', hub: 'http://github.com/o/h', budget: '1', timeout: '5' }).errors.hub, /URL/);
+  });
+
+  it('creating a ticket is one POST /tickets and nothing else (it lands in Ready, D4)', async () => {
+    const calls: Array<{ path: string; method?: string }> = [];
+    await board.createTicket(async (p: string, o: { method?: string }) => {
+      calls.push({ path: p, method: o?.method });
+      return { id: 'x' };
+    }, { title: 't' });
+    assert.deepStrictEqual(calls, [{ path: '/tickets', method: 'POST' }]);
+  });
+
+  it('the status bar says API, GitHub, versions and active runs', () => {
+    let s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.15', core: '0.1.20' });
+    assert.strictEqual(s.api.tone, 'unknown');
+    s = status.statusSummary({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [{ state: 'running' }, { state: 'blocked' }, { state: 'failed' }] }, { app: '0.1.15', core: '0.1.20' });
+    assert.deepStrictEqual([s.api.tone, s.github.text, s.runs.text], ['ok', 'GitHub: octo', '2 runs activos']);
+    assert.deepStrictEqual(s.versions, { app: '0.1.15', core: '0.1.20' });
+    s = status.statusSummary({ api: { ok: true }, github: { configured: false }, runs: [] }, {});
+    assert.deepStrictEqual([s.github.tone, s.runs.text], ['warn', '0 runs activos']);
+    s = status.statusSummary({ api: { ok: false, error: 'x' }, github: null, runs: null }, {});
+    assert.deepStrictEqual([s.api.text, s.github.tone], ['API caída', 'unknown']);
+    // /health answers but the token is missing or rotated: not «down», and it says why.
+    s = status.statusSummary({ api: { ok: true }, github: null, runs: null, error: 'HTTP 401' }, {});
+    assert.deepStrictEqual([s.api.tone, s.api.text], ['bad', 'API: HTTP 401']);
+    const statusMain = fs.readFileSync(path.join(modsDir, 'bond-status', 'main.js'), 'utf8');
+    assert.match(statusMain, /await health\(\);/);
+    const apiSrc = fs.readFileSync(path.join(modsDir, 'bond-status', 'api.js'), 'utf8');
+    assert.match(apiSrc, /fetch\(`\$\{CONFIG\.api\}\/health`\)/, '/health without the token');
+    assert.strictEqual(status.compareVersions('0.1.9', status.MIN_HERDR_APP), -1);
+    // Same minimums as the orchestrator's (src/runner/hc-client.ts).
+    const hc = fs.readFileSync(path.join(repoRoot, 'src', 'runner', 'hc-client.ts'), 'utf8');
+    assert.ok(hc.includes(`MIN_HC_VERSION = '${status.MIN_HC}'`) && hc.includes(`MIN_HERDR_APP_VERSION = '${status.MIN_HERDR_APP}'`));
+  });
+});
