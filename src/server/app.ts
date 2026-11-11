@@ -4,7 +4,6 @@ import crypto from 'node:crypto';
 import { Orchestrator, ValidationError, RebuildInProgressError } from '../core/orchestrator.ts';
 import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
-import { boardCsp, boardScript, boardSecurityHeaders, boardStyles, renderBoardPage } from './board.ts';
 import { isValidAgent, type CreateTicketInput, type RunState } from '../types.ts';
 
 export function createServer(orchestrator: Orchestrator): Server {
@@ -22,47 +21,13 @@ export function createServer(orchestrator: Orchestrator): Server {
       return;
     }
 
-    // D17 (P2 review H1): the board and the API are same-origin by design and there is
-    // NO CORS for any origin. The former boardOrigin allowance (default
-    // http://localhost:5173) ran before the board routes and let whatever app happened
-    // to listen on that port read the board page and the token injected in it, so the
-    // configuration, the env var and this block are gone.
+    // No CORS for any origin (P2 review H1). P3 (D19): the web board is gone; the
+    // frontend is herdr-app, whose mods call this API with the D13 token from its file.
 
     const host = req.headers.host || '127.0.0.1';
     const parsedUrl = new URL(req.url || '/', `http://${host}`);
     const pathname = parsedUrl.pathname;
     const method = req.method?.toUpperCase();
-
-    // D17: the board is served by the orchestrator on its own origin. These routes sit
-    // AFTER the loopback Host check (kept) and BEFORE the API token gate: the page itself
-    // is the only place the token is delivered to, same-origin only. No CORS headers are
-    // set for other origins here, so another origin cannot read the page or its token.
-    if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-      const { html, nonce } = renderBoardPage(orchestrator.config);
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Security-Policy': boardCsp(nonce),
-        ...boardSecurityHeaders(),
-      });
-      res.end(html);
-      return;
-    }
-    if (method === 'GET' && pathname === '/board.js') {
-      res.writeHead(200, {
-        'Content-Type': 'text/javascript; charset=utf-8',
-        ...boardSecurityHeaders(),
-      });
-      res.end(boardScript());
-      return;
-    }
-    if (method === 'GET' && pathname === '/board.css') {
-      res.writeHead(200, {
-        'Content-Type': 'text/css; charset=utf-8',
-        ...boardSecurityHeaders(),
-      });
-      res.end(boardStyles());
-      return;
-    }
 
     // N6: Timing safe comparison
     const safeCompare = (a: string, b: string): boolean => {
@@ -325,24 +290,6 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
-      // D13 & D15: SSH connection info returns path to 0600 keyfile, never private key bytes
-      const runSshMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/ssh$/);
-      if (runSshMatch && method === 'GET') {
-        const runId = runSshMatch[1];
-        const run = orchestrator.runRepo.get(runId);
-        if (!run) {
-          sendJson(404, { error: 'Run not found' });
-          return;
-        }
-        sendJson(200, {
-          host: '127.0.0.1',
-          port: run.ssh_port,
-          user: 'runner',
-          private_key_path: run.private_key_path || null,
-        });
-        return;
-      }
-
       const runGetMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);
       if (runGetMatch && method === 'GET') {
         const runId = runGetMatch[1];
@@ -392,14 +339,15 @@ export function createServer(orchestrator: Orchestrator): Server {
       }
 
       // P2 criterion 7 (D7): rebuild the runner image without touching credentials.
-      // Optional body {bond?, herdr?, pi?} pins new versions via --build-arg (review M4).
+      // Optional body {bond?, hc?, hc_sha256?, pi?} pins new versions via --build-arg (review M4);
+      // a new hc version needs its checksum (P2 debt N1).
       if (pathname === '/api/v1/system/rebuild' && method === 'POST') {
         let body: Record<string, unknown> = {};
         // Optional JSON body; readJson resolves {} on an empty body, and this keeps
         // working with chunked transfer-encoding (no content-length header).
         body = await readJson();
         const versions: RunnerVersions = {};
-        for (const key of ['bond', 'herdr', 'pi'] as const) {
+        for (const key of ['bond', 'hc', 'hc_sha256', 'pi'] as const) {
           const value = body[key];
           if (value !== undefined) versions[key] = String(value);
         }

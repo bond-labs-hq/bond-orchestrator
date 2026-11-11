@@ -15,11 +15,14 @@ import { SettingsRepository } from '../../src/db/settings-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
-import { generateEphemeralSSHKey, saveEphemeralSSHKeyFile } from '../../src/runner/ssh-keys.ts';
+import { HcClient } from '../../src/runner/hc-client.ts';
+import { useHcSandbox, sandboxMachines, type HcSandbox } from '../helpers/hc-sandbox.ts';
 import { loadConfig } from '../../src/config.ts';
 
-describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, N3)', () => {
+describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, N3, P3 hc machines)', () => {
   let dockerClient: DockerClient;
+  let sandbox: HcSandbox;
+  let hcClient: HcClient;
   const instanceId = `test-rec-${Date.now()}`;
   const foreignInstanceId = `other-instance-${Date.now()}`;
   let tempDir: string;
@@ -35,6 +38,8 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
       instanceId,
     });
     dockerClient = new DockerClient();
+    sandbox = useHcSandbox();
+    hcClient = new HcClient();
   });
 
   after(async () => {
@@ -44,12 +49,16 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     for (const n of cleanupNetworks) {
       await dockerClient.removeNetwork(n);
     }
+    for (const m of await sandboxMachines(sandbox).catch(() => [] as string[])) {
+      await hcClient.removeMachine(m);
+    }
+    await sandbox.cleanup();
     if (tempDir && fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
-  it('purges orphaned resources, preserves active/blocked runs, leaves foreign instances untouched, rotates missing keys, and purges exited ghost containers', async () => {
+  it('purges orphaned resources, preserves active/blocked runs, leaves foreign instances untouched, keeps live runs hc machines, and purges exited ghost containers and their hc machines', async () => {
     const db = initDatabase(':memory:');
     const ticketRepo = new TicketRepository(db);
     const runRepo = new RunRepository(db);
@@ -66,27 +75,25 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     const activeRun = runRepo.create(activeTicket.id, 'active-run-rec');
     const activeNet = await dockerClient.createNetwork(activeRun.id, instanceId);
     cleanupNetworks.push(activeNet);
-    const activeSSH = saveEphemeralSSHKeyFile(activeRun.id, config.sshKeysDir);
     const activeContainer = await dockerClient.createAndStartContainer({
       runId: activeRun.id,
       ticketId: activeTicket.id,
       instanceId,
       image: config.runnerImage,
       network: activeNet,
-      publicKey: activeSSH.publicKey,
     });
     cleanupContainers.push(activeContainer.containerName);
     await dockerClient.waitForHealthy(activeContainer.containerName);
 
-    // Delete the active keyfile to test D15 key rotation on restart!
-    fs.unlinkSync(activeSSH.privateKeyPath);
-    assert.strictEqual(fs.existsSync(activeSSH.privateKeyPath), false, 'Keyfile deleted to test rotation');
+    // P3: the live run's container is registered as an hc machine (docker exec, no SSH).
+    const activeMachine = 'bond-active-run-rec';
+    await hcClient.addMachine(activeMachine, activeContainer.containerName);
 
     runRepo.update(activeRun.id, {
       state: 'running',
       container_id: activeContainer.containerId,
       container_name: activeContainer.containerName,
-      private_key_path: activeSSH.privateKeyPath,
+      hc_machine: activeMachine,
       started_at: new Date().toISOString(),
     });
 
@@ -99,14 +106,12 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     const blockedRun = runRepo.create(blockedTicket.id, 'blocked-run-rec');
     const blockedNet = await dockerClient.createNetwork(blockedRun.id, instanceId);
     cleanupNetworks.push(blockedNet);
-    const blockedSSH = saveEphemeralSSHKeyFile(blockedRun.id, config.sshKeysDir);
     const blockedContainer = await dockerClient.createAndStartContainer({
       runId: blockedRun.id,
       ticketId: blockedTicket.id,
       instanceId,
       image: config.runnerImage,
       network: blockedNet,
-      publicKey: blockedSSH.publicKey,
     });
     cleanupContainers.push(blockedContainer.containerName);
     await dockerClient.waitForHealthy(blockedContainer.containerName);
@@ -115,7 +120,6 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
       state: 'blocked',
       container_id: blockedContainer.containerId,
       container_name: blockedContainer.containerName,
-      private_key_path: blockedSSH.privateKeyPath,
       started_at: new Date().toISOString(),
     });
 
@@ -123,14 +127,12 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     const foreignRunId = `foreign-${Date.now()}`;
     const foreignNet = await dockerClient.createNetwork(foreignRunId, foreignInstanceId);
     cleanupNetworks.push(foreignNet);
-    const foreignSSH = generateEphemeralSSHKey(foreignRunId);
     const foreignContainer = await dockerClient.createAndStartContainer({
       runId: foreignRunId,
       ticketId: 'foreign-ticket',
       instanceId: foreignInstanceId,
       image: config.runnerImage,
       network: foreignNet,
-      publicKey: foreignSSH.publicKey,
     });
     cleanupContainers.push(foreignContainer.containerName);
     await dockerClient.waitForHealthy(foreignContainer.containerName);
@@ -139,16 +141,17 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     const exitedGhostRunId = `exited-ghost-${Date.now()}`;
     const exitedGhostNet = await dockerClient.createNetwork(exitedGhostRunId, instanceId);
     cleanupNetworks.push(exitedGhostNet);
-    const exitedGhostSSH = generateEphemeralSSHKey(exitedGhostRunId);
     const exitedGhostContainer = await dockerClient.createAndStartContainer({
       runId: exitedGhostRunId,
       ticketId: 'exited-ghost-ticket',
       instanceId,
       image: config.runnerImage,
       network: exitedGhostNet,
-      publicKey: exitedGhostSSH.publicKey,
     });
     cleanupContainers.push(exitedGhostContainer.containerName);
+    await dockerClient.waitForHealthy(exitedGhostContainer.containerName);
+    const exitedGhostMachine = `bond-${exitedGhostRunId}`;
+    await hcClient.addMachine(exitedGhostMachine, exitedGhostContainer.containerName);
     // Stop container so it is in exited state
     await execFileAsync('docker', ['stop', exitedGhostContainer.containerName]);
     const insp = await dockerClient.inspectContainer(exitedGhostContainer.containerName);
@@ -164,6 +167,7 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     runRepo.update(exitedGhostRun.id, {
       state: 'running',
       container_name: exitedGhostContainer.containerName,
+      hc_machine: exitedGhostMachine,
       started_at: new Date().toISOString(),
     });
 
@@ -171,14 +175,12 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     const orphanRunId = `orphan-${Date.now()}`;
     const orphanNetName = await dockerClient.createNetwork(orphanRunId, instanceId);
     cleanupNetworks.push(orphanNetName);
-    const sshKey = generateEphemeralSSHKey(orphanRunId);
     const orphanContainer = await dockerClient.createAndStartContainer({
       runId: orphanRunId,
       ticketId: 'orphan-ticket',
       instanceId,
       image: config.runnerImage,
       network: orphanNetName,
-      publicKey: sshKey.publicKey,
     });
     cleanupContainers.push(orphanContainer.containerName);
 
@@ -209,14 +211,12 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     const pendingRunId = `cleanup-pending-${Date.now()}`;
     const pendingNet = await dockerClient.createNetwork(pendingRunId, instanceId);
     cleanupNetworks.push(pendingNet);
-    const pendingSSH = generateEphemeralSSHKey(pendingRunId);
     const pendingContainer = await dockerClient.createAndStartContainer({
       runId: pendingRunId,
       ticketId: pendingCleanupTicket.id,
       instanceId,
       image: config.runnerImage,
       network: pendingNet,
-      publicKey: pendingSSH.publicKey,
     });
     cleanupContainers.push(pendingContainer.containerName);
     const pendingRun = runRepo.create(pendingCleanupTicket.id, pendingRunId);
@@ -234,7 +234,9 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
       settingsRepo,
       eventBus,
       dockerClient,
-      config
+      config,
+      undefined,
+      hcClient
     );
 
     const { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed } =
@@ -295,25 +297,15 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, D15, 
     const inspectActive = await dockerClient.inspectContainer(activeContainer.containerName);
     assert.ok(inspectActive, 'Active container must still exist in Docker');
 
-    // D15 KEY ROTATION VERIFICATION:
-    // Verify that keyfile was regenerated on disk and authorized_keys updated
-    assert.ok(
-      fs.existsSync(activeSSH.privateKeyPath),
-      'Active run keyfile must be regenerated on disk (D15)'
+    // P3: the live run keeps its hc machine; the exited ghost run's machine is forgotten.
+    const machinesAfter = await sandboxMachines(sandbox);
+    assert.ok(machinesAfter.includes(activeMachine), 'Active run hc machine must be kept');
+    assert.strictEqual(
+      machinesAfter.includes(exitedGhostMachine),
+      false,
+      'Exited ghost run hc machine must be removed (negative)'
     );
-    const statKey = fs.statSync(activeSSH.privateKeyPath);
-    assert.strictEqual(statKey.mode & 0o777, 0o600, 'Rotated keyfile must be 0600 mode');
-
-    // Check authorized_keys inside container
-    const catAuthKeys = await dockerClient.exec(activeContainer.containerName, [
-      'cat',
-      '/home/runner/.ssh/authorized_keys',
-    ]);
-    const pubKeyOnDisk = fs.readFileSync(`${activeSSH.privateKeyPath}.pub`, 'utf-8').trim();
-    assert.ok(
-      catAuthKeys.stdout.includes(pubKeyOnDisk),
-      'Container authorized_keys must include rotated public key (D15)'
-    );
+    assert.strictEqual(runRepo.get(exitedGhostRun.id)!.hc_machine, undefined);
 
     // Check blocked run preserved
     assert.strictEqual(

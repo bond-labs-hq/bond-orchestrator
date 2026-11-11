@@ -1,0 +1,156 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * P3 (D19): herdr-core (`hc`) client. The orchestrator registers each run's container as
+ * an hc machine reached with `docker exec` (no SSH, no published port), starts the run's
+ * agent in an hc terminal there as `runner`, and forgets the machine on teardown.
+ *
+ * hc talks to the core of the session in its environment (HC_SESSION, XDG_RUNTIME_DIR...).
+ * In production that is the user's default session, the one herdr-app shows; tests point
+ * it at a throwaway session so they never touch the user's core.
+ */
+
+export type HcExec = (
+  file: string,
+  args: string[],
+  options: Record<string, unknown>
+) => Promise<{ stdout: string; stderr: string }>;
+
+export class HcError extends Error {
+  kind: string;
+  constructor(message: string, kind = 'hc_error') {
+    super(message);
+    this.name = 'HcError';
+    this.kind = kind;
+  }
+}
+
+/** Minimum versions bond-app is tested with (P3). */
+export const MIN_HC_VERSION = '0.1.17';
+export const MIN_HERDR_APP_VERSION = '0.1.12';
+
+const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const CONTAINER_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+const HC_TIMEOUT_MS = 60_000;
+
+/** The hc machine name of a run: `bond-<runId>`, lowercased (hc names are lowercase). */
+export function machineNameForRun(runId: string): string {
+  const name = `bond-${runId}`.toLowerCase();
+  if (!NAME_RE.test(name)) {
+    throw new HcError(`Run id '${runId}' does not give a valid hc machine name`, 'usage');
+  }
+  return name;
+}
+
+/** The `--via` command that reaches a container as `runner`, like the hub spike (D19). */
+export function viaCommandFor(containerName: string): string {
+  if (!CONTAINER_RE.test(containerName)) {
+    throw new HcError(`Invalid container name '${containerName}'`, 'usage');
+  }
+  return `docker exec -i -u runner -w /home/runner ${containerName} sh -c`;
+}
+
+export class HcClient {
+  private bin: string;
+  private exec: HcExec;
+
+  constructor(bin = process.env.BOND_APP_HC_BIN || 'hc', exec: HcExec = execFileAsync as unknown as HcExec) {
+    this.bin = bin;
+    this.exec = exec;
+  }
+
+  private async call(args: string[]): Promise<unknown> {
+    try {
+      const { stdout } = await this.exec(this.bin, args, {
+        env: process.env,
+        timeout: HC_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const text = String(stdout).trim();
+      return text ? JSON.parse(text) : {};
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string; code?: string | number };
+      if (e.code === 'ENOENT') {
+        throw new HcError(`hc not found ('${this.bin}'): install herdr-core ${MIN_HC_VERSION} or newer`, 'not_installed');
+      }
+      const stderr = String(e.stderr || '');
+      try {
+        const parsed = JSON.parse(stderr.trim()) as { error?: { kind?: string; message?: string } };
+        if (parsed.error) {
+          throw new HcError(parsed.error.message || 'hc failed', parsed.error.kind || 'hc_error');
+        }
+      } catch (parseErr) {
+        if (parseErr instanceof HcError) throw parseErr;
+      }
+      throw new HcError(`hc ${args[0]} ${args[1] ?? ''} failed: ${stderr || e.message || 'unknown error'}`.trim());
+    }
+  }
+
+  /** `hc machine add --via 'docker exec -i -u runner ...' --name <name> --install`. */
+  async addMachine(name: string, containerName: string): Promise<void> {
+    if (!NAME_RE.test(name)) throw new HcError(`Invalid hc machine name '${name}'`, 'usage');
+    await this.call(['machine', 'add', '--via', viaCommandFor(containerName), '--name', name, '--install', '--json']);
+  }
+
+  /** Forget a machine. An unknown machine is already gone: not an error. */
+  async removeMachine(name: string): Promise<void> {
+    try {
+      await this.call(['machine', 'rm', name, '--json']);
+    } catch (err) {
+      if (err instanceof HcError && (err.kind === 'machine_unknown' || err.kind === 'not_installed')) return;
+      throw err;
+    }
+  }
+
+  async listMachines(): Promise<string[]> {
+    const res = (await this.call(['machine', 'ls', '--json'])) as { machines?: Array<{ name?: string }> };
+    return (res.machines ?? []).map((m) => String(m.name ?? '')).filter(Boolean);
+  }
+
+  /**
+   * Start the run's agent in a background terminal on that machine. Returns its address
+   * (`<machine>/t1`). No parent: the terminal must not end with whatever started the
+   * orchestrator.
+   */
+  async startTerminal(machine: string, argv: string[], cwd: string, name = 'agent'): Promise<string> {
+    if (argv.length === 0) throw new HcError('Empty agent command', 'usage');
+    const res = (await this.call([
+      'run', '--on', machine, '--bg', '--json', '--no-parent', '--no-notify',
+      '--name', name, '--cwd', cwd, '--', ...argv,
+    ])) as { address?: string };
+    if (!res.address) throw new HcError('hc run returned no terminal address');
+    return res.address;
+  }
+
+  /** `hc get <address>`: the terminal's state (`live`, `finished`), status and exit code. */
+  async getTerminal(address: string): Promise<{ state: string | null; status: string | null; exit_code: number | null }> {
+    const res = (await this.call(['get', address, '--json'])) as { state?: string; status?: string; exit_code?: number };
+    return { state: res.state ?? null, status: res.status ?? null, exit_code: res.exit_code ?? null };
+  }
+
+  /**
+   * Review M1: a missing agent binary or one that rejects its argv exits at once. Give the
+   * program a moment, then fail the start if its terminal already finished.
+   */
+  async assertTerminalAlive(address: string, settleMs = 1500): Promise<void> {
+    await new Promise((r) => setTimeout(r, settleMs));
+    const t = await this.getTerminal(address);
+    if (t.state === 'finished') {
+      throw new HcError(`The agent exited right after starting (exit code ${t.exit_code ?? '?'}) in ${address}`, 'agent_exited');
+    }
+  }
+}
+
+/** Compare dotted versions numerically: -1, 0 or 1. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}

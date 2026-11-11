@@ -32,7 +32,7 @@ describe('image-builder: rebuildRunnerImage (real function, fake execFile)', () 
     assert.strictEqual(args[0], 'build');
     assert.ok(args.includes('--pull'), 'M4: base image re-resolved');
     assert.ok(args.includes('-t') && args.includes('bond-app-runner:test'));
-    assert.ok(String(args.at(-1)).endsWith('spike'), 'build context is spike/');
+    assert.ok(String(args.at(-1)).endsWith('runner'), 'build context is runner/');
     const env = (options as { env: Record<string, string> }).env;
     assert.strictEqual(env.DOCKER_BUILDKIT, '0', 'M4: no buildx on this machine (P0)');
     const timeout = (options as { timeout: number }).timeout;
@@ -43,17 +43,18 @@ describe('image-builder: rebuildRunnerImage (real function, fake execFile)', () 
     calls.length = 0;
     await rebuildRunnerImage(
       'img:1',
-      { bond: '1.15.0', herdr: 'v0.10.0', pi: '1.6.0-beta_2' },
+      { bond: '1.15.0', hc: '0.1.20', hc_sha256: 'a'.repeat(64), pi: '1.6.0-beta_2' },
       okExec
     );
     const args = calls[0].args;
     assert.ok(args.includes('BOND_VERSION=1.15.0'));
-    assert.ok(args.includes('HERDR_VERSION=v0.10.0'));
+    assert.ok(args.includes('HC_VERSION=0.1.20'));
+    assert.ok(args.includes(`HC_SHA256=${'a'.repeat(64)}`));
     assert.ok(args.includes('PI_VERSION=1.6.0-beta_2'));
     // every --build-arg is immediately followed by its KEY=value pair
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--build-arg') {
-        assert.match(args[i + 1], /^(BOND|HERDR|PI)_VERSION=/);
+        assert.match(args[i + 1], /^(BOND_VERSION|HC_VERSION|HC_SHA256|PI_VERSION)=/);
       }
     }
   });
@@ -68,6 +69,14 @@ describe('image-builder: rebuildRunnerImage (real function, fake execFile)', () 
       );
     }
     assert.strictEqual(calls.length, 0, 'docker never invoked for invalid versions');
+  });
+
+  it('requires hc and hc_sha256 together and a 64-hex checksum (P2 debt N1)', async () => {
+    calls.length = 0;
+    await assert.rejects(() => rebuildRunnerImage('img:1', { hc: '0.1.20' }, okExec), InvalidVersionError);
+    await assert.rejects(() => rebuildRunnerImage('img:1', { hc_sha256: 'a'.repeat(64) }, okExec), InvalidVersionError);
+    await assert.rejects(() => rebuildRunnerImage('img:1', { hc: '0.1.20', hc_sha256: 'xyz' }, okExec), InvalidVersionError);
+    assert.strictEqual(calls.length, 0, 'docker never invoked');
   });
 
   it('never leaks docker stderr in the thrown error', async () => {

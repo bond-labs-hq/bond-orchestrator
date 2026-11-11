@@ -1,5 +1,8 @@
 # P0: spike de contenedor y conectividad. Resultado
 
+> Histórico. En P3 (D19) el adjunto por SSH y herdr salieron de la imagen: la imagen vive
+> ahora en `runner/` (con hc) y `run-spike.sh` se retiró; ver el historial de git.
+
 - Plan: `bond-hub/docs/plans/2026-11-10-bond-app.md`, fase P0 (revisión del plan: hub `7b0646e`).
 - Repo y rama: `bond-app`, `plan/bond-app-p0` (base `1b8a765`).
 - Fecha: 2026-11-10. Ejecutado por: claude (Claude Code) en la máquina del usuario.

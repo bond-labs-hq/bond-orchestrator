@@ -13,6 +13,13 @@ import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
+import { useHcSandbox } from '../helpers/hc-sandbox.ts';
+
+// P3: every hc call of this file goes to a throwaway session, never the user's core.
+const hcSandbox = useHcSandbox();
+after(async () => {
+  await hcSandbox.cleanup();
+});
 
 describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H3, N7)', () => {
   let orchestrator: Orchestrator;
@@ -29,7 +36,8 @@ describe('Integration: Budget and Timeout with Real Container (Criteria 3 & 4, H
     const settingsRepo = new SettingsRepository(db);
     const eventBus = new EventBus(eventRepo);
     dockerClient = new DockerClient();
-    const config = loadConfig({ dbPath: ':memory:', dataDir: tempDir, instanceId });
+    const config = loadConfig({
+      agentCommand: ['bash'], dbPath: ':memory:', dataDir: tempDir, instanceId });
 
     orchestrator = new Orchestrator(
       ticketRepo,

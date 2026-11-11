@@ -8,7 +8,6 @@ export interface AppConfig {
   host: string;
   dataDir: string;
   dbPath: string;
-  sshKeysDir: string;
   runnerImage: string;
   network: string;
   defaultTimeoutMinutes: number;
@@ -21,6 +20,26 @@ export interface AppConfig {
   cpus: number;
   memory: string;
   pidsLimit: number;
+  /**
+   * P3: the command started in the run's hc terminal. Null: the ticket's agent (with the
+   * ticket prompt as its first message). BOND_APP_AGENT_COMMAND (JSON array) overrides it,
+   * e.g. '["bash"]' for a stub session without a paid agent.
+   */
+  agentCommand: string[] | null;
+}
+
+export function parseAgentCommand(raw: string | undefined): string[] | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('BOND_APP_AGENT_COMMAND must be a JSON array of strings');
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every((a) => typeof a === 'string' && a.length > 0)) {
+    throw new Error('BOND_APP_AGENT_COMMAND must be a non-empty JSON array of strings');
+  }
+  return parsed as string[];
 }
 
 export function getOrCreateAuthToken(dataDir: string): string {
@@ -72,15 +91,12 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     process.env.BOND_APP_INSTANCE_ID ||
     crypto.createHash('sha256').update(resolvedDbPath).digest('hex').slice(0, 12);
 
-  const sshKeysDir = path.join(dataDir === ':memory:' ? (process.env.XDG_RUNTIME_DIR || os.tmpdir()) : dataDir, 'ssh_keys');
-
   return {
     port: parseInt(process.env.BOND_APP_PORT || '3000', 10),
     host,
     dataDir,
     dbPath,
-    sshKeysDir,
-    runnerImage: process.env.RUNNER_IMAGE || process.env.SPIKE_IMAGE || 'bond-app-spike:p0',
+    runnerImage: process.env.RUNNER_IMAGE || 'bond-app-runner:p3',
     network: process.env.RUNNER_NETWORK || 'bridge',
     defaultTimeoutMinutes: 20,
     defaultBudgetUsd: 1.0,
@@ -92,6 +108,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     cpus: parseFloat(process.env.BOND_APP_CPUS || '2'),
     memory: process.env.BOND_APP_MEMORY || '2g',
     pidsLimit: parseInt(process.env.BOND_APP_PIDS_LIMIT || '200', 10),
+    agentCommand: parseAgentCommand(process.env.BOND_APP_AGENT_COMMAND),
     ...overrides,
   };
 }

@@ -15,6 +15,7 @@ import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { createServer } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
+import { FakeHcClient } from '../helpers/fake-hc.ts';
 
 class MockDockerClient extends DockerClient {
   public stoppedContainers: string[] = [];
@@ -64,7 +65,9 @@ describe('HTTP REST API & SSE', () => {
       settingsRepo,
       eventBus,
       mockDocker,
-      config
+      config,
+    undefined,
+    new FakeHcClient()
     );
 
     server = createServer(orchestrator);
@@ -406,24 +409,36 @@ describe('HTTP REST API & SSE', () => {
     assert.strictEqual(piAfter.provider, 'llamaswap');
   });
 
-  it('ensures GET /api/v1/runs/:id/ssh returns connection info and private_key_path without private_key (D13, D15, H1, N5)', async () => {
+  it('exposes the hc session (machine, terminal) on the run and has no SSH endpoint (P3, D19)', async () => {
     const ticket = orchestrator.ticketRepo.create({
-      title: 'SSH endpoint test',
+      title: 'hc session test',
       repo_url: 'https://github.com/org/repo.git',
     });
     const run = orchestrator.createRun(ticket.id);
     orchestrator.runRepo.update(run.id, {
-      ssh_port: 2222,
-      private_key_path: '/path/to/ssh_keys/run-test.id_ed25519',
+      hc_machine: `bond-${run.id}`.toLowerCase(),
+      hc_terminal: `bond-${run.id}/t1`.toLowerCase(),
     });
 
-    const res = await request(`/api/v1/runs/${run.id}/ssh`);
+    const res = await request(`/api/v1/runs/${run.id}`);
     assert.strictEqual(res.status, 200);
-    assert.strictEqual(res.body.host, '127.0.0.1');
-    assert.strictEqual(res.body.port, 2222);
-    assert.strictEqual(res.body.user, 'runner');
-    assert.strictEqual(res.body.private_key_path, '/path/to/ssh_keys/run-test.id_ed25519');
-    assert.strictEqual(res.body.private_key, undefined); // D13: never returns key bytes
+    assert.strictEqual(res.body.hc_machine, `bond-${run.id}`.toLowerCase());
+    assert.strictEqual(res.body.hc_terminal, `bond-${run.id}/t1`.toLowerCase());
+    assert.strictEqual('ssh_port' in res.body, false);
+    assert.strictEqual('private_key_path' in res.body, false);
+
+    // Negative: the SSH attach endpoint is gone.
+    const ssh = await request(`/api/v1/runs/${run.id}/ssh`);
+    assert.strictEqual(ssh.status, 404);
+  });
+
+  it('no longer serves the web board: GET / and /board.js are 401 without token and 404 with it (P3, D19)', async () => {
+    for (const p of ['/', '/index.html', '/board.js', '/board.css']) {
+      const anon = await request(p, { headers: { Authorization: '' } });
+      assert.strictEqual(anon.status, 401, `${p} without token`);
+      const authed = await request(p);
+      assert.strictEqual(authed.status, 404, `${p} with token`);
+    }
   });
 
   it('rejects invalid cost updates (M10 negative)', async () => {

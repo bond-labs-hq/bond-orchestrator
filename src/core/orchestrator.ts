@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { TicketRepository } from '../db/ticket-repo.ts';
 import { RunRepository } from '../db/run-repo.ts';
 import { SettingsRepository } from '../db/settings-repo.ts';
@@ -7,14 +5,7 @@ import { EventBus } from '../sse/event-bus.ts';
 import { DockerClient } from '../runner/docker-client.ts';
 import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
-import {
-  saveEphemeralSSHKeyFile,
-  deleteEphemeralSSHKeyFile,
-  generateTempSSHKeyFile,
-  commitTempSSHKeyFile,
-  deleteTempSSHKeyFile,
-  sweepOrphanedSSHKeys,
-} from '../runner/ssh-keys.ts';
+import { HcClient, machineNameForRun } from '../runner/hc-client.ts';
 import { validateTransition } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerVersions } from '../runner/image-builder.ts';
 import {
@@ -64,6 +55,8 @@ export class Orchestrator {
   public config: AppConfig;
   public watchdog: Watchdog;
   public costTracker: CostTracker;
+  // P3 (D19): registers each run's container as an hc machine (docker exec, no SSH).
+  public hcClient: HcClient;
 
   private reconcileTimer: NodeJS.Timeout | null = null;
   private inFlightTerminations = new Set<string>();
@@ -83,9 +76,11 @@ export class Orchestrator {
     dockerClient: DockerClient,
     config: AppConfig,
     // P2 criterion 7: injectable for tests; the real docker build is never run in unit/UI tests.
-    rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void> = rebuildRunnerImageImpl
+    rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void> = rebuildRunnerImageImpl,
+    hcClient: HcClient = new HcClient()
   ) {
     this.rebuildImpl = rebuildImpl;
+    this.hcClient = hcClient;
     this.ticketRepo = ticketRepo;
     this.runRepo = runRepo;
     this.settingsRepo = settingsRepo;
@@ -145,8 +140,8 @@ export class Orchestrator {
   }
 
   /**
-   * Criterion 6 & H-A, H3, M6, M-B, N3, D15: Reconcile runs, containers, and networks.
-   * - boot: true runs the comprehensive restart reconciliation, sweeping keys and resolving stranded runs.
+   * Criterion 6 & H-A, H3, M6, N3: Reconcile runs, containers, networks and hc machines.
+   * - boot: true runs the comprehensive restart reconciliation, resolving stranded runs.
    * - boot: false runs the periodic background sweep, which only retries cleanup_pending and collects old orphans.
    */
   async reconcile(options: { boot?: boolean } = { boot: true }): Promise<{
@@ -174,10 +169,7 @@ export class Orchestrator {
       const activeRunIds = new Set(activeRuns.map((r) => r.id));
 
       if (isBoot) {
-        // 1. M-B: Sweep ssh_keys/ directory for orphaned or stale keys at boot
-        sweepOrphanedSSHKeys(activeRunIds, this.config.sshKeysDir);
-
-        // 2. Remove orphaned containers (no active run in DB). Skip runs currently in flight.
+        // 1. Remove orphaned containers (no active run in DB). Skip runs currently in flight.
         for (const c of managedContainers) {
           if (c.runId && (this.startingRuns.has(c.runId) || this.inFlightTerminations.has(c.runId))) {
             continue;
@@ -192,7 +184,7 @@ export class Orchestrator {
           }
         }
 
-        // 3. Mark active runs as failed if their container does not exist or exited (M6, H4)
+        // 2. Mark active runs as failed if their container does not exist or exited (M6, H4)
         const liveContainersMap = new Map<string, string>();
         for (const c of managedContainers) {
           if (c.status.toLowerCase().includes('up')) {
@@ -226,7 +218,7 @@ export class Orchestrator {
                 }
               }
 
-              // Teardown network and key file
+              // Teardown network and hc machine
               try {
                 await this.teardownRunResources(run.id, run.container_name);
               } catch {
@@ -256,40 +248,11 @@ export class Orchestrator {
                 });
                 runsMarkedFailed.push(run.id);
               }
-            } else {
-              // D15 & M-B: Atomic rotation if key file missing on live container
-              const keyPath =
-                run.private_key_path ||
-                path.join(this.config.sshKeysDir, `run-${run.id}.id_ed25519`);
-
-              if (!run.private_key_path || !fs.existsSync(keyPath)) {
-                let tempKey: { tempKeyPath: string; publicKey: string } | null = null;
-                try {
-                  tempKey = generateTempSSHKeyFile(run.id, this.config.sshKeysDir);
-                  await this.dockerClient.updateAuthorizedKeys(run.container_name!, tempKey.publicKey);
-                  const verifyRes = await this.dockerClient.exec(
-                    run.container_name!,
-                    ['cat', '/home/runner/.ssh/authorized_keys'],
-                    'runner',
-                    15000
-                  );
-                  if (!verifyRes.stdout.includes(tempKey.publicKey)) {
-                    throw new Error('Key verification in container failed');
-                  }
-                  const finalKeyPath = path.join(this.config.sshKeysDir, `run-${run.id}.id_ed25519`);
-                  commitTempSSHKeyFile(tempKey.tempKeyPath, finalKeyPath);
-                  this.runRepo.update(run.id, { private_key_path: finalKeyPath });
-                } catch {
-                  if (tempKey) {
-                    deleteTempSSHKeyFile(tempKey.tempKeyPath);
-                  }
-                }
-              }
             }
           }
         }
 
-        // 4. Remove orphaned networks that have no active run in the DB (M6)
+        // 3. Remove orphaned networks that have no active run in the DB (M6)
         const updatedActiveRuns = this.runRepo.listActive();
         const updatedActiveRunIds = new Set(updatedActiveRuns.map((r) => r.id));
         const managedNetworks = await this.dockerClient.listManagedNetworks(this.config.instanceId);
@@ -305,7 +268,9 @@ export class Orchestrator {
           }
         }
 
-        // 5. Retry any cleanup_pending runs (N3, M3)
+        await this.sweepOrphanMachines();
+
+        // 4. Retry any cleanup_pending runs (N3, M3)
         const pendingCleanups = this.runRepo.listCleanupPending();
         for (const pendingRun of pendingCleanups) {
           try {
@@ -366,6 +331,8 @@ export class Orchestrator {
           }
         }
 
+        await this.sweepOrphanMachines();
+
         // 3. N-1 (P1 debt): detect containers that died while the orchestrator was running
         // (e.g. OOM kill). An active run (running, verifying, blocked) whose container is not
         // Up on two consecutive sweeps is terminated as failed/container_error through the
@@ -419,6 +386,45 @@ export class Orchestrator {
     } finally {
       this.isReconciling = false;
     }
+  }
+
+  /**
+   * Review M2: forget `bond-<run>` hc machines whose run is in this database but no longer
+   * active (e.g. its ticket and runs were removed mid-run, or a crash between steps).
+   * Machines of runs this database doesn't know (another instance, the user's own) are
+   * left alone. Best effort: without hc, nothing to do.
+   */
+  private async sweepOrphanMachines(): Promise<string[]> {
+    const removed: string[] = [];
+    let machines: string[];
+    try {
+      machines = await this.hcClient.listMachines();
+    } catch {
+      return removed;
+    }
+    const bond = machines.filter((m) => m.startsWith('bond-'));
+    if (bond.length === 0) return removed;
+    const byMachine = new Map<string, Run>();
+    for (const r of this.runRepo.list()) {
+      try {
+        byMachine.set(machineNameForRun(r.id), r);
+      } catch {
+        // run id that cannot name a machine: never had one
+      }
+    }
+    const active: RunState[] = ['ready', 'queued', 'running', 'verifying', 'blocked'];
+    for (const m of bond) {
+      const r = byMachine.get(m);
+      if (!r || active.includes(r.state)) continue;
+      if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id)) continue;
+      try {
+        await this.hcClient.removeMachine(m);
+        removed.push(m);
+      } catch {
+        // retried on the next sweep
+      }
+    }
+    return removed;
   }
 
   /**
@@ -506,25 +512,18 @@ export class Orchestrator {
     try {
       assertQueued();
 
-      // 1. D15: Generate and save ephemeral SSH key to a 0600 file in 0700 dir
-      const keyInfo = saveEphemeralSSHKeyFile(run.id, this.config.sshKeysDir);
-      this.runRepo.update(run.id, { private_key_path: keyInfo.privateKeyPath });
-
-      assertQueued();
-
-      // 2. Create dedicated user-defined network per run
+      // 1. Create dedicated user-defined network per run
       const networkName = await this.dockerClient.createNetwork(run.id, this.config.instanceId);
 
       assertQueued();
 
-      // 3. Provision Docker container attached to dedicated network
+      // 2. Provision Docker container attached to dedicated network
       const containerInfo = await this.dockerClient.createAndStartContainer({
         runId: run.id,
         ticketId: ticket.id,
         instanceId: this.config.instanceId,
         image: this.config.runnerImage,
         network: networkName,
-        publicKey: keyInfo.publicKey,
         cpus: this.config.cpus,
         memory: this.config.memory,
         pidsLimit: this.config.pidsLimit,
@@ -535,12 +534,11 @@ export class Orchestrator {
       this.runRepo.update(run.id, {
         container_id: containerInfo.containerId,
         container_name: containerInfo.containerName,
-        ssh_port: containerInfo.port,
       });
 
       assertQueued();
 
-      // 4. Healthcheck
+      // 3. Healthcheck
       const healthy = await this.dockerClient.waitForHealthy(containerInfo.containerName);
       if (!healthy) {
         throw new Error('Container failed healthcheck');
@@ -548,7 +546,7 @@ export class Orchestrator {
 
       assertQueued();
 
-      // 5. Clone and Branch Checkout (Criterion 4, 10, M1, D14, N4, M-C)
+      // 4. Clone and Branch Checkout (Criterion 4, 10, M1, D14, N4, M-C)
       if (!options.skipClone) {
         // Apply offline git rewrites if specified (L5)
         if (options.gitInsteadOf) {
@@ -576,7 +574,7 @@ export class Orchestrator {
 
         const cloneRes = await this.dockerClient.injectStdin(
           containerInfo.containerName,
-          ['sh', '-c', 'if [ "$1" = "--" ]; then shift; fi; exec spike-clone "$@"', '--', '--', ticket.repo_url, '/workspace/repo'],
+          ['sh', '-c', 'if [ "$1" = "--" ]; then shift; fi; exec runner-clone "$@"', '--', '--', ticket.repo_url, '/workspace/repo'],
           options.githubToken!
         );
         if (cloneRes.exitCode !== 0) {
@@ -617,7 +615,7 @@ export class Orchestrator {
         assertQueued();
       }
 
-      // 6. Inject Agent credentials (D7, M7, L6)
+      // 5. Inject Agent credentials (D7, M7, L6)
       const credential = this.settingsRepo.getCredential(ticket.agent);
       if (credential) {
         const destPath = this.getAgentConfigPath(ticket.agent);
@@ -631,6 +629,22 @@ export class Orchestrator {
           throw new Error(`Agent credential injection failed with code ${credRes.exitCode}: ${credRes.stderr}`);
         }
       }
+
+      assertQueued();
+
+      // 6. P3 (D19): register the container as an hc machine (docker exec, no SSH) and start
+      // the agent in an hc terminal there as `runner`. The machine name is stored BEFORE it
+      // is added, so every teardown path (start failure, cancel, reconcile) forgets it.
+      const hcMachine = machineNameForRun(run.id);
+      this.runRepo.update(run.id, { hc_machine: hcMachine });
+      await this.hcClient.addMachine(hcMachine, containerInfo.containerName);
+
+      assertQueued();
+
+      const agentCwd = options.skipClone ? '/workspace' : '/workspace/repo';
+      const hcTerminal = await this.hcClient.startTerminal(hcMachine, this.agentCommandFor(ticket), agentCwd);
+      this.runRepo.update(run.id, { hc_terminal: hcTerminal });
+      await this.hcClient.assertTerminalAlive(hcTerminal);
 
       assertQueued();
 
@@ -702,11 +716,40 @@ export class Orchestrator {
   }
 
   /**
-   * Teardown container, network and ephemeral SSH key file (N1, D15, M-B, M3, M4).
+   * P3: the command for the run's hc terminal: BOND_APP_AGENT_COMMAND if set, else the
+   * ticket's agent with the ticket prompt as its first message (interactive, so the user
+   * can watch and steer it from herdr-app).
+   */
+  agentCommandFor(ticket: Ticket): string[] {
+    if (this.config.agentCommand && this.config.agentCommand.length > 0) {
+      return [...this.config.agentCommand];
+    }
+    if (!isValidAgent(ticket.agent)) {
+      throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
+    }
+    const prompt = (ticket.prompt || '').trim();
+    return prompt ? [ticket.agent, prompt] : [ticket.agent];
+  }
+
+  /**
+   * Teardown the run's hc machine, container and network (N1, M3, M4, P3).
+   * The hc machine is forgotten first; the container and network are removed even if
+   * that fails, and the failure is rethrown so the run stays cleanup_pending and the
+   * periodic sweep retries it.
    */
   async teardownRunResources(runId: string, containerName?: string | null): Promise<void> {
     const cName = containerName || `bond-app-${runId}`;
     const nName = `bond-net-${runId}`;
+    const hcMachine = this.runRepo.get(runId)?.hc_machine || null;
+
+    let hcError: unknown = null;
+    if (hcMachine) {
+      try {
+        await this.hcClient.removeMachine(hcMachine);
+      } catch (err) {
+        hcError = err;
+      }
+    }
 
     try {
       await this.dockerClient.stopAndRemoveContainer(cName, nName);
@@ -717,14 +760,14 @@ export class Orchestrator {
         this.runRepo.update(runId, { cleanup_pending: true });
         throw err;
       }
-    } finally {
-      // D15 & M-B: Delete key file from disk and clear private_key_path from DB
-      deleteEphemeralSSHKeyFile(runId, this.config.sshKeysDir);
-      try {
-        this.runRepo.update(runId, { private_key_path: null });
-      } catch {
-        // ignore
-      }
+    }
+
+    if (hcError) {
+      this.runRepo.update(runId, { cleanup_pending: true });
+      throw hcError;
+    }
+    if (hcMachine) {
+      this.runRepo.update(runId, { hc_machine: null, hc_terminal: null });
     }
   }
 
@@ -757,7 +800,7 @@ export class Orchestrator {
    * N2, L2: Shared atomic termination path used by watchdog, cancelRun, and transitionRun.
    * Features:
    * - In-flight termination lock per run (returns settled terminal state).
-   * - Teardown of container, network and D15 key file.
+   * - Teardown of hc machine, container and network.
    * - State re-read after await.
    * - Atomic conditional update: UPDATE runs ... WHERE id = ? AND state = ?.
    */
@@ -837,7 +880,7 @@ export class Orchestrator {
 
   /**
    * P2 criterion 7 (D7): rebuild the runner image with the new pinned versions of
-   * bond, herdr and the agents. Credentials are never touched: they never live in
+   * bond, hc and the agents. Credentials are never touched: they never live in
    * the image and nothing secret is passed to the build.
    */
   async rebuildRunnerImage(versions: RunnerVersions = {}): Promise<{ image: string; rebuilt_at: string; credentials_touched: false }> {

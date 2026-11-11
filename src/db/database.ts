@@ -53,8 +53,8 @@ export function initDatabase(dbPath: string): DatabaseSync {
       failure_reason TEXT,
       container_id TEXT,
       container_name TEXT,
-      ssh_port INTEGER,
-      private_key_path TEXT,
+      hc_machine TEXT,
+      hc_terminal TEXT,
       cost_usd REAL NOT NULL DEFAULT 0.0,
       cleanup_pending INTEGER NOT NULL DEFAULT 0,
       started_at TEXT,
@@ -98,8 +98,17 @@ export function initDatabase(dbPath: string): DatabaseSync {
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     }
   }
-  if (!colNames.has('private_key_path')) {
-    db.exec('ALTER TABLE runs ADD COLUMN private_key_path TEXT;');
+  // P3 (D19): the SSH attach is gone. Drop its columns from older databases and add the
+  // hc session columns.
+  for (const col of ['ssh_port', 'private_key_path']) {
+    if (colNames.has(col)) {
+      db.exec(`ALTER TABLE runs DROP COLUMN ${col};`);
+    }
+  }
+  for (const col of ['hc_machine', 'hc_terminal']) {
+    if (!colNames.has(col)) {
+      db.exec(`ALTER TABLE runs ADD COLUMN ${col} TEXT;`);
+    }
   }
   if (!colNames.has('cleanup_pending')) {
     db.exec('ALTER TABLE runs ADD COLUMN cleanup_pending INTEGER NOT NULL DEFAULT 0;');

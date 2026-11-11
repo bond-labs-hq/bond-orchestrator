@@ -1,11 +1,11 @@
 ---
 id: "2026-11-10-bond-app-forma-de-servir-el-tablero-inyeccion-del-token-csp-con-nonce-endpoint-de-rebuild"
 title: "bond-app: forma de servir el tablero (inyección del token, CSP con nonce, endpoint de rebuild)"
-status: "proposed"
+status: "rejected"
 date: "2026-11-10"
 decided_by: "agent:pi/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "«no quiero un segundo frontend, quiero que esto sea el frontend [...] BOND-APP es lo que hemos montado con ese frontend de herdr modificado (con layout personalizado y utilizando docker por detras)» (usuario, 2026-11-11)"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

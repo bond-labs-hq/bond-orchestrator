@@ -14,6 +14,7 @@ import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Watchdog } from '../../src/core/watchdog.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
+import { FakeHcClient } from '../helpers/fake-hc.ts';
 
 class MockDockerClient extends DockerClient {
   public stoppedContainers: string[] = [];
@@ -68,7 +69,9 @@ describe('Watchdog (Criteria 3 & 4, N2)', () => {
       settingsRepo,
       eventBus,
       mockDocker,
-      config
+      config,
+    undefined,
+    new FakeHcClient()
     );
     watchdog = orchestrator.watchdog;
   });

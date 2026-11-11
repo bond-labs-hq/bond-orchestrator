@@ -75,8 +75,9 @@ export interface Run {
   failure_reason?: FailureReason | string | null;
   container_id?: string | null;
   container_name?: string | null;
-  ssh_port?: number | null;
-  private_key_path?: string | null;
+  /** P3 (D19): the run's hc machine (`bond-<runId>`) and its agent terminal (`<machine>/t1`). */
+  hc_machine?: string | null;
+  hc_terminal?: string | null;
   cost_usd: number;
   cleanup_pending?: boolean;
   started_at?: string | null;
@@ -85,12 +86,6 @@ export interface Run {
   updated_at: string;
 }
 
-export interface SSHConnectionInfo {
-  host: string;
-  port: number;
-  user: string;
-  private_key_path: string;
-}
 
 export interface RunStateChangedPayload {
   run_id: string;
@@ -137,9 +132,4 @@ export interface AgentCredentialSummary {
   provider?: string;
   configured: boolean;
   updated_at?: string;
-}
-
-export interface EphemeralSSHKey {
-  privateKey: string;
-  publicKey: string;
 }

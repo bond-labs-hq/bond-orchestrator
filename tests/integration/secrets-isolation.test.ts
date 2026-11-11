@@ -14,6 +14,13 @@ import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
+import { useHcSandbox } from '../helpers/hc-sandbox.ts';
+
+// P3: every hc call of this file goes to a throwaway session, never the user's core.
+const hcSandbox = useHcSandbox();
+after(async () => {
+  await hcSandbox.cleanup();
+});
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +40,7 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
   before(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-sec-'));
     config = loadConfig({
+      agentCommand: ['bash'],
       dataDir: tempDir,
       dbPath: ':memory:',
       instanceId,
@@ -72,7 +80,7 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     const run = orchestrator.createRun(ticket.id);
     runId = run.id;
 
-    // Start run with skipClone so we can test spike-clone directly offline
+    // Start run with skipClone so we can test runner-clone directly offline
     await orchestrator.startRunForTest(run.id, { skipClone: true });
 
     const activeRun = orchestrator.runRepo.get(run.id)!;
@@ -86,13 +94,13 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
       'mkdir -p /workspace/test.git && cd /workspace/test.git && git init --bare && git config --system url."/workspace/test.git".insteadOf "https://github.com/org/offline-repo.git"',
     ]);
 
-    // Drive fakeToken through spike-clone on stdin completely offline (M8, N7)
+    // Drive fakeToken through runner-clone on stdin completely offline (M8, N7)
     cloneResult = await dockerClient.injectStdin(
       containerName,
       [
         'sh',
         '-c',
-        'if [ "$1" = "--" ]; then shift; fi; exec spike-clone "$@"',
+        'if [ "$1" = "--" ]; then shift; fi; exec runner-clone "$@"',
         '--',
         '--',
         'https://github.com/org/offline-repo.git',
@@ -112,17 +120,17 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     }
   });
 
-  it('asserts spike-clone succeeded and output does not leak fakeToken (M8, N7)', () => {
+  it('asserts runner-clone succeeded and output does not leak fakeToken (M8, N7)', () => {
     assert.strictEqual(cloneResult.exitCode, 0, `Clone failed: ${cloneResult.stderr}`);
     assert.strictEqual(
       cloneResult.stdout.includes(fakeToken),
       false,
-      'fakeToken must not appear in spike-clone stdout'
+      'fakeToken must not appear in runner-clone stdout'
     );
     assert.strictEqual(
       cloneResult.stderr.includes(fakeToken),
       false,
-      'fakeToken must not appear in spike-clone stderr'
+      'fakeToken must not appear in runner-clone stderr'
     );
   });
 
@@ -171,15 +179,16 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     assert.ok(capAdd.some((c) => c.includes('SETGID')));
     assert.ok(capAdd.some((c) => c.includes('SYS_CHROOT')));
 
-    // Verify herdr server runs as unprivileged 'runner' (uid 10001), not root
+    // P3: hc's core and the agent terminal run as unprivileged 'runner' (uid 10001), not root
     const psRes = await dockerClient.exec(containerName, ['ps', '-eo', 'user,comm']);
     const lines = psRes.stdout.split('\n');
-    const herdrProcess = lines.find((l) => l.includes('herdr'));
-    assert.ok(herdrProcess, 'herdr process should be running');
-    assert.ok(
-      herdrProcess.trim().startsWith('runner'),
-      `herdr must run as 'runner', got: ${herdrProcess}`
-    );
+    const hcProcesses = lines.filter((l) => l.includes('herdr-core'));
+    assert.ok(hcProcesses.length > 0, 'hc (herdr-core) processes should be running');
+    for (const p of hcProcesses) {
+      assert.ok(p.trim().startsWith('runner'), `herdr-core must run as 'runner', got: ${p}`);
+    }
+    const agentProcess = lines.find((l) => l.trim().endsWith('bash'));
+    assert.ok(agentProcess && agentProcess.trim().startsWith('runner'), `agent must run as 'runner', got: ${agentProcess}`);
   });
 
   it('ensures secret config has 0600 permissions inside container (M7)', async () => {
@@ -208,14 +217,15 @@ describe('Integration: Secrets and Privilege Isolation (Criteria 10 & 12, M2, M8
     assert.strictEqual(allDockerLogs.includes(dummySecret), false, 'dummySecret must not appear in docker logs');
     assert.strictEqual(allDockerLogs.includes(fakeToken), false, 'fakeToken must not appear in docker logs');
 
-    // 3. Check herdr server log
+    // 3. Check hc's state and logs in the container (P3: herdr-core replaced herdr)
     const { stdout: logsStdout, stderr: logsStderr } = await dockerClient.exec(containerName, [
-      'cat',
-      '/home/runner/.config/herdr/herdr-server.log',
+      'sh',
+      '-c',
+      'find /home/runner/.local/state /home/runner/.config -type f 2>/dev/null | xargs -r cat 2>/dev/null; true',
     ]);
-    const herdrLogs = logsStdout + logsStderr;
-    assert.strictEqual(herdrLogs.includes(dummySecret), false, 'dummySecret must not appear in herdr server logs');
-    assert.strictEqual(herdrLogs.includes(fakeToken), false, 'fakeToken must not appear in herdr server logs');
+    const hcLogs = logsStdout + logsStderr;
+    assert.strictEqual(hcLogs.includes(dummySecret), false, 'dummySecret must not appear in hc state or logs');
+    assert.strictEqual(hcLogs.includes(fakeToken), false, 'fakeToken must not appear in hc state or logs');
 
     // 4. Check /proc/*/environ
     const procEnv = await dockerClient.exec(containerName, [

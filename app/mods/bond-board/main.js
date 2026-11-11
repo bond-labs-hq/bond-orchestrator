@@ -1,0 +1,247 @@
+// bond-board: bond-app's tickets by status column (P3, D19). Polls the orchestrator API
+// every 3 s; a card's buttons launch (after a confirmation with the estimated cost) or
+// cancel its run; clicking the card of a running run opens the agent's terminal inside
+// its container (an hc terminal reached by docker exec) with terminal.peek.
+//
+// Props: none (the board), or { view: "launch" | "cancel", ... } when this mod is
+// opened as a dialog by the board itself.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared } from "herdr";
+import { api, hcGet, apiUrl } from "./api.js";
+import {
+  POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
+} from "./model.js";
+
+const REFRESH_KEY = "bond.board.refresh";
+
+export default class BondBoard extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    this.view = p.view ?? "board";
+    this.busy = false;
+    this.error = null;
+    this.handle = cx.focus_handle();
+    if (this.view === "launch") {
+      this.token = InputState.new({ placeholder: "github_pat_…" });
+      this.token.set_masked(true);
+      this.token.on("submit", (_e, cx) => this.launch(cx));
+      this.token.focus();
+      return;
+    }
+    if (this.view === "cancel") return;
+
+    this.tickets = [];
+    this.runs = [];
+    this.agentStatus = {};
+    this.apiError = null;
+    this.loaded = false;
+    this.seenRefresh = shared(REFRESH_KEY) ?? null;
+    this.refresh(cx);
+    cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
+    // Once a second: redraw the elapsed times, and refresh at once after a dialog of this
+    // mod launched or cancelled a run (it bumps the shared marker).
+    cx.timer.every(1000, (cx) => {
+      const marker = shared(REFRESH_KEY) ?? null;
+      if (marker !== this.seenRefresh) {
+        this.seenRefresh = marker;
+        this.refresh(cx);
+      }
+      cx.notify();
+    });
+  }
+
+  refresh(cx) {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    cx.spawn(async (cx) => {
+      try {
+        const data = await loadBoard(api, hcGet);
+        this.tickets = data.tickets;
+        this.runs = data.runs;
+        this.agentStatus = data.agentStatus;
+        this.apiError = null;
+        this.loaded = true;
+      } catch (e) {
+        // The API is down or refused: say so; the next poll retries on its own.
+        this.apiError = String(e?.message ?? e);
+      } finally {
+        this.refreshing = false;
+      }
+      cx.notify();
+    });
+  }
+
+  // ---- dialogs (this mod opened as an overlay) ----
+
+  launch(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await launchTicket(api, p.ticket.id, p.runs ?? [], this.token.value().trim());
+        notify({ title: "Run lanzado", body: p.ticket.title, level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  cancel(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await cancelRun(api, p.runId);
+        notify({ title: "Run cancelado", body: p.title, level: "info" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  key(e, cx) {
+    if (e.key === "escape") {
+      closeOverlay(props().overlay);
+      cx.stop_propagation();
+    }
+  }
+
+  // ---- board actions ----
+
+  openLaunch(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 460,
+      props: { view: "launch", ticket: this.ticketOf(card), runs: this.runs },
+    });
+  }
+
+  openCancel(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 420,
+      props: { view: "cancel", runId: card.run.id, title: card.title },
+    });
+  }
+
+  openSession(card) {
+    if (!card.canOpen) {
+      notify({ title: card.title, body: "Este ticket no tiene una sesión de agente abierta", level: "warning" });
+      return;
+    }
+    run("terminal.peek", { terminal: card.terminal });
+  }
+
+  ticketOf(card) {
+    return this.tickets.find((t) => t.id === card.id);
+  }
+
+  // ---- drawing ----
+
+  button(id, text, kind, action) {
+    const t = theme();
+    const primary = kind === "primary";
+    const danger = kind === "danger";
+    return h_flex().id(id).h(26).px(10).items_center().rounded(6).border_1()
+      .border_color(primary ? t.solid : danger ? t.blocked : t.input)
+      .bg(primary ? t.solid : t.raised)
+      .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground)
+      .text_size(12).font_medium().cursor_pointer().hover((s) => s.opacity(0.85))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(text);
+  }
+
+  card(card) {
+    const t = theme();
+    const dim = (text) => div().text_size(11).text_color(t.dim).truncate().child(text);
+    const meta = [card.repo, card.branch].join(" · ");
+    const money = card.run ? `$${card.costUsd.toFixed(2)} / $${card.budgetUsd.toFixed(2)}` : `tope $${card.budgetUsd.toFixed(2)}`;
+    const time = card.elapsed ? `⏱ ${card.elapsed}` : "";
+    return v_flex().id(`card-${card.id}`).p(8).gap(3).rounded(6).bg(t.surface)
+      .border_1().border_color(card.canOpen ? t.accent : t.border)
+      .when(card.canOpen, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .on_click(() => this.openSession(card))
+      .child(div().text_size(13).font_medium().text_color(t.foreground).child(card.title))
+      .child(dim(meta))
+      .child(dim(`${card.agent} · ${card.agentState}`))
+      .child(h_flex().gap(8).text_size(11).text_color(t.muted)
+        .child(div().child(money))
+        .when(Boolean(time), (el) => el.child(div().child(time))))
+      .when(Boolean(card.failureReason) && card.status === "failed",
+        (el) => el.child(div().text_size(11).text_color(t.blocked).child(`motivo: ${card.failureReason}`)))
+      .child(h_flex().pt(4).gap(6)
+        .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
+        .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
+        .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", () => this.openSession(card)))));
+  }
+
+  renderBoard() {
+    const t = theme();
+    const cards = buildCards(this.tickets, this.runs, this.agentStatus);
+    const columns = groupByColumn(cards);
+    const header = h_flex().items_center().gap(10).pb(6)
+      .child(div().text_size(14).font_semibold().text_color(t.foreground).child("bond · tablero"))
+      .child(div().text_size(11).text_color(this.apiError ? t.blocked : t.dim)
+        .child(this.apiError ? "API caída: reintentando cada 3 s" : this.loaded ? `en vivo · ${cards.length} tickets` : "cargando…"));
+    const column = (col) => v_flex().id(`col-${col.id}`).flex_1().min_w(150).gap(6).p(8).bg(t.chrome).rounded(8)
+      .overflow_y_scrollbar()
+      .child(h_flex().justify_between().child(div().text_size(11).font_semibold().text_color(t.muted).child(col.label.toUpperCase()))
+        .child(div().text_size(11).text_color(t.dim).child(String(col.cards.length))))
+      .children(col.cards.map((c) => this.card(c)));
+    return v_flex().id("bond-board").size_full().p(10).gap(4).bg(t.canvas).text_color(t.foreground)
+      .child(header)
+      .when(Boolean(this.apiError), (el) => el.child(div().p(8).rounded(6).bg(t.raised).border_1().border_color(t.blocked)
+        .text_size(12).text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
+      .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_start().children(columns.map(column)));
+  }
+
+  renderDialog(title, body, actions) {
+    const t = theme();
+    return v_flex().id("bond-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(title))
+        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .children(body)
+      .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
+      .child(h_flex().pt(8).gap(8).justify_end().children(actions));
+  }
+
+  render() {
+    const t = theme();
+    const p = props() ?? {};
+    if (this.view === "launch") {
+      const ticket = p.ticket ?? {};
+      return this.renderDialog(`Lanzar «${ticket.title ?? ""}»`, [
+        div().text_size(12.5).text_color(t.muted).child(launchSummary(ticket)),
+        div().text_size(11.5).text_color(t.dim).child("PAT de GitHub (fine-grained, solo el repo del ticket, D5). Va al orquestador y llega al contenedor por stdin; no se guarda."),
+        Input.new(this.token).h(34).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
+      ], [
+        this.button("dlg-cancel", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-launch", this.busy ? "Lanzando…" : "Lanzar run", "primary", (cx) => this.launch(cx)),
+      ]);
+    }
+    if (this.view === "cancel") {
+      return this.renderDialog(`¿Cancelar el run de «${p.title ?? ""}»?`, [
+        div().text_size(12.5).text_color(t.muted).child("Se para el agente y se borran su contenedor, su red y su máquina de hc."),
+      ], [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-confirm", this.busy ? "Cancelando…" : "Cancelar run", "danger", (cx) => this.cancel(cx)),
+      ]);
+    }
+    return this.renderBoard();
+  }
+}

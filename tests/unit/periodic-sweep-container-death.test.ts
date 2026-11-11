@@ -12,6 +12,7 @@ import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
+import { FakeHcClient } from '../helpers/fake-hc.ts';
 
 /**
  * N-1 (P1 debt): a run whose container dies while the orchestrator is running
@@ -38,7 +39,6 @@ class ControllableFakeDockerClient extends DockerClient {
     return {
       containerId: `ctr-${options.runId}`,
       containerName: `bond-app-${options.runId}`,
-      port: 2222,
       networkName: options.network || `bond-net-${options.runId}`,
     };
   }
@@ -107,7 +107,9 @@ function makeSetup(tempDir: string, ticketId: string) {
     settingsRepo,
     eventBus,
     fakeDocker,
-    config
+    config,
+    undefined,
+    new FakeHcClient()
   );
   return { ticketRepo, runRepo, eventRepo, fakeDocker, orchestrator, ticket, run };
 }

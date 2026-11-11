@@ -5,12 +5,13 @@
   "description": "Local orchestrator and hub-container runner for multi-agent tickets",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.board.json",
+    "typecheck": "tsc --noEmit",
     "test": "node --test 'tests/unit/**/*.test.ts'",
     "test:integration": "node --test --test-concurrency=1 'tests/integration/**/*.test.ts'",
     "test:ui": "node --test 'tests/ui/**/*.test.ts'",
     "test:all": "npm test && npm run test:integration && npm run test:ui",
-    "start": "node src/index.ts"
+    "start": "node src/index.ts",
+    "app:install": "node scripts/app-install.ts"
   },
   "devDependencies": {
     "@types/node": "^22.13.1",

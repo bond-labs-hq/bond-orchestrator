@@ -6,7 +6,6 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DockerClient } from '../../src/runner/docker-client.ts';
-import { generateEphemeralSSHKey } from '../../src/runner/ssh-keys.ts';
 import { loadConfig } from '../../src/config.ts';
 
 const execFileAsync = promisify(execFile);
@@ -52,14 +51,12 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
         const networkName = await dockerClient.createNetwork(runId, instanceId);
         createdNetworks.push(networkName);
 
-        const sshKey = generateEphemeralSSHKey(runId);
         const info = await dockerClient.createAndStartContainer({
           runId,
           ticketId: `ticket-${idx + 1}`,
           instanceId,
           image: config.runnerImage,
           network: networkName,
-          publicKey: sshKey.publicKey,
         });
         createdContainers.push(info.containerName);
         return { ...info, networkName };
@@ -68,8 +65,6 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
 
     // Verify all 3 containers are running
     assert.strictEqual(launches.length, 3);
-    const ports = new Set(launches.map((l) => l.port));
-    assert.strictEqual(ports.size, 3, 'Each run must receive a distinct host port');
 
     // H6: Wait for health on ALL 3 containers before running probes
     for (const l of launches) {
@@ -107,10 +102,11 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
       assert.ok(ip, 'Container must have an internal IP in its dedicated network');
       containerIps.push(ip);
 
-      // Port binding must be strictly 127.0.0.1
-      const portBindings = netSettings.Ports?.['2222/tcp'];
-      assert.ok(portBindings && portBindings.length > 0);
-      assert.strictEqual(portBindings[0].HostIp, '127.0.0.1');
+      // P3 (D19): nothing is published on the host (no SSH port; access is docker exec only)
+      const published = Object.values(netSettings.Ports ?? {}).filter((b) => Array.isArray(b) && b.length > 0);
+      assert.strictEqual(published.length, 0, 'No host port may be published');
+      const portBindings = (inspected.HostConfig as { PortBindings?: Record<string, unknown> }).PortBindings ?? {};
+      assert.strictEqual(Object.keys(portBindings).length, 0, 'No port bindings in HostConfig');
 
       // Criterion 11: No shared volumes
       const mounts = (inspected.Mounts as Array<{ Source?: string; Destination?: string }>) || [];
@@ -124,9 +120,19 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
     // Verify networks are distinct
     assert.strictEqual(containerNetworks.size, 3, 'All 3 containers must run on distinct networks');
 
+    // Nothing listens in the runner image any more (P3): start a throwaway TCP listener on
+    // port 7777 in containers 0 and 1 so the probes below have a target.
+    for (const l of launches.slice(0, 2)) {
+      await execFileAsync('docker', [
+        'exec', '-d', '-u', 'runner', l.containerName, 'node', '-e',
+        'require("net").createServer((s) => s.end()).listen(7777, "0.0.0.0")',
+      ]);
+    }
+    await new Promise((r) => setTimeout(r, 800));
+
     // H6 & N7 Positive Control:
     // Launch a peer probe container attached to the SAME user-defined network as container 0.
-    // Assert it can connect to container 0's IP on port 2222.
+    // Assert it can connect to container 0's IP on port 7777.
     const targetIp0 = containerIps[0];
     const peerProbeRes = await execFileAsync('docker', [
       'run',
@@ -139,7 +145,7 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
       '-e',
       `
       const net = require("net");
-      const s = net.createConnection({ host: "${targetIp0}", port: 2222, timeout: 4000 });
+      const s = net.createConnection({ host: "${targetIp0}", port: 7777, timeout: 4000 });
       s.on("connect", () => { console.log("PEER_CONNECTED"); s.destroy(); process.exit(0); });
       s.on("timeout", () => { console.log("TIMEOUT"); s.destroy(); process.exit(1); });
       s.on("error", (e) => { console.log("ERROR:" + e.code); process.exit(1); });
@@ -147,11 +153,11 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
     ]);
     assert.ok(
       peerProbeRes.stdout.includes('PEER_CONNECTED'),
-      `Peer on same network must be able to reach ${targetIp0}:2222: ${peerProbeRes.stdout}`
+      `Peer on same network must be able to reach ${targetIp0}:7777: ${peerProbeRes.stdout}`
     );
 
     // H6 Negative Test (Criterion 8):
-    // From inside container 0, try to reach container 1's IP and SSH port 2222.
+    // From inside container 0, try to reach container 1's IP and its listener on port 7777.
     // Distinguish TIMEOUT / EHOSTUNREACH (network block, exit 2) from ECONNREFUSED (exit 3) or success (exit 0).
     const targetIp1 = containerIps[1];
     const negativeProbe = await dockerClient.exec(launches[0].containerName, [
@@ -159,7 +165,7 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
       '-e',
       `
       const net = require("net");
-      const s = net.createConnection({ host: "${targetIp1}", port: 2222, timeout: 2000 });
+      const s = net.createConnection({ host: "${targetIp1}", port: 7777, timeout: 2000 });
       s.on("connect", () => { console.log("CONNECTED"); s.destroy(); process.exit(0); });
       s.on("timeout", () => { console.log("TIMEOUT"); s.destroy(); process.exit(2); });
       s.on("error", (e) => {
@@ -175,7 +181,7 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
     assert.strictEqual(
       negativeProbe.exitCode,
       2,
-      `Run 0 must not reach Run 1 (${targetIp1}:2222); expected network isolation exit 2 (TIMEOUT/EHOSTUNREACH), got exit ${negativeProbe.exitCode}. stdout='${negativeProbe.stdout.trim()}' stderr='${negativeProbe.stderr.trim()}'`
+      `Run 0 must not reach Run 1 (${targetIp1}:7777); expected network isolation exit 2 (TIMEOUT/EHOSTUNREACH), got exit ${negativeProbe.exitCode}. stdout='${negativeProbe.stdout.trim()}' stderr='${negativeProbe.stderr.trim()}'`
     );
     assert.ok(
       negativeProbe.stdout.includes('TIMEOUT') ||
@@ -185,29 +191,6 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
       `Expected network isolation block, got stdout: ${negativeProbe.stdout}`
     );
 
-    // H6 & N7: Assert other run's published host port is NOT reachable via the docker gateway
-    const netSettings0 = inspectedAll[0]?.NetworkSettings as {
-      Networks?: Record<string, { Gateway?: string }>;
-    };
-    const gateway = netSettings0?.Networks?.[launches[0].networkName]?.Gateway;
-    assert.ok(gateway, 'Docker network gateway must be present (N7)');
-
-    const gwProbe = await dockerClient.exec(launches[0].containerName, [
-      'node',
-      '-e',
-      `
-      const net = require("net");
-      const s = net.createConnection({ host: "${gateway}", port: ${launches[1].port}, timeout: 1500 });
-      s.on("connect", () => { console.log("GW_CONNECTED"); s.destroy(); process.exit(0); });
-      s.on("timeout", () => { console.log("GW_TIMEOUT"); s.destroy(); process.exit(2); });
-      s.on("error", (e) => { console.log("GW_ERROR:" + e.code); process.exit(2); });
-      `,
-    ]);
-    assert.strictEqual(
-      gwProbe.exitCode,
-      2,
-      `Run 0 must not reach Run 1 published port via gateway ${gateway}:${launches[1].port}`
-    );
 
     // Teardown all containers and networks
     for (const l of launches) {

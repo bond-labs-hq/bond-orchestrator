@@ -5,18 +5,24 @@ import { fileURLToPath } from 'node:url';
 
 const execFileAsync = promisify(execFile);
 
-// The runner image build context (Dockerfile with pinned bond/herdr/agent versions).
+// The runner image build context (Dockerfile with pinned bond/hc/agent versions).
 const runnerBuildContext = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
   '..',
-  'spike'
+  'runner'
 );
 
-/** Optional version overrides for the Dockerfile ARG pins (spike/Dockerfile). */
+/**
+ * Optional version overrides for the Dockerfile ARG pins (runner/Dockerfile). P3: herdr
+ * left the image and hc came in; a new hc version must come with its sha256 (from
+ * releases.herdr.dev/core/<version>/manifest.json), so the checksum pin keeps working
+ * (P2 debt N1).
+ */
 export interface RunnerVersions {
   bond?: string;
-  herdr?: string;
+  hc?: string;
+  hc_sha256?: string;
   pi?: string;
 }
 
@@ -40,6 +46,7 @@ export class RunnerBuildError extends Error {
 // --build-arg version overrides so a rebuild can pick up new pins; bounded duration.
 const BUILD_TIMEOUT_MS = 15 * 60 * 1000;
 const VERSION_RE = /^[A-Za-z0-9._-]+$/;
+const SHA256_RE = /^[a-f0-9]{64}$/;
 
 export type DockerExec = (
   file: string,
@@ -49,7 +56,7 @@ export type DockerExec = (
 
 /**
  * P2 criterion 7 (D7): rebuild the runner image to pick up new pinned versions of
- * bond, herdr and the agents. Credentials are never part of the image, so a rebuild
+ * bond, hc and the agents. Credentials are never part of the image, so a rebuild
  * never touches them; nothing secret is passed to `docker build`.
  */
 export async function rebuildRunnerImage(
@@ -58,9 +65,16 @@ export async function rebuildRunnerImage(
   exec: DockerExec = execFileAsync as unknown as DockerExec
 ): Promise<void> {
   const args: string[] = ['build', '--pull'];
+  if ((versions.hc === undefined) !== (versions.hc_sha256 === undefined)) {
+    throw new InvalidVersionError("'hc' and 'hc_sha256' go together: a new hc version needs its checksum");
+  }
+  if (versions.hc_sha256 !== undefined && !SHA256_RE.test(versions.hc_sha256)) {
+    throw new InvalidVersionError("Invalid 'hc_sha256': must be 64 lowercase hex characters");
+  }
   const pins: Array<[keyof RunnerVersions, string]> = [
     ['bond', 'BOND_VERSION'],
-    ['herdr', 'HERDR_VERSION'],
+    ['hc', 'HC_VERSION'],
+    ['hc_sha256', 'HC_SHA256'],
     ['pi', 'PI_VERSION'],
   ];
   for (const [field, argName] of pins) {

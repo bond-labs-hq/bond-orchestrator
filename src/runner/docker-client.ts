@@ -9,7 +9,6 @@ export interface ContainerStartOptions {
   instanceId?: string;
   image: string;
   network?: string;
-  publicKey: string;
   cpus?: number;
   memory?: string;
   pidsLimit?: number;
@@ -20,7 +19,6 @@ export interface ContainerStartOptions {
 export interface ContainerInfo {
   containerId: string;
   containerName: string;
-  port: number;
   networkName: string;
 }
 
@@ -141,8 +139,9 @@ export class DockerClient {
       args.push('--label', `bond-app-instance=${options.instanceId}`);
     }
 
-    // Atomic dynamic host port allocation on loopback only (M5)
-    args.push('--network', network, '-p', '127.0.0.1:0:2222');
+    // P3 (D19): no published ports. The host reaches the container only with docker exec
+    // (hc machine --via). --init reaps the processes docker exec sessions leave behind.
+    args.push('--network', network, '--init');
 
     // Security options: criterion 12
     if (options.securityProfile !== false) {
@@ -174,34 +173,15 @@ export class DockerClient {
       }
     }
 
-    // Ephemeral SSH environment
-    args.push(
-      '-e',
-      'SPIKE_SSH_PORT=2222',
-      '-e',
-      'SPIKE_SSH_LISTEN=0.0.0.0',
-      '-e',
-      `SPIKE_AUTHORIZED_KEY=${options.publicKey}`
-    );
-
     // Image
     args.push(options.image);
 
     const { stdout } = await execFileAsync('docker', args);
     const containerId = stdout.trim();
 
-    // Read the dynamically allocated host port atomically (M5)
-    const portRes = await execFileAsync('docker', ['port', containerName, '2222']);
-    const match = portRes.stdout.trim().match(/:(\d+)$/);
-    if (!match) {
-      throw new Error(`Failed to read published port for container '${containerName}': ${portRes.stdout}`);
-    }
-    const port = parseInt(match[1], 10);
-
     return {
       containerId,
       containerName,
-      port,
       networkName: network,
     };
   }
@@ -210,7 +190,7 @@ export class DockerClient {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       try {
-        const { stdout } = await execFileAsync('docker', ['exec', containerName, 'spike-health']);
+        const { stdout } = await execFileAsync('docker', ['exec', containerName, 'runner-health']);
         if (stdout.includes('"running":true')) {
           return true;
         }
@@ -380,17 +360,6 @@ export class DockerClient {
     });
   }
 
-  async updateAuthorizedKeys(containerName: string, publicKey: string): Promise<void> {
-    const res = await this.injectStdin(
-      containerName,
-      ['sh', '-c', 'mkdir -p /home/runner/.ssh && chmod 700 /home/runner/.ssh && cat > /home/runner/.ssh/authorized_keys && chmod 600 /home/runner/.ssh/authorized_keys'],
-      publicKey,
-      'runner'
-    );
-    if (res.exitCode !== 0) {
-      throw new Error(`Failed to update authorized_keys in container '${containerName}': ${res.stderr}`);
-    }
-  }
 
   async inspectContainer(containerName: string): Promise<Record<string, unknown> | null> {
     try {

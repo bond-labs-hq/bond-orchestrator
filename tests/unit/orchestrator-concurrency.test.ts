@@ -12,6 +12,7 @@ import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
+import { FakeHcClient } from '../helpers/fake-hc.ts';
 
 /**
  * Fake DockerClient for H-A unit tests that introduces delays in start/terminate steps
@@ -37,7 +38,6 @@ class DelayingFakeDockerClient extends DockerClient {
     return {
       containerId: `ctr-${options.runId}`,
       containerName: `bond-app-${options.runId}`,
-      port: 2222,
       networkName: options.network || `bond-net-${options.runId}`,
     };
   }
@@ -102,7 +102,9 @@ describe('Orchestrator Concurrency & Periodic Reconcile Race Guards (H-A, L2)', 
       settingsRepo,
       eventBus,
       fakeDocker,
-      config
+      config,
+    undefined,
+    new FakeHcClient()
     );
 
     await orchestrator.start();

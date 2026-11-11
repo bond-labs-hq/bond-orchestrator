@@ -1,0 +1,252 @@
+/**
+ * P3 (D19): the herdr-app frontend. Without a window:
+ * - the board's model (pure JS in the mod) against fake API data: columns, card fields,
+ *   actions, and that a refresh only reads (a Ready ticket never starts on its own, D4);
+ * - `herdr-app check` for every mod, and for each dialog view with its props fixed;
+ * - the layout references mods that exist and has unique ids;
+ * - the shared api.js/config.js copies stay identical and no token is in the repo.
+ */
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const modsDir = path.join(repoRoot, 'app', 'mods');
+const SHIPPED_MODS = new Set(['tabs', 'agents', 'spaces', 'pane']);
+
+// The mod's model is plain JS (no types): loaded by path at run time.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let model: any;
+
+function hasHerdrApp(): boolean {
+  try {
+    execFileSync('herdr-app', ['--version'], { stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const NOW = Date.parse('2026-11-11T10:10:00Z');
+const tickets = [
+  { id: 't-ready', title: 'Ready one', repo_url: 'https://github.com/org/app.git', target_branch: '', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'ready' },
+  { id: 't-run', title: 'Running one', repo_url: 'https://github.com/org/api', target_branch: 'feat/x', agent: 'claude', budget_usd: 2, timeout_minutes: 30, status: 'running' },
+  { id: 't-fail', title: 'Failed one', repo_url: 'https://github.com/org/app.git', target_branch: 'feat/f', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'failed' },
+  { id: 't-q', title: 'Queued one', repo_url: 'https://github.com/org/app.git', target_branch: 'feat/q', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'queued' },
+];
+const runs = [
+  { id: 'r-run', ticket_id: 't-run', state: 'running', cost_usd: 0.25, started_at: '2026-11-11T10:05:30Z', hc_machine: 'bond-r-run', hc_terminal: 'bond-r-run/t1', created_at: '2026-11-11T10:05:00Z' },
+  { id: 'r-old', ticket_id: 't-fail', state: 'failed', cost_usd: 0.1, failure_reason: 'timeout', started_at: '2026-11-11T09:00:00Z', finished_at: '2026-11-11T09:20:00Z', created_at: '2026-11-11T09:00:00Z' },
+  { id: 'r-q', ticket_id: 't-q', state: 'queued', cost_usd: 0, hc_terminal: null, created_at: '2026-11-11T10:09:00Z' },
+];
+
+describe('bond-board model (P3 criteria 1 and 2)', () => {
+  before(async () => {
+    const modelPath = path.join(modsDir, 'bond-board', 'model.js');
+    model = await import(modelPath);
+  });
+
+  it('puts tickets in their status columns, queued with running', () => {
+    const cols = model.groupByColumn(model.buildCards(tickets, runs, {}, NOW));
+    const ids = Object.fromEntries(cols.map((c: { id: string; cards: Array<{ id: string }> }) => [c.id, c.cards.map((x) => x.id)]));
+    assert.deepStrictEqual(ids.ready, ['t-ready']);
+    assert.deepStrictEqual(ids.running, ['t-run', 't-q']);
+    assert.deepStrictEqual(ids.failed, ['t-fail']);
+    assert.deepStrictEqual(cols.map((c: { label: string }) => c.label), ['Ready', 'Running', 'Verifying', 'PR Ready', 'Blocked', 'Failed']);
+  });
+
+  it('shows ticket, repo, branch, time, cost and agent state on each card', () => {
+    const status = { 'bond-r-run/t1': { state: 'live', status: 'working' } };
+    const cards = model.buildCards(tickets, runs, status, NOW);
+    const c = cards.find((x: { id: string }) => x.id === 't-run');
+    assert.strictEqual(c.title, 'Running one');
+    assert.strictEqual(c.repo, 'org/api');
+    assert.strictEqual(c.branch, 'feat/x');
+    assert.strictEqual(c.elapsed, '4 min 30 s');
+    assert.strictEqual(c.costUsd, 0.25);
+    assert.strictEqual(c.budgetUsd, 2);
+    assert.strictEqual(c.agentState, 'agente: working');
+    assert.strictEqual(c.terminal, 'bond-r-run/t1');
+    assert.strictEqual(c.canOpen, true);
+    assert.strictEqual(c.canCancel, true);
+    assert.strictEqual(c.canLaunch, false);
+
+    const ready = cards.find((x: { id: string }) => x.id === 't-ready');
+    assert.strictEqual(ready.branch, 'feat/t-ready', 'default branch feat/<ticket>');
+    assert.strictEqual(ready.canLaunch, true);
+    assert.strictEqual(ready.canOpen, false, 'no session without an active run');
+    assert.strictEqual(ready.elapsed, null);
+
+    const failed = cards.find((x: { id: string }) => x.id === 't-fail');
+    assert.strictEqual(failed.elapsed, '20 min 00 s', 'finished runs show their duration');
+    assert.strictEqual(failed.failureReason, 'timeout');
+    assert.strictEqual(failed.canLaunch, true, 'a failed ticket can be relaunched');
+
+    const queued = cards.find((x: { id: string }) => x.id === 't-q');
+    assert.strictEqual(queued.canOpen, false, 'no session while the run is still starting');
+    assert.strictEqual(queued.agentState, 'arrancando…');
+  });
+
+  it('falls back to the API run state when hc gives no agent status', () => {
+    const run = runs[0];
+    assert.strictEqual(model.agentStateLabel(run, null), 'run: running');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: null }), 'agente: vivo (sin estado)');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'finished', status: null }), 'agente: terminó');
+    assert.strictEqual(model.agentStateLabel(null, null), 'sin run');
+  });
+
+  it('a refresh only reads: a Ready ticket never starts on its own (D4, negative)', async () => {
+    const calls: Array<{ path: string; method: string }> = [];
+    const fakeApi = async (p: string, opts: { method?: string } = {}) => {
+      calls.push({ path: p, method: opts.method ?? 'GET' });
+      if (p === '/tickets') return tickets;
+      if (p === '/runs') return runs;
+      throw new Error(`unexpected ${p}`);
+    };
+    const hcAsked: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      await model.loadBoard(fakeApi, async (addr: string) => {
+        hcAsked.push(addr);
+        return { state: 'live', status: null };
+      });
+    }
+    assert.ok(calls.length > 0);
+    assert.ok(calls.every((c) => c.method === 'GET'), `only GETs: ${JSON.stringify(calls)}`);
+    assert.ok(!calls.some((c) => c.path.includes('/start')), 'never /start on refresh');
+    assert.deepStrictEqual([...new Set(hcAsked)], ['bond-r-run/t1'], 'asks hc only about active runs with a terminal');
+  });
+
+  it('a refresh survives hc failures, and an API failure surfaces as an error (the view says so and retries)', async () => {
+    const okApi = async (p: string) => (p === '/tickets' ? tickets : runs);
+    const res = await model.loadBoard(okApi, async () => {
+      throw new Error('hc down');
+    });
+    assert.deepStrictEqual(res.agentStatus, {});
+    await assert.rejects(() => model.loadBoard(async () => {
+      throw new Error('connection refused');
+    }, async () => ({})), /connection refused/);
+    assert.ok(model.POLL_MS <= 5000, 'criterion 2: at most 5 s between refreshes');
+  });
+
+  it('launching is an explicit action that reuses a ready run or creates one, then starts it with the token', async () => {
+    const calls: Array<{ path: string; method: string; body?: unknown }> = [];
+    const fakeApi = async (p: string, opts: { method?: string; body?: unknown } = {}) => {
+      calls.push({ path: p, method: opts.method ?? 'GET', body: opts.body });
+      if (p === '/runs') return { id: 'r-new', state: 'ready' };
+      return { id: 'started', state: 'running' };
+    };
+    await model.launchTicket(fakeApi, 't-ready', runs, 'github_pat_x');
+    assert.deepStrictEqual(calls, [
+      { path: '/runs', method: 'POST', body: { ticket_id: 't-ready' } },
+      { path: '/runs/r-new/start', method: 'POST', body: { github_token: 'github_pat_x' } },
+    ]);
+    calls.length = 0;
+    await model.launchTicket(fakeApi, 't-x', [{ id: 'r-ready', ticket_id: 't-x', state: 'ready', created_at: 'z' }], '');
+    assert.deepStrictEqual(calls, [{ path: '/runs/r-ready/start', method: 'POST', body: {} }]);
+    calls.length = 0;
+    await model.cancelRun(fakeApi, 'r-run');
+    assert.deepStrictEqual(calls, [{ path: '/runs/r-run/cancel', method: 'POST', body: {} }]);
+    assert.match(model.launchSummary(tickets[1]), /\$2\.00 USD.*30 min.*claude/);
+  });
+});
+
+describe('herdr-app mods and layout (P3 criterion 6)', () => {
+  let scratch: string;
+
+  before(() => {
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-mods-'));
+  });
+  after(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const check = (dir: string) =>
+    execFileSync('herdr-app', ['check', dir], {
+      env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+      encoding: 'utf8',
+      stdio: 'pipe',
+      timeout: 60_000,
+    });
+
+  it('herdr-app check passes for every bond-* mod', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const mods = fs.readdirSync(modsDir).filter((n) => n.startsWith('bond-'));
+    assert.deepStrictEqual(mods.sort(), ['bond-board', 'bond-settings']);
+    for (const m of mods) {
+      const out = check(path.join(modsDir, m));
+      assert.match(out, /check passed/);
+    }
+  });
+
+  it('herdr-app check passes for each dialog view (props fixed in a scratch copy)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const views: Array<[string, Record<string, unknown>]> = [
+      ['bond-board', { view: 'launch', overlay: 'o1', ticket: tickets[0], runs }],
+      ['bond-board', { view: 'cancel', overlay: 'o1', runId: 'r-run', title: 'Running one' }],
+      ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }],
+      ['bond-settings', { view: 'rebuild', overlay: 'o1' }],
+    ];
+    for (const [mod, props] of views) {
+      const dir = path.join(scratch, `${mod}-${props.view}`);
+      fs.cpSync(path.join(modsDir, mod), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      const src = fs.readFileSync(main, 'utf8');
+      const patched = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(props)}; }\n`;
+      assert.notStrictEqual(patched, src, `${mod}: props import found`);
+      fs.writeFileSync(main, patched);
+      const out = check(dir);
+      assert.match(out, /check passed/, `${mod} ${props.view}`);
+    }
+  });
+
+  it('the bond layout is valid JSON, has unique ids and only references existing mods', () => {
+    const layout = JSON.parse(fs.readFileSync(path.join(repoRoot, 'app', 'layouts', 'bond.json'), 'utf8'));
+    const ids: string[] = [];
+    const mods: string[] = [];
+    let hasTab = false;
+    const walk = (n: Record<string, unknown>) => {
+      ids.push(String(n.id));
+      const content = n.content as Record<string, unknown> | undefined;
+      if (content?.mod) mods.push(String(content.mod));
+      if (content?.tab) hasTab = true;
+      for (const c of (n.children as Array<Record<string, unknown>> | undefined) ?? []) walk(c);
+    };
+    walk(layout);
+    assert.strictEqual(new Set(ids).size, ids.length, 'unique node ids');
+    for (const m of mods) {
+      assert.ok(SHIPPED_MODS.has(m) || fs.existsSync(path.join(modsDir, m, 'main.js')), `mod ${m} exists`);
+    }
+    assert.ok(mods.includes('bond-board') && mods.includes('bond-settings'));
+    assert.ok(hasTab, 'a tab block, so peeked/kept run terminals have a place');
+    assert.strictEqual(layout.preview, 'layouts/bond.svg');
+    assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'layouts', 'bond.svg')));
+  });
+
+  it('api.js and config.js are the same in every bond-* mod (mods cannot share a folder)', () => {
+    for (const f of ['api.js', 'config.js']) {
+      const a = fs.readFileSync(path.join(modsDir, 'bond-board', f), 'utf8');
+      const b = fs.readFileSync(path.join(modsDir, 'bond-settings', f), 'utf8');
+      assert.strictEqual(a, b, `${f} differs between bond-board and bond-settings`);
+    }
+  });
+
+  it('the mods read the token from its file and never carry one; only loopback API', () => {
+    const cfg = fs.readFileSync(path.join(modsDir, 'bond-board', 'config.js'), 'utf8');
+    assert.match(cfg, /api: "http:\/\/127\.0\.0\.1:3000\/api\/v1"/);
+    assert.match(cfg, /tokenFile: null/);
+    for (const m of ['bond-board', 'bond-settings']) {
+      for (const f of fs.readdirSync(path.join(modsDir, m)).filter((x) => x.endsWith('.js') && x !== 'gpui-kit.d.ts')) {
+        const src = fs.readFileSync(path.join(modsDir, m, f), 'utf8');
+        assert.ok(!/[a-f0-9]{64}/.test(src), `${m}/${f}: no hex token literal`);
+      }
+    }
+    const apiSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'api.js'), 'utf8');
+    assert.match(apiSrc, /readTextFile\(path\)/);
+    assert.match(apiSrc, /Authorization: `Bearer \$\{auth\}`/);
+  });
+});

@@ -14,6 +14,13 @@ import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
+import { useHcSandbox } from '../helpers/hc-sandbox.ts';
+
+// P3: every hc call of this file goes to a throwaway session, never the user's core.
+const hcSandbox = useHcSandbox();
+after(async () => {
+  await hcSandbox.cleanup();
+});
 
 const execFileAsync = promisify(execFile);
 
@@ -59,6 +66,7 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
     await execFileAsync('chmod', ['-R', '777', bareDir]);
 
     config = loadConfig({
+      agentCommand: ['bash'],
       dataDir: tempDir,
       dbPath: ':memory:',
       instanceId,

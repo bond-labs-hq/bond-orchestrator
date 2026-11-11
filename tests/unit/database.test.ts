@@ -72,7 +72,8 @@ describe('Database Repositories (SQLite)', () => {
       state: 'running',
       container_id: 'ctr-abc',
       container_name: 'bond-app-run-202',
-      ssh_port: 2222,
+      hc_machine: 'bond-run-202',
+      hc_terminal: 'bond-run-202/t1',
       cost_usd: 0.15,
     });
 
@@ -80,6 +81,7 @@ describe('Database Repositories (SQLite)', () => {
     assert.ok(updated);
     assert.strictEqual(updated.state, 'running');
     assert.strictEqual(updated.container_id, 'ctr-abc');
+    assert.strictEqual(updated.hc_terminal, 'bond-run-202/t1');
     assert.strictEqual(updated.cost_usd, 0.15);
 
     const active = runRepo.listActive();
@@ -121,6 +123,8 @@ describe('Database Repositories (SQLite)', () => {
           ticket_id TEXT NOT NULL,
           state TEXT NOT NULL,
           ssh_private_key TEXT,
+          ssh_port INTEGER,
+          private_key_path TEXT,
           cost_usd REAL NOT NULL DEFAULT 0.0,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
@@ -151,10 +155,11 @@ describe('Database Repositories (SQLite)', () => {
         false,
         'ssh_private_key column must be dropped'
       );
-      assert.ok(
-        colNamesAfter.includes('private_key_path'),
-        'private_key_path column must be added'
-      );
+      // P3 (D19): the SSH attach columns go, the hc session columns come.
+      assert.strictEqual(colNamesAfter.includes('private_key_path'), false, 'private_key_path column must be dropped');
+      assert.strictEqual(colNamesAfter.includes('ssh_port'), false, 'ssh_port column must be dropped');
+      assert.ok(colNamesAfter.includes('hc_machine'), 'hc_machine column must be added');
+      assert.ok(colNamesAfter.includes('hc_terminal'), 'hc_terminal column must be added');
       assert.ok(
         colNamesAfter.includes('cleanup_pending'),
         'cleanup_pending column must be added'

@@ -17,7 +17,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       INSERT INTO runs (
         id, ticket_id, state, failure_reason, container_id, container_name,
-        ssh_port, private_key_path, cost_usd, cleanup_pending, started_at, finished_at, created_at, updated_at
+        hc_machine, hc_terminal, cost_usd, cleanup_pending, started_at, finished_at, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
@@ -84,7 +84,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
-        ssh_port = ?, private_key_path = ?, cost_usd = ?, cleanup_pending = ?,
+        hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -94,8 +94,8 @@ export class RunRepository {
       merged.failure_reason || null,
       merged.container_id || null,
       merged.container_name || null,
-      merged.ssh_port !== undefined ? merged.ssh_port : null,
-      merged.private_key_path || null,
+      merged.hc_machine || null,
+      merged.hc_terminal || null,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
       merged.started_at || null,
@@ -131,7 +131,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
-        ssh_port = ?, private_key_path = ?, cost_usd = ?, cleanup_pending = ?,
+        hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ? AND state = ?
     `);
@@ -141,8 +141,8 @@ export class RunRepository {
       merged.failure_reason || null,
       merged.container_id || null,
       merged.container_name || null,
-      merged.ssh_port !== undefined ? merged.ssh_port : null,
-      merged.private_key_path || null,
+      merged.hc_machine || null,
+      merged.hc_terminal || null,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
       merged.started_at || null,
@@ -166,8 +166,8 @@ export class RunRepository {
       failure_reason: row.failure_reason ? (row.failure_reason as FailureReason) : undefined,
       container_id: row.container_id ? String(row.container_id) : undefined,
       container_name: row.container_name ? String(row.container_name) : undefined,
-      ssh_port: row.ssh_port !== null && row.ssh_port !== undefined ? Number(row.ssh_port) : undefined,
-      private_key_path: row.private_key_path ? String(row.private_key_path) : undefined,
+      hc_machine: row.hc_machine ? String(row.hc_machine) : undefined,
+      hc_terminal: row.hc_terminal ? String(row.hc_terminal) : undefined,
       cost_usd: Number(row.cost_usd),
       cleanup_pending: Boolean(row.cleanup_pending),
       started_at: row.started_at ? String(row.started_at) : undefined,
