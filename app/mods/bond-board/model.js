@@ -123,6 +123,12 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       branch: t.target_branch || `feat/${t.id}`,
       agent: t.agent || "pi",
       status,
+      // P6 filters: every repo the ticket touches as `org/name` (its repo, its list, its
+      // hub), and every agent it runs (the ticket's and each repo's).
+      repoKeys: repoKeysOf(t),
+      agents: [...new Set([t.agent || "pi", ...(t.repos ?? []).map((r) => r.agent).filter(Boolean)])],
+      // P6: the board column this card sits in (its color), e.g. queued -> running.
+      column: COLUMNS.find((c) => c.states.includes(status))?.id ?? null,
       run,
       runState: run?.state ?? null,
       failureReason: run?.failure_reason ?? null,
@@ -246,4 +252,147 @@ export async function approveHubFixes(api, runId) {
 export function launchSummary(ticket) {
   const budget = Number(ticket?.budget_usd || 0).toFixed(2);
   return `Coste estimado: hasta $${budget} USD (tope del run) · timeout ${ticket?.timeout_minutes ?? "?"} min · agente ${ticket?.agent ?? "pi"}`;
+}
+
+// ---- P6: header counters, filters and the new-ticket form ----
+
+/** Every repo a ticket touches, as `org/name`: its repo_url, its list of repos, its hub. */
+export function repoKeysOf(ticket) {
+  const urls = [ticket?.repo_url, ...(ticket?.repos ?? []).map((r) => r?.url), ticket?.hub_url].filter(Boolean);
+  return [...new Set(urls.map((u) => shortRepo(u)).filter((k) => k.includes("/")))];
+}
+
+/** Tickets per column, for the header: `{ ready: 2, running: 1, ... }`. */
+export function columnCounts(cards) {
+  return Object.fromEntries(COLUMNS.map((c) => [c.id, cards.filter((card) => c.states.includes(card.status)).length]));
+}
+
+/** The repos and agents the cards use, for the filter pickers (sorted, no repeats). */
+export function filterOptions(cards) {
+  const repos = new Set();
+  const agents = new Set();
+  for (const c of cards) {
+    for (const r of c.repoKeys ?? []) repos.add(r);
+    for (const a of c.agents ?? [c.agent]) if (a) agents.add(a);
+  }
+  return { repos: [...repos].sort(), agents: [...agents].sort() };
+}
+
+/**
+ * Cards that pass the filter `{ repo, agent, text }` (each optional; empty means all).
+ * `repo` (`org/name`) matches any repo the ticket touches, hub included; `agent` any agent
+ * it runs; `text` the title, repo, branch or agent, case-insensitive.
+ */
+export function filterCards(cards, filter) {
+  const repo = filter?.repo || null;
+  const agent = filter?.agent || null;
+  const text = String(filter?.text ?? "").trim().toLowerCase();
+  return cards.filter((c) => {
+    if (repo && !(c.repoKeys ?? []).includes(repo)) return false;
+    if (agent && !(c.agents ?? [c.agent]).includes(agent)) return false;
+    if (text) {
+      const hay = [c.title, c.repo, c.branch, c.agent, ...(c.hub?.repos ?? [])].join(" ").toLowerCase();
+      if (!hay.includes(text)) return false;
+    }
+    return true;
+  });
+}
+
+/** Agents a ticket can name (the orchestrator's list, src/db/ticket-repo.ts). */
+export const AGENTS = ["pi", "claude", "codex", "opencode", "copilot", "crush", "agy"];
+
+/** Where a new ticket works: one repo, a list of repos (a new hub) or an existing hub. */
+export const TICKET_MODES = [
+  { id: "repo", label: "Un repo" },
+  { id: "list", label: "Lista de repos" },
+  { id: "hub", label: "Hub existente" },
+];
+
+/** At most this many repos in a list (the orchestrator's MAX_TICKET_REPOS). */
+export const MAX_REPOS = 8;
+
+const GITHUB_URL = /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.git)?$/;
+const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<![./])$/;
+
+/**
+ * Check the new-ticket form and build the API body (POST /tickets). `form` holds the
+ * fields as typed: { title, mode, repo, repos (one "url [agent]" per line), hub, base,
+ * agent, budget, timeout, description, prompt, verify (one command per line) }.
+ * Returns `{ ok, errors: { field: message }, body }`; the API checks again.
+ */
+export function validateNewTicket(form) {
+  const f = form ?? {};
+  const errors = {};
+  const title = String(f.title ?? "").trim();
+  if (!title) errors.title = "Pon un título";
+  else if (title.length > 200) errors.title = "Máximo 200 caracteres";
+
+  const mode = TICKET_MODES.some((m) => m.id === f.mode) ? f.mode : "repo";
+  const agent = String(f.agent || "pi");
+  if (!AGENTS.includes(agent)) errors.agent = `Agente desconocido: ${agent}`;
+
+  const base = String(f.base ?? "").trim();
+  if (base && !BRANCH.test(base)) errors.base = "Rama no válida";
+
+  const body = { title, agent };
+  if (mode === "repo") {
+    const url = String(f.repo ?? "").trim();
+    if (!GITHUB_URL.test(url)) errors.repo = "URL de GitHub: https://github.com/org/repo";
+    body.repo_url = url;
+    if (base) body.base_branch = base;
+  } else if (mode === "list") {
+    const lines = String(f.repos ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const repos = [];
+    const seen = new Set();
+    for (const line of lines) {
+      const [url, repoAgent, ...rest] = line.split(/\s+/);
+      if (!GITHUB_URL.test(url) || rest.length) {
+        errors.repos = `Línea no válida: «${line}» (URL de GitHub y, si quieres, un agente)`;
+        break;
+      }
+      if (repoAgent && !AGENTS.includes(repoAgent)) {
+        errors.repos = `Agente desconocido en «${line}»`;
+        break;
+      }
+      // Same key as the server: the repo's name (it names the repo's folder in the hub).
+      const key = url.replace(/\.git$/, "").split("/").pop().toLowerCase();
+      if (seen.has(key)) {
+        errors.repos = `Repo repetido: dos repos se llaman «${key}» (${url})`;
+        break;
+      }
+      seen.add(key);
+      repos.push({ url, ...(base ? { base_branch: base } : {}), ...(repoAgent ? { agent: repoAgent } : {}) });
+    }
+    if (!errors.repos && repos.length < 2) errors.repos = "Una lista lleva al menos dos repos (uno por línea)";
+    if (!errors.repos && repos.length > MAX_REPOS) errors.repos = `Como mucho ${MAX_REPOS} repos`;
+    body.repos = repos;
+  } else {
+    const url = String(f.hub ?? "").trim();
+    if (!GITHUB_URL.test(url)) errors.hub = "URL de GitHub del hub: https://github.com/org/hub";
+    body.hub_url = url;
+    if (base) body.hub_base = base;
+  }
+
+  const budget = Number(String(f.budget ?? "").replace(",", "."));
+  if (!Number.isFinite(budget) || budget <= 0 || budget > 1000) errors.budget = "Tope en USD: un número mayor que 0 y hasta 1000";
+  else body.budget_usd = budget;
+  const timeout = Number(f.timeout);
+  if (!Number.isInteger(timeout) || timeout <= 0 || timeout > 1440) errors.timeout = "Minutos: un entero entre 1 y 1440";
+  else body.timeout_minutes = timeout;
+
+  const description = String(f.description ?? "").trim();
+  if (description) body.description = description;
+  const prompt = String(f.prompt ?? "").trim();
+  if (prompt) body.prompt = prompt;
+  const verify = String(f.verify ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  if (verify.length > 20) errors.verify = "Como mucho 20 comandos";
+  else if (verify.some((c) => c.length > 2000)) errors.verify = "Un comando es demasiado largo";
+  else body.verify_commands = verify;
+
+  return { ok: Object.keys(errors).length === 0, errors, body };
+}
+
+/** Create the ticket (it lands in Ready; nothing starts it, D4). */
+export async function createTicket(api, body) {
+  return api("/tickets", { method: "POST", body });
 }

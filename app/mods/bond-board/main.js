@@ -10,18 +10,27 @@
 // P5: a hub ticket's card shows its hub and repos, and the hub analysis; a run blocked by
 // an incomplete hub offers «Aprobar arreglos…», which applies the proposed fixes.
 //
-// Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge" | "approve", ... }
-// when this mod is opened as a dialog by the board itself.
+// P6: bond's look. A header with a counter per state, filters (repo, agent, text) and
+// «Nuevo ticket» (a dialog with validation; the ticket lands in Ready, D4); each column
+// in its state's color; empty columns folded to a narrow strip. Colors come from the
+// theme through brand.js (stateColor), never as literals here.
+//
+// Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge" | "approve"
+// | "create" | "pick", ... } when this mod is opened as a dialog or popup by the board.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
 import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
 import {
-  POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
+  COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, approveHubFixes,
+  columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES,
 } from "./model.js";
+import { stateColor, UI } from "./brand.js";
 
 const REFRESH_KEY = "bond.board.refresh";
+// The board's repo/agent filter: a picker popup of this mod sets it, the board reads it.
+const FILTER_KEY = "bond.board.filter";
 
 export default class BondBoard extends View {
   init(_props, cx) {
@@ -50,7 +59,30 @@ export default class BondBoard extends View {
       this.message = TextareaState.new({ placeholder: "qué le dices al agente (llega a su terminal)" });
       return;
     }
+    if (this.view === "pick") return;
+    if (this.view === "create") {
+      this.mode = "repo";
+      this.agent = "pi";
+      this.errors = {};
+      this.fields = {
+        title: InputState.new({ placeholder: "título del ticket" }),
+        repo: InputState.new({ placeholder: "https://github.com/org/repo" }),
+        repos: TextareaState.new({ placeholder: "un repo por línea: https://github.com/org/repo [agente]" }),
+        hub: InputState.new({ placeholder: "https://github.com/org/hub" }),
+        base: InputState.new({ placeholder: "rama base (opcional: main)" }),
+        budget: InputState.new({ value: "2" }),
+        timeout: InputState.new({ value: "30" }),
+        description: TextareaState.new({ placeholder: "qué hay que hacer (va al PR)" }),
+        prompt: TextareaState.new({ placeholder: "encargo al agente (opcional)" }),
+        verify: TextareaState.new({ placeholder: "comandos de verificación, uno por línea (opcional)" }),
+      };
+      this.fields.title.focus();
+      return;
+    }
 
+    // The text filter is typed here; repo and agent come from the picker (FILTER_KEY).
+    this.search = InputState.new({ placeholder: "buscar…" });
+    this.search.on("change", (_e, cx) => cx.notify());
     this.tickets = [];
     this.runs = [];
     this.agentStatus = {};
@@ -195,6 +227,44 @@ export default class BondBoard extends View {
     });
   }
 
+  create(cx) {
+    if (this.busy) return;
+    const p = props();
+    const v = (k) => this.fields[k].value();
+    const check = validateNewTicket({
+      title: v("title"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
+      base: v("base"), agent: this.agent, budget: v("budget"), timeout: v("timeout"),
+      description: v("description"), prompt: v("prompt"), verify: v("verify"),
+    });
+    this.errors = check.errors;
+    this.error = null;
+    if (!check.ok) {
+      cx.notify();
+      return;
+    }
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const ticket = await createTicket(api, check.body);
+        notify({ title: "Ticket creado", body: `${ticket?.title ?? check.body.title} · en Ready`, level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        // The API's own validation (e.g. an agent the runner image doesn't carry).
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  pick(value) {
+    const p = props();
+    setShared(FILTER_KEY, { ...(shared(FILTER_KEY) ?? {}), [p.field]: value });
+    closeOverlay(p.overlay);
+  }
+
   key(e, cx) {
     if (e.key === "escape") {
       closeOverlay(props().overlay);
@@ -239,6 +309,15 @@ export default class BondBoard extends View {
     });
   }
 
+  openCreate() {
+    openOverlay({ mod: "bond-board", kind: "dialog", modal: true, width: 560, props: { view: "create" } });
+  }
+
+  openPick(field, options) {
+    const current = (shared(FILTER_KEY) ?? {})[field] ?? null;
+    openOverlay({ mod: "bond-board", kind: "popup", width: 260, props: { view: "pick", field, options, current } });
+  }
+
   openPr(card) {
     if (!card.prUrl) return;
     exec("xdg-open", [card.prUrl]).catch(() => {
@@ -264,7 +343,7 @@ export default class BondBoard extends View {
     const t = theme();
     const primary = kind === "primary";
     const danger = kind === "danger";
-    return h_flex().id(id).h(26).px(10).items_center().rounded(6).border_1()
+    return h_flex().id(id).h(UI.button).px(10).items_center().rounded(UI.radius).border_1()
       .border_color(primary ? t.solid : danger ? t.blocked : t.input)
       .bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground)
@@ -280,10 +359,8 @@ export default class BondBoard extends View {
     const meta = [card.repo, card.branch].join(" · ");
     const money = card.run ? `$${card.costUsd.toFixed(2)} / $${card.budgetUsd.toFixed(2)}` : `tope $${card.budgetUsd.toFixed(2)}`;
     const time = card.elapsed ? `⏱ ${card.elapsed}` : "";
-    return v_flex().id(`card-${card.id}`).p(8).gap(3).rounded(6).bg(t.surface)
-      .border_1().border_color(card.canOpen ? t.accent : t.border)
-      .when(card.canOpen, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
-      .on_click(() => this.openSession(card))
+    const color = stateColor(t, card.column);
+    const body = v_flex().flex_1().min_w(0).p(8).gap(3)
       .child(div().text_size(13).font_medium().text_color(t.foreground).child(card.title))
       .child(dim(meta))
       .child(dim(`${card.agent} · ${card.agentState}`))
@@ -310,6 +387,13 @@ export default class BondBoard extends View {
         this.button(`pr-${card.id}-${d.name}`, `PR ${d.name}`, "plain", () => this.openPr({ ...card, prUrl: d.prUrl, prNumber: d.prNumber }))))
         .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
         .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", () => this.openSession(card)))));
+    // A stripe in the state's color down the card's left edge.
+    return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radius).overflow_hidden().bg(t.surface)
+      .border_1().border_color(card.canOpen ? t.accent : t.border)
+      .when(card.canOpen, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .on_click(() => this.openSession(card))
+      .child(div().w(3).flex_none().bg(color))
+      .child(body);
   }
 
   analysisBlock(a) {
@@ -325,24 +409,90 @@ export default class BondBoard extends View {
       .children(a.warnings.slice(0, 3).map((w) => line(`! ${w}`, t.dim)));
   }
 
+  // A counter per state in the header: dot in the state's color, label, count.
+  counter(col, count) {
+    const t = theme();
+    return h_flex().id(`count-${col.id}`).flex_none().gap(5).items_center().px(7).h(22).rounded(11)
+      .bg(t.raised).text_size(UI.text.small)
+      .child(div().size(7).rounded(4).flex_none().bg(stateColor(t, col.id)))
+      .child(div().text_color(t.muted).child(col.label))
+      .child(div().font_semibold().text_color(count > 0 ? t.foreground : t.dim).child(String(count)));
+  }
+
+  // A filter picker chip: «Repo: todos ▾»; highlighted while it filters.
+  filterChip(id, label, value, onClick) {
+    const t = theme();
+    return h_flex().id(id).flex_none().gap(4).items_center().px(8).h(UI.button).rounded(UI.radius).border_1()
+      .border_color(value ? t.accent : t.input).bg(value ? t.selected : t.surface)
+      .text_size(12).text_color(value ? t.foreground : t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_click(() => onClick())
+      .child(`${label}: ${value ?? "todos"} ▾`);
+  }
+
+  renderHeader(cards, shown) {
+    const t = theme();
+    // The counters count what the columns show (filtered), like the «N de M» note says.
+    const counts = columnCounts(shown);
+    const filter = shared(FILTER_KEY) ?? {};
+    const opts = filterOptions(cards);
+    const filtering = Boolean(filter.repo || filter.agent || this.search.value().trim());
+    const live = this.apiError ? "API caída: reintentando cada 3 s" : this.loaded
+      ? (filtering ? `${shown.length} de ${cards.length} tickets` : `en vivo · ${cards.length} tickets`)
+      : "cargando…";
+    return v_flex().gap(8).pb(4)
+      .child(h_flex().items_center().gap(10)
+        .child(div().text_size(UI.text.title).font_semibold().text_color(t.foreground).child("Tablero"))
+        .child(div().text_size(UI.text.small).text_color(this.apiError ? t.blocked : t.dim).child(live))
+        .child(div().flex_1())
+        .child(this.button("new-ticket", "Nuevo ticket", "primary", () => this.openCreate())))
+      .child(h_flex().items_center().gap(6).flex_wrap()
+        .children(COLUMNS.map((c) => this.counter(c, counts[c.id] ?? 0)))
+        .child(div().flex_1().min_w(8))
+        .child(this.filterChip("f-repo", "Repo", filter.repo ?? null, () => this.openPick("repo", opts.repos)))
+        .child(this.filterChip("f-agent", "Agente", filter.agent ?? null, () => this.openPick("agent", opts.agents)))
+        .child(Input.new(this.search).w(170).h(UI.button).px(8).rounded(UI.radius).border_1().border_color(t.input)
+          .bg(t.surface).text_size(12))
+        .when(filtering, (el) => el.child(this.button("f-clear", "Quitar filtros", "plain", () => {
+          this.search.set_value("");
+          setShared(FILTER_KEY, {});
+        }))));
+  }
+
+  // An empty column, folded to a strip: its color, its count and its label letter by letter.
+  foldedColumn(col) {
+    const t = theme();
+    return v_flex().id(`col-${col.id}`).flex_none().w(UI.folded).h_full().items_center().gap(6).py(8)
+      .bg(t.chrome).rounded(UI.radiusLg).border_t(3).border_color(stateColor(t, col.id))
+      .child(div().text_size(UI.text.small).text_color(t.dim).child("0"))
+      .children([...col.label.toUpperCase()].map((ch) => div().text_size(UI.text.tiny).font_semibold()
+        .text_color(t.muted).child(ch === " " ? "·" : ch)));
+  }
+
+  column(col) {
+    const t = theme();
+    const color = stateColor(t, col.id);
+    return v_flex().id(`col-${col.id}`).flex_1().min_w(170).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
+      .border_t(3).border_color(color)
+      .overflow_y_scrollbar()
+      .child(h_flex().items_center().gap(6)
+        .child(div().size(8).rounded(4).flex_none().bg(color))
+        .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.muted).child(col.label.toUpperCase()))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child(String(col.cards.length))))
+      .children(col.cards.map((c) => this.card(c)));
+  }
+
   renderBoard() {
     const t = theme();
     const cards = buildCards(this.tickets, this.runs, this.agentStatus);
-    const columns = groupByColumn(cards);
-    const header = h_flex().items_center().gap(10).pb(6)
-      .child(div().text_size(14).font_semibold().text_color(t.foreground).child("bond · tablero"))
-      .child(div().text_size(11).text_color(this.apiError ? t.blocked : t.dim)
-        .child(this.apiError ? "API caída: reintentando cada 3 s" : this.loaded ? `en vivo · ${cards.length} tickets` : "cargando…"));
-    const column = (col) => v_flex().id(`col-${col.id}`).flex_1().min_w(150).gap(6).p(8).bg(t.chrome).rounded(8)
-      .overflow_y_scrollbar()
-      .child(h_flex().justify_between().child(div().text_size(11).font_semibold().text_color(t.muted).child(col.label.toUpperCase()))
-        .child(div().text_size(11).text_color(t.dim).child(String(col.cards.length))))
-      .children(col.cards.map((c) => this.card(c)));
-    return v_flex().id("bond-board").size_full().p(10).gap(4).bg(t.canvas).text_color(t.foreground)
-      .child(header)
-      .when(Boolean(this.apiError), (el) => el.child(div().p(8).rounded(6).bg(t.raised).border_1().border_color(t.blocked)
+    const filter = shared(FILTER_KEY) ?? {};
+    const shown = filterCards(cards, { repo: filter.repo, agent: filter.agent, text: this.search.value() });
+    const columns = groupByColumn(shown);
+    return v_flex().id("bond-board").size_full().p(10).gap(6).bg(t.canvas).text_color(t.foreground)
+      .child(this.renderHeader(cards, shown))
+      .when(Boolean(this.apiError), (el) => el.child(div().p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
         .text_size(12).text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
-      .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_start().children(columns.map(column)));
+      .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_stretch()
+        .children(columns.map((col) => (col.cards.length === 0 ? this.foldedColumn(col) : this.column(col)))));
   }
 
   renderDialog(title, body, actions) {
@@ -356,9 +506,80 @@ export default class BondBoard extends View {
       .child(h_flex().pt(8).gap(8).justify_end().children(actions));
   }
 
+  // One labelled field of the new-ticket form, with its error under it.
+  field(label, control, error) {
+    const t = theme();
+    return v_flex().gap(3)
+      .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(label))
+      .child(control)
+      .when(Boolean(error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(error)));
+  }
+
+  // A choice among a few (mode, agent): the chosen one in the accent's tint.
+  choice(id, label, on, action) {
+    const t = theme();
+    return h_flex().id(id).flex_none().h(24).px(9).items_center().rounded(UI.radius).border_1()
+      .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface)
+      .text_size(12).text_color(on ? t.foreground : t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { action(); cx.notify(); })
+      .child(label);
+  }
+
+  renderCreate(p) {
+    const t = theme();
+    const e = this.errors ?? {};
+    const input = (k) => Input.new(this.fields[k]).h(30).px(9).rounded(UI.radius).border_1()
+      .border_color(e[k] ? t.blocked : t.input).bg(t.background).text_size(12.5);
+    const area = (k, h) => Textarea.new(this.fields[k]).h(h).p(8).rounded(UI.radius).border_1()
+      .border_color(e[k] ? t.blocked : t.input).bg(t.background).text_size(12);
+    const where = this.mode === "repo"
+      ? this.field("Repo de GitHub", input("repo"), e.repo)
+      : this.mode === "list"
+        ? this.field("Repos (se crea un hub con ellos)", area("repos", 70), e.repos)
+        : this.field("Hub existente", input("hub"), e.hub);
+    return this.renderDialog("Nuevo ticket", [
+      this.field("Título", input("title"), e.title),
+      this.field("Dónde trabaja", h_flex().gap(6).flex_wrap()
+        .children(TICKET_MODES.map((m) => this.choice(`mode-${m.id}`, m.label, this.mode === m.id, () => { this.mode = m.id; }))), null),
+      where,
+      h_flex().gap(10)
+        .child(div().flex_1().child(this.field(this.mode === "hub" ? "Rama base del hub" : "Rama base", input("base"), e.base)))
+        .child(div().w(90).child(this.field("Tope USD", input("budget"), e.budget)))
+        .child(div().w(90).child(this.field("Timeout min", input("timeout"), e.timeout))),
+      this.field("Agente", h_flex().gap(6).flex_wrap()
+        .children(AGENTS.map((a) => this.choice(`agent-${a}`, a, this.agent === a, () => { this.agent = a; }))), e.agent),
+      this.field("Descripción", area("description", 56), null),
+      this.field("Encargo al agente", area("prompt", 56), null),
+      this.field("Verificación", area("verify", 44), e.verify),
+      div().text_size(UI.text.small).text_color(t.dim).child("El ticket queda en Ready: no arranca hasta que lo lances (D4)."),
+    ], [
+      this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+      this.button("dlg-create", this.busy ? "Creando…" : "Crear ticket", "primary", (cx) => this.create(cx)),
+    ]);
+  }
+
+  renderPick(p) {
+    const t = theme();
+    const row = (value, label) => h_flex().id(`pick-${label}`).h(26).px(10).items_center().rounded(UI.radius)
+      .text_size(12.5).cursor_pointer()
+      .bg(p.current === value ? t.selected : t.popover)
+      .text_color(p.current === value ? t.foreground : t.muted)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click(() => this.pick(value))
+      .child(label);
+    const options = p.options ?? [];
+    return v_flex().id("bond-pick").track_focus(this.handle).on_key_down((ev, cx) => this.key(ev, cx))
+      .w_full().p(6).gap(1).bg(t.popover).overflow_y_scrollbar()
+      .child(row(null, "Todos"))
+      .children(options.map((o) => row(o, o)))
+      .when(options.length === 0, (el) => el.child(div().px(10).py(4).text_size(UI.text.small).text_color(t.dim).child("Sin opciones todavía")));
+  }
+
   render() {
     const t = theme();
     const p = props() ?? {};
+    if (this.view === "create") return this.renderCreate(p);
+    if (this.view === "pick") return this.renderPick(p);
     if (this.view === "launch") {
       const ticket = p.ticket ?? {};
       const gh = this.github;
