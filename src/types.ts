@@ -1,6 +1,8 @@
 export const RUN_STATES = [
   'ready',
   'queued',
+  // P5: the run's hub is mounted and being analysed; no repo agent runs yet.
+  'analyzing',
   'running',
   'verifying',
   'pr_ready',
@@ -19,7 +21,10 @@ export type FailureReason =
   | 'orphaned_on_restart'
   | 'agent_exited'
   | 'no_changes'
-  | 'delivery_failed';
+  | 'delivery_failed'
+  // P5: the hub misses something the ticket needs (the card shows the analysis).
+  | 'hub_incomplete'
+  | 'hub_mount_failed';
 
 export const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'opencode', 'copilot', 'crush', 'agy'] as const;
 export type SupportedAgent = (typeof SUPPORTED_AGENTS)[number];
@@ -35,12 +40,34 @@ export function validateBranchName(name: string): boolean {
   return /^[a-zA-Z0-9_./-]+$/.test(trimmed);
 }
 
+/** P5: one repo of a ticket's session (a list of repos creates a hub). */
+export interface TicketRepo {
+  url: string;
+  base_branch: string;
+  /** Agent for this repo in the team; the ticket's agent if absent. */
+  agent?: string;
+}
+
+/**
+ * P5: how a ticket's run is laid out.
+ * - `single`: one repo, no hub (the P4 flow; the old one-repo tickets).
+ * - `hub`: an existing hub (`hub_url`), or a hub the run creates from `repos` (two or more).
+ */
+export type TicketMode = 'single' | 'hub';
+
 export interface Ticket {
   id: string;
   title: string;
   description?: string;
+  /** The single repo (mode `single`), or the first one of the session for display. */
   repo_url: string;
   base_branch: string;
+  /** P5: an existing hub (a repo with hub.toml) and its base. */
+  hub_url?: string | null;
+  hub_base?: string | null;
+  /** P5: the session's repos (old tickets read as a list of one). */
+  repos: TicketRepo[];
+  mode: TicketMode;
   target_branch: string;
   budget_usd: number;
   timeout_minutes: number;
@@ -58,8 +85,12 @@ export interface CreateTicketInput {
   id?: string;
   title: string;
   description?: string;
-  repo_url: string;
+  /** One of: repo_url (single repo), repos (list; two or more create a hub) or hub_url. */
+  repo_url?: string;
   base_branch?: string;
+  repos?: Array<{ url: string; base_branch?: string; agent?: string }>;
+  hub_url?: string;
+  hub_base?: string;
   target_branch?: string;
   budget_usd?: number;
   timeout_minutes?: number;
@@ -99,12 +130,59 @@ export interface Run {
   /** P4: the pull request opened for the run's branch. */
   pr_url?: string | null;
   pr_number?: number | null;
+  /** P5: the last hub analysis (see HubAnalysis), as stored. */
+  hub_analysis?: HubAnalysis | null;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;
   updated_at: string;
 }
 
+
+/** P5: one thing the hub misses for the ticket, with the fix bond-app can apply. */
+export interface HubGap {
+  id: string;
+  kind:
+    | 'repo_without_url'
+    | 'unsupported_url'
+    | 'repo_inaccessible'
+    | 'base_missing'
+    | 'agent_missing'
+    | 'hub_check'
+    | 'missing_repo';
+  /** The repo's name in hub.toml (or the proposed name for a missing one). */
+  repo?: string;
+  message: string;
+  /** What «Aprobar arreglos» does; null when only a person can fix it. */
+  fix: HubFix | null;
+}
+
+export type HubFix =
+  | { action: 'hub_add'; name: string; url: string; base_branch: string }
+  | { action: 'set_url'; name: string; url: string };
+
+export interface HubAnalysisRepo {
+  name: string;
+  path: string;
+  url: string | null;
+  base: string;
+  link: string;
+  agent?: string;
+}
+
+/** P5: what the run found before launching any repo agent. */
+export interface HubAnalysis {
+  status: 'ready' | 'gaps';
+  hub: string;
+  created: boolean;
+  repos: HubAnalysisRepo[];
+  gaps: HubGap[];
+  /** Notes that do not stop the run (e.g. the hub agent gave no usable answer). */
+  warnings: string[];
+  /** What the hub agent said, in short (or why it could not say anything). */
+  agent_summary: string | null;
+  checked_at: string;
+}
 
 export interface RunStateChangedPayload {
   run_id: string;
@@ -134,7 +212,7 @@ export interface OrchestratorEvent {
   id?: number;
   run_id: string;
   ticket_id: string;
-  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened';
+  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis';
   payload: RunStateChangedPayload | RunCostUpdatedPayload | AgentEventPayload | Record<string, unknown>;
   created_at: string;
 }

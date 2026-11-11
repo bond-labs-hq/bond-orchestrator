@@ -14,11 +14,14 @@ export class InvalidStateTransitionError extends Error {
 
 const VALID_TRANSITIONS: Record<RunState, ReadonlySet<RunState>> = {
   ready: new Set<RunState>(['queued', 'failed']),
-  queued: new Set<RunState>(['running', 'failed']),
+  // P5: hub tickets go through `analyzing` (hub mounted, gaps checked) before `running`.
+  queued: new Set<RunState>(['running', 'analyzing', 'failed']),
+  analyzing: new Set<RunState>(['running', 'blocked', 'failed']),
   running: new Set<RunState>(['verifying', 'failed', 'blocked']),
   // P4: verifying -> running when a verification fails under the limit (the agent retries).
   verifying: new Set<RunState>(['pr_ready', 'failed', 'blocked', 'running']),
-  blocked: new Set<RunState>(['running', 'failed']),
+  // P5: «Aprobar arreglos» takes a `hub_incomplete` run back to `analyzing`.
+  blocked: new Set<RunState>(['running', 'analyzing', 'failed']),
   pr_ready: new Set<RunState>([]),
   failed: new Set<RunState>([]),
 };

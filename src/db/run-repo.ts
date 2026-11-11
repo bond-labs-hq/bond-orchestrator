@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Run, RunState, FailureReason } from '../types.ts';
+import type { Run, RunState, FailureReason, HubAnalysis } from '../types.ts';
 
 export class RunRepository {
   private db: DatabaseSync;
@@ -55,7 +55,7 @@ export class RunRepository {
   listActive(): Run[] {
     const stmt = this.db.prepare(`
       SELECT * FROM runs
-      WHERE state IN ('ready', 'queued', 'running', 'verifying', 'blocked')
+      WHERE state IN ('ready', 'queued', 'analyzing', 'running', 'verifying', 'blocked')
       ORDER BY created_at ASC
     `);
     const rows = stmt.all() as unknown as Array<Record<string, unknown>>;
@@ -85,7 +85,7 @@ export class RunRepository {
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
         hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
-        verify_failures = ?, pr_url = ?, pr_number = ?,
+        verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -102,6 +102,7 @@ export class RunRepository {
       merged.verify_failures || 0,
       merged.pr_url || null,
       merged.pr_number || null,
+      merged.hub_analysis ? JSON.stringify(merged.hub_analysis) : null,
       merged.started_at || null,
       merged.finished_at || null,
       merged.updated_at,
@@ -136,7 +137,7 @@ export class RunRepository {
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
         hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
-        verify_failures = ?, pr_url = ?, pr_number = ?,
+        verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ? AND state = ?
     `);
@@ -153,6 +154,7 @@ export class RunRepository {
       merged.verify_failures || 0,
       merged.pr_url || null,
       merged.pr_number || null,
+      merged.hub_analysis ? JSON.stringify(merged.hub_analysis) : null,
       merged.started_at || null,
       merged.finished_at || null,
       merged.updated_at,
@@ -181,10 +183,21 @@ export class RunRepository {
       verify_failures: Number(row.verify_failures || 0),
       pr_url: row.pr_url ? String(row.pr_url) : undefined,
       pr_number: row.pr_number ? Number(row.pr_number) : undefined,
+      hub_analysis: parseAnalysis(row.hub_analysis),
       started_at: row.started_at ? String(row.started_at) : undefined,
       finished_at: row.finished_at ? String(row.finished_at) : undefined,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
     };
+  }
+}
+
+function parseAnalysis(raw: unknown): HubAnalysis | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(String(raw)) as HubAnalysis;
+    return parsed && typeof parsed === 'object' && Array.isArray(parsed.gaps) ? parsed : undefined;
+  } catch {
+    return undefined;
   }
 }

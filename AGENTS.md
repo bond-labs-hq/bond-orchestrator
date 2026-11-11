@@ -15,7 +15,7 @@ Supone una máquina de un solo usuario (D18): sin usuarios múltiples en el host
 - Chequeo de tipos: `npm run typecheck`
 - Pruebas unitarias: `npm test`
 - Pruebas del frontend de herdr-app (sin ventana; `herdr-app check` de cada mod): `npm run test:ui`
-- Pruebas de integración (requieren Docker, hc y la imagen `bond-app-runner:p3`): `npm run test:integration`
+- Pruebas de integración (requieren Docker, hc y la imagen `bond-app-runner:p5`): `npm run test:integration`
 - Instalar el layout y los mods en herdr-app: `npm run app:install` (con `HERDR_APP_HOME` apunta a otra home)
 
 ## Qué no hacer

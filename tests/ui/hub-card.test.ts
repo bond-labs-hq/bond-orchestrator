@@ -1,0 +1,72 @@
+// P5: the board's card for a hub ticket (its hub, repos and analysis; «Aprobar arreglos»).
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const modelPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'app', 'mods', 'bond-board', 'model.js');
+const model = await import(modelPath);
+
+const hubTicket = {
+  id: 't1', title: 'US', repo_url: 'https://github.com/o/hub.git', hub_url: 'https://github.com/o/hub.git',
+  mode: 'hub', repos: [], target_branch: 'feat/t1', status: 'blocked', agent: 'pi', budget_usd: 1, timeout_minutes: 20,
+};
+const analysis = {
+  status: 'gaps', hub: 'hub', created: false, warnings: ['w'], agent_summary: 'falta x', checked_at: 'now',
+  repos: [{ name: 'front', path: 'repos/front', url: 'u', base: 'main', link: 'submodule' }],
+  gaps: [
+    { id: 'g1', kind: 'missing_repo', repo: 'x', message: 'falta x', fix: { action: 'hub_add', name: 'x', url: 'https://github.com/o/x.git', base_branch: 'main' } },
+    { id: 'g2', kind: 'unsupported_url', repo: 'c', message: 'gitlab', fix: null },
+  ],
+};
+const run = (over = {}) => ({
+  id: 'r1', ticket_id: 't1', state: 'blocked', failure_reason: 'hub_incomplete', cost_usd: 0,
+  created_at: '2026-11-11T10:00:00Z', hub_analysis: analysis, ...over,
+});
+
+describe('P5 board: hub cards', () => {
+  it('a blocked hub run shows its hub, repos and gaps, and offers «Aprobar arreglos» (not the nudge)', () => {
+    const [card] = model.buildCards([hubTicket], [run()]);
+    assert.strictEqual(card.repo, 'hub o/hub · 1 repos');
+    assert.deepStrictEqual(card.hub.repos, ['front']);
+    assert.strictEqual(card.analysis.fixable, 1);
+    assert.deepStrictEqual(card.analysis.gaps.map((g: { fixable: boolean }) => g.fixable), [true, false]);
+    assert.strictEqual(card.canApprove, true);
+    assert.strictEqual(card.canNudge, false);
+    assert.strictEqual(card.status, 'blocked');
+  });
+
+  it('without a fixable gap there is nothing to approve', () => {
+    const only = { ...analysis, gaps: [analysis.gaps[1]] };
+    const [card] = model.buildCards([hubTicket], [run({ hub_analysis: only })]);
+    assert.strictEqual(card.canApprove, false);
+  });
+
+  it('an analyzing run sits in Running and says so; a running hub run is not delivered from the card yet', () => {
+    const [a] = model.buildCards([hubTicket], [run({ state: 'analyzing', failure_reason: null, hub_analysis: null })]);
+    assert.strictEqual(a.agentState, 'analizando el hub…');
+    const cols = model.groupByColumn([a]);
+    assert.strictEqual(cols.find((c: { id: string }) => c.id === 'running').cards.length, 1);
+    const [r] = model.buildCards([hubTicket], [run({ state: 'running', failure_reason: null, hc_terminal: 'bond-r1/t1' })]);
+    assert.strictEqual(r.canDeliver, false);
+    assert.strictEqual(r.canOpen, true);
+  });
+
+  it('a ticket that creates its hub shows its listed repos; a single-repo ticket is unchanged', () => {
+    const created = { ...hubTicket, hub_url: null, repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git' }] };
+    const [c] = model.buildCards([created], []);
+    assert.strictEqual(c.repo, 'hub nuevo · 2 repos');
+    assert.deepStrictEqual(c.hub.repos, ['a', 'b']);
+    const single = { ...hubTicket, hub_url: null, mode: 'single', repos: [{ url: 'https://github.com/o/a.git' }], repo_url: 'https://github.com/o/a.git' };
+    const [s] = model.buildCards([single], [run({ state: 'running', failure_reason: null, hub_analysis: null })]);
+    assert.strictEqual(s.hub, null);
+    assert.strictEqual(s.repo, 'o/a');
+    assert.strictEqual(s.canDeliver, true);
+  });
+
+  it('approving posts to the run\'s hub/approve endpoint', async () => {
+    const calls: Array<[string, unknown]> = [];
+    await model.approveHubFixes(async (p: string, o: unknown) => { calls.push([p, o]); return {}; }, 'r 1');
+    assert.deepStrictEqual(calls, [['/runs/r%201/hub/approve', { method: 'POST', body: {} }]]);
+  });
+});

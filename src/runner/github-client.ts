@@ -91,4 +91,11 @@ export class GitHubClient {
     const message = (created.data as { message?: string } | null)?.message || `HTTP ${created.status}`;
     throw new GitHubApiError(`GitHub refused the pull request: ${message}`, created.status);
   }
+
+  /** P5: whether the token can read `owner/repo` (to propose a url for a hub repo without one). */
+  async canReadRepo(token: string, owner: string, repo: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return false;
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}`);
+    return res.status === 200;
+  }
 }

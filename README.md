@@ -38,6 +38,41 @@ de hc termina; con código 0 empieza la entrega, con otro el run falla con
 4. **PR** con la API REST de GitHub desde el host (token solo en la cabecera), con el
    resumen del ticket; evento `run.pr_opened` y el ticket pasa a **PR Ready**.
 
+**Hub en cada run (P5, primera parte):** un ticket trabaja sobre un solo repo
+(`repo_url`, el flujo de P4), sobre una lista de repos (`repos: [{url, base_branch?}]`;
+con dos o más, el run **crea un hub** con `bond hub init`/`add`) o sobre un
+**hub que ya existe** (`hub_url` y `hub_base`, un repo con `hub.toml`). Los tickets
+antiguos se leen como lista de uno. En un run con hub:
+
+1. **Montaje:** se clona el hub (o se crea) en `/workspace/hub` y cada repo de su
+   `hub.toml` con la credencial de GitHub, un clon cada vez y siempre por stdin (D8). Un
+   submódulo se monta moviendo su clon a su ruta; un enlace, con un
+   `.bond/hub.local.toml` propio del contenedor que apunta a su clon.
+2. **Análisis** (estado `analyzing`, evento `hub.analysis`): comprobaciones fijas
+   (`bond hub sync --yes` y `bond hub check`; repos sin `url`, fuera de github.com o que
+   el token no puede leer; bases que no existen; agentes del equipo que no están en la
+   imagen) y después un agente de hub (el pi del ticket en modo `-p`, solo con
+   herramientas de lectura) que lee la historia, `AGENTS.md` y `docs/` y dice qué repos
+   faltan. Con huecos, el run pasa a **Blocked** (`hub_incomplete`) sin lanzar ningún
+   agente de repo, y la tarjeta enseña el análisis. **«Aprobar arreglos…»**
+   (`POST /runs/:id/hub/approve`) aplica los que tienen arreglo (`url` de un repo que no
+   la tenía, si el token puede leer `github.com/<dueño del hub>/<repo>`; `bond hub add`
+   de un repo que falta) en la rama del run del hub, los commitea allí y vuelve a
+   analizar. El agente de hub corre con `--no-approve` (ignora el `.pi` del hub, que aún
+   no es de confianza). `BOND_APP_ANALYSIS_COMMAND` sustituye el agente de hub (array JSON; el
+   prompt va al final) u `off` lo quita.
+3. **Equipo:** con el hub completo, la terminal de hc del run abre herdr (su TUI) y en
+   ella `bond team feat/<ticket> --yes --agent <agente del ticket>`: un worktree y un
+   agente por repo (todos del mismo tipo: un agente distinto por repo necesita un cambio
+   en bond), que reciben el
+   prompt del ticket (`bond team prompt`). «Abrir sesión» en la tarjeta enseña esa sesión
+   de herdr con los paneles de los agentes. La imagen trae la config de herdr sin el
+   asistente de primer arranque y pi confía en `/workspace` y en los worktrees, para que
+   nada se quede esperando una pregunta.
+
+Pendiente (segunda parte de P5): la entrega por repo (y del hub si cambió), que hoy se
+rechaza en un run con hub, y «Desbloquear» como instrucciones al agente de hub.
+
 Si el push o el PR fallan, el run pasa a Blocked con el motivo. En una tarjeta Blocked,
 «Desbloquear…» manda un mensaje al agente (se escribe en su terminal, o abre otra con el
 mensaje si el agente ya salió) y el run vuelve a Running (`POST /runs/:id/nudge`).
@@ -52,17 +87,18 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
 
 - herdr-app **0.1.12** o posterior y hc **0.1.17** o posterior en el host (las comprueba
   `npm run app:install`; el panel de ajustes las muestra).
-- La imagen del runner (`runner/Dockerfile`, etiqueta `bond-app-runner:p3`) fija hc
-  0.1.17 con su sha256, bond y pi. Para otra versión de hc, «Rebuild» acepta
-  `{"hc": "<versión>", "hc_sha256": "<sha256>"}` (de
-  `https://releases.herdr.dev/core/<versión>/manifest.json`); van siempre juntos.
+- La imagen del runner (`runner/Dockerfile`, etiqueta `bond-app-runner:p5`) fija hc
+  0.1.17 y herdr 0.9.3 con su sha256, bond y pi; sigue sin sshd ni puertos. Para otra
+  versión de hc, «Rebuild» acepta `{"hc": "<versión>", "hc_sha256": "<sha256>"}` (de
+  `https://releases.herdr.dev/core/<versión>/manifest.json`), y para herdr
+  `{"herdr": "v<versión>", "herdr_sha256": "<sha256>"}`; versión y checksum van juntos.
 - herdr-app y hc están en 0.1.x: tras cada actualización, `npm run app:install -- --check`.
 
 ## Arrancar
 
 ```sh
 npm ci --ignore-scripts
-DOCKER_BUILDKIT=0 docker build -t bond-app-runner:p3 runner/   # o «Rebuild» desde ajustes
+DOCKER_BUILDKIT=0 docker build -t bond-app-runner:p5 runner/   # o «Rebuild» desde ajustes
 npm start                                                       # orquestador en 127.0.0.1:3000
 npm run app:install -- --check                                  # layout y mods en ~/.config/herdr-app
 ```
@@ -84,8 +120,14 @@ en la terminal del run: sirve para probar sin un agente de pago.
 - `npm run test:ui` — frontend de herdr-app sin ventana: modelo del tablero, `herdr-app check`
   de cada mod y vista, layout e instalador contra un `HERDR_APP_HOME` temporal
 - `npm run test:integration` — con Docker y hc reales (sesión de hc propia en `/tmp/bhc-*`,
-  nunca la del usuario); necesita la imagen `bond-app-runner:p3`
+  nunca la del usuario); necesita la imagen `bond-app-runner:p5`
 - Entrega de extremo a extremo (P4): `BOND_APP_E2E_SANDBOX=<owner>/<repo privado de prueba>
   npm run test:integration`. Empuja ramas y abre PRs en ese repo con la sesión de `gh`
   del host, y al terminar cierra los PRs y borra las ramas. Usa pi con el proveedor
   propio `llamaswap` (0 USD) si está en `~/.pi/agent/models.json`. Nunca contra un repo real.
+- Hub de extremo a extremo (P5): `BOND_APP_E2E_HUB=<owner>/<hub privado de prueba>
+  npm run test:integration`. El hub de prueba lleva en `hub.toml` los repos privados
+  `bond-app-sandbox-2` (submódulo) y `bond-app-sandbox-3` (enlace con url), del mismo
+  dueño; el criterio 3 con agente nombra `bond-app-sandbox`. Monta un hub existente, crea
+  uno desde una lista y bloquea uno incompleto hasta «Aprobar arreglos», con pi en
+  `llamaswap` (0 USD). Solo empuja una rama temporal del hub, que borra al acabar.

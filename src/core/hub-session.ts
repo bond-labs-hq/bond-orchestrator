@@ -1,0 +1,462 @@
+/**
+ * P5: a run's hub inside its container (the I/O; the pure part is hub.ts).
+ *
+ * The GitHub token only ever travels on stdin of `docker exec` into `runner-clone` (D8),
+ * one clone at a time, as before. Every other step runs as `runner`, without the token:
+ * a submodule is mounted by moving its GitHub clone into place (so it keeps the real
+ * origin refs) and a symlinked repo by pointing the container's .bond/hub.local.toml at
+ * its clone; then `bond hub sync --yes` and `bond hub check --json` do the rest.
+ */
+import type { DockerClient } from '../runner/docker-client.ts';
+import type { HcClient } from '../runner/hc-client.ts';
+import {
+  CLONES_DIR,
+  HUB_DIR,
+  HubTomlError,
+  buildHubLocalToml,
+  githubParts,
+  parseHubToml,
+  repoNameFromUrl,
+  setRepoUrlInHubToml,
+  type HubProbe,
+  type HubToml,
+} from './hub.ts';
+import { isValidAgent, validateBranchName, validateGitHubUrl, type HubFix, type Ticket } from '../types.ts';
+
+export class HubMountError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HubMountError';
+  }
+}
+
+type ExecResult = { stdout: string; stderr: string; exitCode: number };
+
+const RUNNER_ENV = ['env', 'HOME=/home/runner', 'USER=runner', 'GIT_TERMINAL_PROMPT=0'];
+const MODEL_RE = /^[A-Za-z0-9_./:@-]{1,120}$/;
+/** Shell prefix: refuse when "$1" resolves (through symlinks) outside the hub. */
+const INSIDE_HUB = `case "$(realpath -m -- "$1")" in ${HUB_DIR}/*) ;; *) echo "outside the hub: $1" >&2; exit 9;; esac; `;
+
+function firstLine(text: string, max = 200): string {
+  const line = text.split('\n').map((l) => l.replace(/^runner-clone: (ERROR: |git: )?/, '').trim()).find(Boolean) ?? '';
+  return line.slice(0, max);
+}
+
+/** Single-quote a word for the herdr pane's shell. */
+function shq(word: string): string {
+  return `'${word.replace(/'/g, `'\\''`)}'`;
+}
+
+export interface MountResult {
+  hub: HubToml;
+  inaccessible: Record<string, string>;
+  missingBases: string[];
+}
+
+export class HubSession {
+  private docker: DockerClient;
+  private ctr: string;
+  /** Called after each repo is mounted (the orchestrator refreshes the run; review H3). */
+  onProgress: () => void = () => {};
+
+  constructor(docker: DockerClient, containerName: string) {
+    this.docker = docker;
+    this.ctr = containerName;
+  }
+
+  /** A command as `runner`, with its HOME (bond and git read their config from there). */
+  runner(cmd: string[], timeoutMs = 60_000): Promise<ExecResult> {
+    return this.docker.exec(this.ctr, [...RUNNER_ENV, ...cmd], 'runner', timeoutMs);
+  }
+
+  private async mustRunner(cmd: string[], what: string, timeoutMs = 60_000): Promise<string> {
+    const res = await this.runner(cmd, timeoutMs);
+    if (res.exitCode !== 0) {
+      throw new HubMountError(`${what} failed (exit ${res.exitCode}): ${firstLine(res.stderr || res.stdout)}`);
+    }
+    return res.stdout;
+  }
+
+  /** Write a file as runner from stdin (never a secret). */
+  private async writeFile(path: string, content: string): Promise<void> {
+    // Review L2: the hub is untrusted; a symlink it commits must not redirect the write.
+    const res = await this.docker.injectStdin(this.ctr, ['sh', '-c', `${INSIDE_HUB}cat > "$1"`, '--', path], content, 'runner');
+    if (res.exitCode !== 0) throw new HubMountError(`writing ${path} failed: ${firstLine(res.stderr)}`);
+  }
+
+  /** `runner-clone` with the token on stdin (D8). Returns null or the short failure. */
+  private async clone(url: string, dest: string, token: string): Promise<string | null> {
+    const res = await this.docker.injectStdin(
+      this.ctr,
+      ['sh', '-c', 'if [ "$1" = "--" ]; then shift; fi; exec runner-clone "$@"', '--', '--', url, dest],
+      `${token}\n`,
+      undefined,
+      180_000
+    );
+    if (res.exitCode === 0) return null;
+    const detail = (res.stderr || res.stdout).split(token).join('***');
+    const gitLine = detail.split('\n').find((l) => l.startsWith('runner-clone: git:'));
+    return firstLine(gitLine || detail) || `exit ${res.exitCode}`;
+  }
+
+  /** Git identity for the commits bond (hub init) and bond-app (fixes) make in the hub. */
+  async prepare(login: string | undefined): Promise<void> {
+    const name = login || 'bond-app';
+    const email = login ? `${login}@users.noreply.github.com` : 'bond-app@localhost';
+    await this.mustRunner(['git', 'config', '--global', 'user.name', name], 'git config');
+    await this.mustRunner(['git', 'config', '--global', 'user.email', email], 'git config');
+    await this.mustRunner(['git', 'config', '--global', 'init.defaultBranch', 'main'], 'git config');
+    await this.mustRunner(['mkdir', '-p', CLONES_DIR], 'mkdir');
+  }
+
+  async readHubToml(): Promise<HubToml> {
+    const res = await this.runner(['cat', `${HUB_DIR}/hub.toml`]);
+    if (res.exitCode !== 0) throw new HubMountError('the hub has no hub.toml: it is not a bond hub');
+    try {
+      return parseHubToml(res.stdout);
+    } catch (err) {
+      throw new HubMountError((err as HubTomlError).message);
+    }
+  }
+
+  /**
+   * Clone an existing hub on its base and mount its repos. Repos without a GitHub url, or
+   * that the token cannot read, are left out and reported (the analysis turns them into
+   * gaps): the mount itself only fails if the hub cannot be cloned or read.
+   */
+  async mountExisting(hubUrl: string, hubBase: string, token: string): Promise<MountResult> {
+    const err = await this.clone(hubUrl, HUB_DIR, token);
+    if (err) throw new HubMountError(`the hub ${hubUrl} could not be cloned: ${err}`);
+    const hasBase = await this.runner(['git', '-C', HUB_DIR, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${hubBase}`]);
+    if (hasBase.exitCode !== 0) throw new HubMountError(`the hub has no base branch '${hubBase}'`);
+    await this.mustRunner(['git', '-C', HUB_DIR, 'checkout', '-q', '-B', hubBase, `origin/${hubBase}`], 'hub checkout');
+    const hub = await this.readHubToml();
+    return this.mountRepos(hub, token);
+  }
+
+  /** Clone each repo of hub.toml and put it where hub.toml says. */
+  async mountRepos(hub: HubToml, token: string, only?: Set<string>): Promise<MountResult> {
+    const inaccessible: Record<string, string> = {};
+    const missingBases: string[] = [];
+    const sources: Array<{ name: string; source: string }> = [];
+    for (const r of hub.repos) {
+      if (r.link === 'symlink' && r.url && validateGitHubUrl(r.url)) {
+        sources.push({ name: r.name, source: `${CLONES_DIR}/${r.name}` });
+      }
+      if (only && !only.has(r.name)) continue;
+      if (!r.url || !validateGitHubUrl(r.url)) continue;
+      const clonePath = `${CLONES_DIR}/${r.name}`;
+      const failure = await this.clone(r.url, clonePath, token);
+      if (failure) {
+        inaccessible[r.name] = failure;
+        continue;
+      }
+      const base = await this.runner(['git', '-C', clonePath, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${r.base}`]);
+      if (base.exitCode !== 0) {
+        missingBases.push(r.name);
+      } else {
+        await this.mustRunner(['git', '-C', clonePath, 'checkout', '-q', '-B', r.base, `origin/${r.base}`], `checkout of ${r.name}`);
+      }
+      if (r.link !== 'symlink') {
+        await this.placeSubmodule(r.path, clonePath, r.name);
+      }
+      this.onProgress();
+    }
+    if (sources.length > 0) {
+      await this.mustRunner(['mkdir', '-p', `${HUB_DIR}/.bond`], 'mkdir');
+      await this.writeFile(`${HUB_DIR}/.bond/hub.local.toml`, buildHubLocalToml(sources));
+    }
+    return { hub, inaccessible, missingBases };
+  }
+
+  /**
+   * A submodule from its GitHub clone: moved into its path (it keeps origin's refs), at
+   * the commit the hub pins, then initialised and absorbed like `git submodule update`.
+   */
+  private async placeSubmodule(subPath: string, clonePath: string, name: string): Promise<void> {
+    const target = `${HUB_DIR}/${subPath}`;
+    const pinned = await this.runner(['git', '-C', HUB_DIR, 'ls-tree', 'HEAD', '--', subPath]);
+    const sha = /^160000 commit ([0-9a-f]{40})\t/.exec(pinned.stdout)?.[1];
+    await this.mustRunner(['sh', '-c', `${INSIDE_HUB}rmdir "$1" 2>/dev/null; mkdir -p "$(dirname "$1")" && mv "$2" "$1"`, '--', target, clonePath], `placing ${name}`);
+    if (sha) {
+      // The hub pins a commit; if it is not on GitHub the repo stays on its base.
+      await this.runner(['git', '-C', target, 'checkout', '-q', '--detach', sha]);
+    }
+    await this.runner(['git', '-C', HUB_DIR, 'submodule', 'init', '--', subPath]);
+    await this.runner(['git', '-C', HUB_DIR, 'submodule', 'absorbgitdirs', '--', subPath]);
+  }
+
+  /**
+   * Create a hub from the ticket's repos: each one cloned and added as a symlink with its
+   * url (from origin) and base in hub.toml, and the hub's first commit made by bond.
+   */
+  async createHub(ticket: Ticket, token: string): Promise<MountResult> {
+    const inaccessible: Record<string, string> = {};
+    const missingBases: string[] = [];
+    await this.mustRunner(['mkdir', '-p', HUB_DIR], 'mkdir');
+    await this.mustRunner(['git', 'init', '-q', '-b', 'main', HUB_DIR], 'git init');
+    await this.mustRunner(['sh', '-c', `cd ${HUB_DIR} && bond hub init . --yes --name "$1" </dev/null`, '--', hubNameFor(ticket)], 'bond hub init', 180_000);
+    for (const r of ticket.repos) {
+      const name = repoNameFromUrl(r.url);
+      const clonePath = `${CLONES_DIR}/${name}`;
+      const failure = await this.clone(r.url, clonePath, token);
+      if (failure) {
+        inaccessible[name] = failure;
+        continue;
+      }
+      const base = await this.runner(['git', '-C', clonePath, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${r.base_branch}`]);
+      if (base.exitCode !== 0) {
+        missingBases.push(name);
+        continue;
+      }
+      await this.mustRunner(['git', '-C', clonePath, 'checkout', '-q', '-B', r.base_branch, `origin/${r.base_branch}`], `checkout of ${name}`);
+      await this.hubAdd(clonePath, name, r.base_branch, r.agent);
+      this.onProgress();
+    }
+    await this.commitHub('bond-app: create the hub of this run');
+    const hub = await this.readHubToml();
+    // A repo that could not be cloned is not in hub.toml: list it so the analysis says so.
+    for (const name of Object.keys(inaccessible).concat(missingBases)) {
+      const r = ticket.repos.find((t) => repoNameFromUrl(t.url) === name)!;
+      if (!hub.repos.some((h) => h.name === name)) {
+        hub.repos.push({ name, path: `repos/${name}`, url: r.url, base: r.base_branch, link: 'symlink' });
+      }
+    }
+    return { hub, inaccessible, missingBases };
+  }
+
+  private async hubAdd(clonePath: string, name: string, base: string, agent?: string): Promise<void> {
+    const args = ['bond', 'hub', 'add', clonePath, '--yes', '--name', name, '--base', base, '--link', 'symlink'];
+    if (agent && isValidAgent(agent)) args.push('--agent', agent);
+    await this.mustRunner(['sh', '-c', `cd ${HUB_DIR} && exec "$@" </dev/null`, '--', ...args], `bond hub add ${name}`, 180_000);
+  }
+
+  /** Commit whatever changed in the hub (nothing to commit is fine). */
+  async commitHub(message: string): Promise<boolean> {
+    await this.mustRunner(['git', '-C', HUB_DIR, 'add', '-A'], 'git add');
+    const staged = await this.runner(['git', '-C', HUB_DIR, 'diff', '--cached', '--quiet']);
+    if (staged.exitCode === 0) return false;
+    await this.mustRunner(['git', '-C', HUB_DIR, 'commit', '-q', '-m', message], 'git commit');
+    return true;
+  }
+
+  /** `bond hub sync --yes`; its failure becomes a check failure, not a mount error. */
+  async sync(): Promise<string | null> {
+    const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && bond hub sync --yes </dev/null`], 180_000);
+    return res.exitCode === 0 ? null : firstLine(res.stderr || res.stdout) || `exit ${res.exitCode}`;
+  }
+
+  /**
+   * `bond hub check --json`: failures as `repo: check: detail`. The `agentes` check looks at
+   * every agent a repo's bond.toml lists, but a run only starts the team's agents (checked
+   * apart, in the image): those failures are warnings.
+   */
+  async check(): Promise<{ failures: string[]; warnings: string[] }> {
+    const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && bond hub check --json </dev/null`], 120_000);
+    const failures: string[] = [];
+    const warnings: string[] = [];
+    let parsed: { repos?: Array<{ repo?: string; checks?: Array<{ check?: string; level?: string; detail?: string }> }> };
+    try {
+      parsed = JSON.parse(res.stdout);
+    } catch {
+      return { failures: [`bond hub check gave no JSON (exit ${res.exitCode}): ${firstLine(res.stderr)}`], warnings };
+    }
+    for (const repo of parsed.repos ?? []) {
+      for (const c of repo.checks ?? []) {
+        if (c.level !== 'fail') continue;
+        const text = `${repo.repo}: ${c.check}${c.detail ? `: ${c.detail}` : ''}`;
+        if (c.check === 'agentes') warnings.push(`bond hub check: ${text}`);
+        else failures.push(text);
+      }
+    }
+    return { failures, warnings };
+  }
+
+  /** Agents not installed in the image (`command -v`). */
+  async missingAgents(agents: string[]): Promise<string[]> {
+    const missing: string[] = [];
+    for (const a of agents) {
+      if (!isValidAgent(a)) continue;
+      const res = await this.runner(['sh', '-c', 'command -v "$1" >/dev/null', '--', a]);
+      if (res.exitCode !== 0) missing.push(a);
+    }
+    return missing;
+  }
+
+  /**
+   * The hub agent: the given command (the prompt as its last argument) in the hub, as
+   * runner, bounded by `timeout` inside the container too.
+   */
+  async runAgent(argv: string[], prompt: string, timeoutMs: number): Promise<ExecResult> {
+    const secs = Math.max(1, Math.floor(timeoutMs / 1000));
+    return this.docker.exec(
+      this.ctr,
+      [...RUNNER_ENV, 'sh', '-c', `cd ${HUB_DIR} && exec timeout -k 5 "$0" "$@" </dev/null`, String(secs), ...argv, prompt],
+      'runner',
+      timeoutMs + 15_000
+    );
+  }
+
+  /** Create or move to the run's branch in the hub (the fixes and the team go there). */
+  async checkoutBranch(branch: string): Promise<void> {
+    if (!validateBranchName(branch)) throw new HubMountError(`Invalid branch '${branch}'`);
+    await this.mustRunner(['git', '-C', HUB_DIR, 'checkout', '-q', '-B', branch], 'hub branch');
+  }
+
+  /**
+   * «Aprobar arreglos»: apply the fixes on the hub's run branch and commit them. Each fix
+   * that cannot be applied is returned with its reason; the rest are committed.
+   */
+  async applyFixes(fixes: HubFix[], branch: string, token: string): Promise<{ applied: string[]; failed: string[] }> {
+    await this.checkoutBranch(branch);
+    const applied: string[] = [];
+    const failed: string[] = [];
+    for (const fix of fixes) {
+      if (fix.action === 'set_url') {
+        const hubToml = await this.runner(['cat', `${HUB_DIR}/hub.toml`]);
+        let text: string;
+        try {
+          text = setRepoUrlInHubToml(hubToml.stdout, fix.name, fix.url);
+        } catch (err) {
+          failed.push(`${fix.name}: ${(err as Error).message}`);
+          continue;
+        }
+        await this.writeFile(`${HUB_DIR}/hub.toml`, text);
+        const hub = await this.readHubToml();
+        const res = await this.mountRepos(hub, token, new Set([fix.name]));
+        if (res.inaccessible[fix.name]) failed.push(`${fix.name}: ${res.inaccessible[fix.name]}`);
+        else applied.push(`url de ${fix.name}: ${fix.url}`);
+      } else {
+        const clonePath = `${CLONES_DIR}/${fix.name}`;
+        const failure = await this.clone(fix.url, clonePath, token);
+        if (failure) {
+          failed.push(`${fix.name}: ${failure}`);
+          continue;
+        }
+        const head = await this.runner(['git', '-C', clonePath, 'symbolic-ref', '--short', 'HEAD']);
+        const base = head.exitCode === 0 && validateBranchName(head.stdout.trim()) ? head.stdout.trim() : fix.base_branch;
+        try {
+          await this.hubAdd(clonePath, fix.name, base);
+          applied.push(`bond hub add ${fix.url}`);
+        } catch (err) {
+          failed.push(`${fix.name}: ${(err as Error).message}`);
+        }
+      }
+    }
+    if (applied.length > 0) await this.commitHub(`bond-app: complete the hub for this run\n\n${applied.map((a) => `- ${a}`).join('\n')}`);
+    return { applied, failed };
+  }
+
+  /** The panes of the run's herdr server, or null while it is not up. */
+  async herdrPanes(): Promise<string[] | null> {
+    const res = await this.runner(['herdr', 'pane', 'list'], 15_000);
+    if (res.exitCode !== 0) return null;
+    try {
+      const parsed = JSON.parse(res.stdout) as { result?: { panes?: Array<{ pane_id?: string }> } };
+      return (parsed.result?.panes ?? []).map((p) => String(p.pane_id ?? '')).filter(Boolean);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Start the team: herdr's TUI in an hc terminal of the run (the session the card opens),
+   * then `bond team <branch> --yes` in its first pane, and the ticket's prompt to every
+   * agent of the branch. Returns the hc terminal's address.
+   */
+  async launchTeam(
+    hc: HcClient,
+    machine: string,
+    ticket: Ticket,
+    opts: { waitMs?: number; pollMs?: number } = {}
+  ): Promise<string> {
+    const waitMs = opts.waitMs ?? 120_000;
+    const pollMs = opts.pollMs ?? 1000;
+    const branch = ticket.target_branch;
+    if (!validateBranchName(branch)) throw new HubMountError(`Invalid branch '${branch}'`);
+    const terminal = await hc.startTerminal(machine, ['herdr'], HUB_DIR, 'team');
+    const deadline = Date.now() + waitMs;
+    let panes: string[] | null = null;
+    while (Date.now() < deadline) {
+      panes = await this.herdrPanes();
+      if (panes && panes.length > 0) break;
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+    if (!panes || panes.length === 0) throw new HubMountError('herdr did not start in the run');
+    const pane = panes[0];
+
+    const words = ['bond', 'team', branch, '--yes'];
+    // Review M4: bond team in a hub takes one agent for the whole branch (--agent); per-repo
+    // agents would need a change in bond. The ticket's agent is the team's.
+    if (!isValidAgent(ticket.agent)) throw new HubMountError(`Invalid agent '${ticket.agent}'`);
+    words.push('--agent', ticket.agent);
+    if (ticket.agent === 'pi' && ticket.model) {
+      if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
+      words.push('--', '--model', ticket.model);
+    }
+    const marker = 'BOND_APP_TEAM_EXIT';
+    const line = `cd ${HUB_DIR} && ${words.map(shq).join(' ')}; echo ${marker}=$?`;
+    const run = await this.runner(['herdr', 'pane', 'run', pane, line], 15_000);
+    if (run.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(run.stderr || run.stdout)}`);
+    let exit: number | null = null;
+    while (Date.now() < deadline) {
+      const out = await this.runner(['herdr', 'pane', 'read', pane], 15_000);
+      const m = new RegExp(`^${marker}=(\\d+)`, 'm').exec(out.stdout);
+      if (m) {
+        exit = Number(m[1]);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+    if (exit === null) throw new HubMountError('bond team did not finish opening the team');
+    if (exit !== 0) throw new HubMountError(`bond team failed (exit ${exit}); open the run's session to see why`);
+
+    const story = [ticket.title, ticket.description ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
+    // Review L3: bond team prompt has no end of options; the task never starts with '-'.
+    const prompt = story.trim() ? `Ticket: ${story}` : '';
+    if (prompt) {
+      let last = '';
+      while (Date.now() < deadline) {
+        const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && exec bond team prompt "$@" </dev/null`, '--', branch, prompt, '--no-record'], 60_000);
+        if (res.exitCode === 0) {
+          last = '';
+          break;
+        }
+        last = firstLine(res.stderr || res.stdout);
+        await new Promise((r) => setTimeout(r, pollMs * 2));
+      }
+      if (last) throw new HubMountError(`bond team prompt failed: ${last}`);
+    }
+    return terminal;
+  }
+}
+
+/** The hub name for a created hub: the ticket id, safe for paths. */
+export function hubNameFor(ticket: Ticket): string {
+  return `hub-${ticket.id}`.replace(/[^A-Za-z0-9_.-]/g, '-').slice(0, 64);
+}
+
+/**
+ * A URL for a repo without one: the same owner as the hub (or as the ticket's first
+ * repo), if the token can read it. `canRead` asks GitHub.
+ */
+export async function proposeUrls(
+  hub: HubToml,
+  ticket: Ticket,
+  canRead: (owner: string, repo: string) => Promise<boolean>
+): Promise<Record<string, string>> {
+  const owner = githubParts(ticket.hub_url || ticket.repo_url)?.owner;
+  const out: Record<string, string> = {};
+  if (!owner) return out;
+  for (const r of hub.repos) {
+    if (r.url) continue;
+    try {
+      if (await canRead(owner, r.name)) out[r.name] = `https://github.com/${owner}/${r.name}.git`;
+    } catch {
+      // no proposal: a person fills the url in
+    }
+  }
+  return out;
+}
+
+export type { HubProbe };

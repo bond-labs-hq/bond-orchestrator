@@ -4,7 +4,7 @@
 /** Board columns, in order: label and the ticket statuses each one shows. */
 export const COLUMNS = [
   { id: "ready", label: "Ready", states: ["ready"] },
-  { id: "running", label: "Running", states: ["queued", "running"] },
+  { id: "running", label: "Running", states: ["queued", "analyzing", "running"] },
   { id: "verifying", label: "Verifying", states: ["verifying"] },
   { id: "pr_ready", label: "PR Ready", states: ["pr_ready"] },
   { id: "blocked", label: "Blocked", states: ["blocked"] },
@@ -12,7 +12,7 @@ export const COLUMNS = [
 ];
 
 /** Run states that hold a container (and an hc session once running). */
-export const ACTIVE_STATES = ["queued", "running", "verifying", "blocked"];
+export const ACTIVE_STATES = ["queued", "analyzing", "running", "verifying", "blocked"];
 
 /** How often the board polls the API (P3 criterion 2: at most 5 s). */
 export const POLL_MS = 3000;
@@ -21,6 +21,36 @@ export const POLL_MS = 3000;
 export function shortRepo(url) {
   const m = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(String(url ?? ""));
   return m ? m[1] : String(url ?? "");
+}
+
+/**
+ * P5: where a ticket works, for the card: its hub (existing, or one the run creates from
+ * its repos) and the session's repos (from the run's analysis once there is one).
+ */
+export function hubInfo(ticket, run) {
+  const analysis = run?.hub_analysis ?? null;
+  const hubMode = Boolean(ticket?.hub_url) || (ticket?.repos ?? []).length >= 2 || ticket?.mode === "hub";
+  if (!hubMode) return null;
+  const repos = analysis?.repos?.length
+    ? analysis.repos.map((r) => r.name)
+    : (ticket.repos ?? []).map((r) => shortRepo(r.url).split("/").pop());
+  return {
+    label: ticket.hub_url ? `hub ${shortRepo(ticket.hub_url)}` : "hub nuevo",
+    repos,
+  };
+}
+
+/** P5: the hub analysis for the card: status, gaps (with their fix) and notes. */
+export function analysisInfo(run) {
+  const a = run?.hub_analysis;
+  if (!a || !Array.isArray(a.gaps)) return null;
+  return {
+    status: a.status,
+    gaps: a.gaps.map((g) => ({ id: g.id, message: g.message, fixable: Boolean(g.fix) })),
+    fixable: a.gaps.filter((g) => g.fix).length,
+    warnings: Array.isArray(a.warnings) ? a.warnings : [],
+    summary: a.agent_summary ?? null,
+  };
 }
 
 /** "1 h 02 min", "4 min 05 s", "12 s" from milliseconds. */
@@ -60,10 +90,15 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
     const endedAt = run?.finished_at ? Date.parse(run.finished_at) : now;
     const terminal = active && run.hc_terminal ? run.hc_terminal : null;
     const hcInfo = terminal ? agentStatus[terminal] ?? null : null;
+    const hub = hubInfo(t, run);
+    const analysis = analysisInfo(run);
+    const hubBlocked = Boolean(run && run.state === "blocked" && run.failure_reason === "hub_incomplete");
     return {
       id: t.id,
       title: t.title,
-      repo: shortRepo(t.repo_url),
+      repo: hub ? `${hub.label} · ${hub.repos.length} repos` : shortRepo(t.repo_url),
+      hub,
+      analysis,
       branch: t.target_branch || `feat/${t.id}`,
       agent: t.agent || "pi",
       status,
@@ -81,8 +116,10 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       canOpen: Boolean(terminal) && run.state !== "queued",
       // P4: delivery, blocked runs and the PR.
       verifyFailures: Number(run?.verify_failures || 0),
-      canDeliver: Boolean(run && run.state === "running"),
-      canNudge: Boolean(run && run.state === "blocked"),
+      // P5: a hub run's delivery per repo is not there yet; its gaps are approved, not nudged.
+      canDeliver: Boolean(run && run.state === "running" && !hub),
+      canNudge: Boolean(run && run.state === "blocked" && !hubBlocked),
+      canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
       prUrl: run?.pr_url ?? null,
       prNumber: run?.pr_number ?? null,
     };
@@ -117,6 +154,7 @@ export function agentStateLabel(run, hcInfo) {
   if (hcInfo?.state === "finished") return "agente: terminó";
   if (hcInfo?.state === "live") return "agente: vivo (sin estado)";
   if (run.state === "queued") return "arrancando…";
+  if (run.state === "analyzing") return "analizando el hub…";
   return `run: ${run.state}`;
 }
 
@@ -174,6 +212,11 @@ export async function nudgeRun(api, runId, message) {
   const text = String(message ?? "").trim();
   if (!text) throw new Error("Escribe qué le dices al agente");
   return api(`/runs/${encodeURIComponent(runId)}/nudge`, { method: "POST", body: { message: text } });
+}
+
+/** P5 «Aprobar arreglos»: apply the analysis' fixes in the hub and analyse again. */
+export async function approveHubFixes(api, runId) {
+  return api(`/runs/${encodeURIComponent(runId)}/hub/approve`, { method: "POST", body: {} });
 }
 
 /** "Estimated cost" shown before launching: the run's budget cap and timeout. */

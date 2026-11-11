@@ -42,6 +42,9 @@ export function initDatabase(dbPath: string): DatabaseSync {
       model TEXT,
       prompt TEXT,
       verify_commands TEXT,
+      hub_url TEXT,
+      hub_base TEXT,
+      repos TEXT,
       status TEXT NOT NULL DEFAULT 'ready',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -61,6 +64,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       verify_failures INTEGER NOT NULL DEFAULT 0,
       pr_url TEXT,
       pr_number INTEGER,
+      hub_analysis TEXT,
       started_at TEXT,
       finished_at TEXT,
       created_at TEXT NOT NULL,
@@ -132,9 +136,16 @@ export function initDatabase(dbPath: string): DatabaseSync {
   }
   if (!colNames.has('pr_url')) db.exec('ALTER TABLE runs ADD COLUMN pr_url TEXT;');
   if (!colNames.has('pr_number')) db.exec('ALTER TABLE runs ADD COLUMN pr_number INTEGER;');
+  // P5: the hub analysis of a run.
+  if (!colNames.has('hub_analysis')) db.exec('ALTER TABLE runs ADD COLUMN hub_analysis TEXT;');
   const ticketCols = db.prepare('PRAGMA table_info(tickets)').all() as unknown as Array<{ name: string }>;
   if (!ticketCols.some((c) => c.name === 'verify_commands')) {
     db.exec('ALTER TABLE tickets ADD COLUMN verify_commands TEXT;');
+  }
+  // P5: a ticket points at an existing hub or lists its repos. Old one-repo tickets keep
+  // `repos` NULL and read as a list of one (repo_url, base_branch): nothing to rewrite.
+  for (const col of ['hub_url', 'hub_base', 'repos']) {
+    if (!ticketCols.some((c) => c.name === col)) db.exec(`ALTER TABLE tickets ADD COLUMN ${col} TEXT;`);
   }
 
   return db;

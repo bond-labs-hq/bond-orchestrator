@@ -7,7 +7,10 @@
 // the PR; a Blocked card shows why and offers «Desbloquear…», a message to the agent
 // (nudge) that puts the run back to running; a PR Ready card links its PR.
 //
-// Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge", ... }
+// P5: a hub ticket's card shows its hub and repos, and the hub analysis; a run blocked by
+// an incomplete hub offers «Aprobar arreglos…», which applies the proposed fixes.
+//
+// Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge" | "approve", ... }
 // when this mod is opened as a dialog by the board itself.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
@@ -15,7 +18,7 @@ import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared
 import { api, hcGet, apiUrl } from "./api.js";
 import {
   POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
-  deliverRun, nudgeRun,
+  deliverRun, nudgeRun, approveHubFixes,
 } from "./model.js";
 
 const REFRESH_KEY = "bond.board.refresh";
@@ -42,7 +45,7 @@ export default class BondBoard extends View {
       });
       return;
     }
-    if (this.view === "cancel" || this.view === "deliver") return;
+    if (this.view === "cancel" || this.view === "deliver" || this.view === "approve") return;
     if (this.view === "nudge") {
       this.message = TextareaState.new({ placeholder: "qué le dices al agente (llega a su terminal)" });
       return;
@@ -151,6 +154,27 @@ export default class BondBoard extends View {
     });
   }
 
+  approve(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await approveHubFixes(api, p.runId);
+        const failed = res?.failed?.length ? ` · ${res.failed.length} sin aplicar` : "";
+        notify({ title: "Arreglos aplicados", body: `${p.title}: se vuelve a analizar el hub${failed}`, level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
   nudge(cx) {
     if (this.busy) return;
     const p = props();
@@ -208,6 +232,13 @@ export default class BondBoard extends View {
     });
   }
 
+  openApprove(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 520,
+      props: { view: "approve", runId: card.run.id, title: card.title, gaps: card.analysis?.gaps ?? [] },
+    });
+  }
+
   openPr(card) {
     if (!card.prUrl) return;
     exec("xdg-open", [card.prUrl]).catch(() => {
@@ -261,6 +292,8 @@ export default class BondBoard extends View {
         .when(Boolean(time), (el) => el.child(div().child(time))))
       .when(Boolean(card.failureReason) && (card.status === "failed" || card.status === "blocked"),
         (el) => el.child(div().text_size(11).text_color(t.blocked).child(`motivo: ${card.failureReason}`)))
+      .when(Boolean(card.hub), (el) => el.child(dim(`repos: ${card.hub.repos.join(", ") || "?"}`)))
+      .when(Boolean(card.analysis), (el) => el.child(this.analysisBlock(card.analysis)))
       .when(card.verifyFailures > 0 && card.status !== "pr_ready",
         (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
       .when(Boolean(card.prUrl), (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
@@ -268,9 +301,23 @@ export default class BondBoard extends View {
         .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
         .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card))))
         .when(card.canNudge, (el) => el.child(this.button(`nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card))))
+        .when(card.canApprove, (el) => el.child(this.button(`approve-${card.id}`, "Aprobar arreglos…", "primary", () => this.openApprove(card))))
         .when(Boolean(card.prUrl), (el) => el.child(this.button(`pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card))))
         .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
         .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", () => this.openSession(card)))));
+  }
+
+  analysisBlock(a) {
+    const t = theme();
+    const line = (text, color) => div().text_size(11).text_color(color).child(text);
+    const head = a.status === "ready"
+      ? line("análisis del hub: listo", t.muted)
+      : line(`análisis del hub: ${a.gaps.length} ${a.gaps.length === 1 ? "hueco" : "huecos"} (${a.fixable} con arreglo)`, t.blocked);
+    return v_flex().gap(1)
+      .child(head)
+      .children(a.gaps.slice(0, 6).map((g) => line(`${g.fixable ? "◆" : "◇"} ${g.message}`, t.foreground)))
+      .when(Boolean(a.summary), (el) => el.child(line(`agente de hub: ${a.summary}`, t.dim)))
+      .children(a.warnings.slice(0, 3).map((w) => line(`! ${w}`, t.dim)));
   }
 
   renderBoard() {
@@ -339,6 +386,17 @@ export default class BondBoard extends View {
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
         this.button("dlg-deliver", this.busy ? "Entregando…" : "Entregar", "primary", (cx) => this.deliver(cx)),
+      ]);
+    }
+    if (this.view === "approve") {
+      const gaps = p.gaps ?? [];
+      return this.renderDialog(`Aprobar arreglos de «${p.title ?? ""}»`, [
+        div().text_size(12.5).text_color(t.muted).child("Se aplican en la rama del run del hub (se commitean allí) y el hub se vuelve a analizar; si queda completo, arranca el equipo."),
+        ...gaps.map((g) => div().text_size(11.5).text_color(g.fixable ? t.foreground : t.dim)
+          .child(`${g.fixable ? "◆ se arregla:" : "◇ a mano:"} ${g.message}`)),
+      ], [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-approve", this.busy ? "Aplicando…" : "Aprobar arreglos", "primary", (cx) => this.approve(cx)),
       ]);
     }
     if (this.view === "nudge") {

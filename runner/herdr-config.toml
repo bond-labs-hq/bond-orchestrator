@@ -1,0 +1,5 @@
+# bond-app runner (P5): no first-run assistant in the run's herdr.
+onboarding = false
+
+[ui.toast]
+delivery = "off"

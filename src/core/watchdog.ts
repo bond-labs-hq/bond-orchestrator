@@ -48,10 +48,11 @@ export class Watchdog {
 
     try {
       const run = this.runRepo.get(runId);
-      // H4: Check running, verifying, queued and blocked runs
+      // H4: Check running, verifying, queued and blocked runs (P5: and analyzing)
       if (
         !run ||
         (run.state !== 'running' &&
+          run.state !== 'analyzing' &&
           run.state !== 'verifying' &&
           run.state !== 'queued' &&
           run.state !== 'blocked')

@@ -30,6 +30,24 @@ export interface AppConfig {
   maxVerifyFailures: number;
   /** P4: time limit of each verify command. */
   verifyTimeoutMs: number;
+  /**
+   * P5: the hub agent of the analysis. Null: the ticket's pi in print mode with read-only
+   * tools. BOND_APP_ANALYSIS_COMMAND (JSON array; the prompt goes last) overrides it, and
+   * "off" leaves only the fixed checks.
+   */
+  analysisCommand: string[] | 'off' | null;
+  /** P5: time limit of the hub agent's answer. */
+  analysisTimeoutMs: number;
+}
+
+export function parseAnalysisCommand(raw: string | undefined): string[] | 'off' | null {
+  if (!raw) return null;
+  if (raw.trim() === 'off') return 'off';
+  try {
+    return parseAgentCommand(raw);
+  } catch {
+    throw new Error('BOND_APP_ANALYSIS_COMMAND must be "off" or a non-empty JSON array of strings');
+  }
 }
 
 export function parseAgentCommand(raw: string | undefined): string[] | null {
@@ -100,7 +118,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     host,
     dataDir,
     dbPath,
-    runnerImage: process.env.RUNNER_IMAGE || 'bond-app-runner:p3',
+    runnerImage: process.env.RUNNER_IMAGE || 'bond-app-runner:p5',
     network: process.env.RUNNER_NETWORK || 'bridge',
     defaultTimeoutMinutes: 20,
     defaultBudgetUsd: 1.0,
@@ -115,6 +133,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     agentCommand: parseAgentCommand(process.env.BOND_APP_AGENT_COMMAND),
     maxVerifyFailures: Math.max(1, parseInt(process.env.BOND_APP_MAX_VERIFY_FAILURES || '3', 10) || 3),
     verifyTimeoutMs: 10 * 60 * 1000,
+    analysisCommand: parseAnalysisCommand(process.env.BOND_APP_ANALYSIS_COMMAND),
+    analysisTimeoutMs: 5 * 60 * 1000,
     ...overrides,
   };
 }

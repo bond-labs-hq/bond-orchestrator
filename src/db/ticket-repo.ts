@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { REPO_NAME_RE } from '../core/hub.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
@@ -8,7 +9,99 @@ import {
   type Ticket,
   type CreateTicketInput,
   type RunState,
+  type TicketRepo,
+  type TicketMode,
 } from '../types.ts';
+
+/** P5: at most this many repos in a ticket's list. */
+export const MAX_TICKET_REPOS = 8;
+
+interface TicketLayout {
+  repo_url: string;
+  base_branch: string;
+  hub_url: string | null;
+  hub_base: string | null;
+  /** Stored list (null for an old-style single repo or an existing hub). */
+  repos: TicketRepo[] | null;
+}
+
+type LayoutInput = Pick<CreateTicketInput, 'repo_url' | 'base_branch' | 'repos' | 'hub_url' | 'hub_base'>;
+
+const LAYOUT_KEYS = ['repo_url', 'base_branch', 'repos', 'hub_url', 'hub_base'] as const;
+
+/** `https://github.com/Org/Repo.git` and `.../org/repo` are the same repo. */
+export function repoKey(url: string): string {
+  return url.trim().toLowerCase().replace(/\.git$/, '');
+}
+
+/**
+ * P5: a ticket is exactly one of: a single repo (`repo_url`), a list of repos (`repos`; two
+ * or more make the run create a hub) or an existing hub (`hub_url`, optional `hub_base`).
+ */
+export function normalizeLayout(input: LayoutInput, ticketAgent = 'pi'): TicketLayout {
+  const hasHub = input.hub_url !== undefined && input.hub_url !== null && input.hub_url !== '';
+  const hasRepos = Array.isArray(input.repos);
+  const hasRepo = typeof input.repo_url === 'string' && input.repo_url !== '';
+  if ([hasHub, hasRepos, hasRepo].filter(Boolean).length !== 1) {
+    throw new Error("A ticket needs exactly one of 'repo_url', 'repos' or 'hub_url'");
+  }
+  if (input.repos !== undefined && !hasRepos) throw new Error("Field 'repos' must be an array");
+
+  if (hasHub) {
+    const hubUrl = String(input.hub_url).trim();
+    if (!validateGitHubUrl(hubUrl)) {
+      throw new Error(`Invalid hub_url '${hubUrl}'. Only https://github.com/<owner>/<repo>[.git] URLs are allowed.`);
+    }
+    const hubBase = input.hub_base || 'main';
+    if (!validateBranchName(hubBase)) throw new Error(`Invalid hub_base '${hubBase}'`);
+    return { repo_url: hubUrl, base_branch: hubBase, hub_url: hubUrl, hub_base: hubBase, repos: null };
+  }
+
+  if (hasRepos) {
+    const list = input.repos!;
+    if (list.length === 0 || list.length > MAX_TICKET_REPOS) {
+      throw new Error(`Field 'repos' must list 1 to ${MAX_TICKET_REPOS} repos`);
+    }
+    const seen = new Set<string>();
+    const repos: TicketRepo[] = list.map((r, i) => {
+      if (!r || typeof r !== 'object' || typeof r.url !== 'string') throw new Error(`repos[${i}] needs a 'url'`);
+      const url = r.url.trim();
+      if (!validateGitHubUrl(url)) {
+        throw new Error(`Invalid repos[${i}].url '${url}'. Only https://github.com/<owner>/<repo>[.git] URLs are allowed.`);
+      }
+      // Review M3: each repo gets a folder named after it in the hub; the name must be
+      // derivable and unique (o1/api and o2/api would share one).
+      const name = /\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(url)?.[1] ?? '';
+      if (!REPO_NAME_RE.test(name)) throw new Error(`repos[${i}]: cannot name a hub repo from '${url}'`);
+      const key = name.toLowerCase();
+      if (seen.has(key)) throw new Error(`Repo '${name}' is listed twice`);
+      seen.add(key);
+      const base = r.base_branch || 'main';
+      if (!validateBranchName(base)) throw new Error(`Invalid repos[${i}].base_branch '${base}'`);
+      if (r.agent !== undefined && !isValidAgent(r.agent)) throw new Error(`Invalid repos[${i}].agent '${r.agent}'`);
+      // Review M4: bond team in a hub takes one agent per branch (--agent); a different
+      // agent per repo needs a change in bond (its own phase). Same as the ticket's: fine.
+      if (r.agent !== undefined && list.length >= 2 && r.agent !== ticketAgent) {
+        throw new Error(`repos[${i}].agent: an agent per repo is not supported yet; use the ticket's 'agent' for the whole team`);
+      }
+      return r.agent ? { url, base_branch: base, agent: r.agent } : { url, base_branch: base };
+    });
+    return { repo_url: repos[0].url, base_branch: repos[0].base_branch, hub_url: null, hub_base: null, repos };
+  }
+
+  const repoUrl = String(input.repo_url).trim();
+  if (!validateGitHubUrl(repoUrl)) {
+    throw new Error(`Invalid repo_url '${repoUrl}'. Only https://github.com/<owner>/<repo>[.git] URLs are allowed.`);
+  }
+  const base = input.base_branch || 'main';
+  if (!validateBranchName(base)) throw new Error(`Invalid base_branch '${base}'`);
+  return { repo_url: repoUrl, base_branch: base, hub_url: null, hub_base: null, repos: null };
+}
+
+/** The bases a run's branch must differ from (it only ever pushes its own branch). */
+function layoutBases(l: TicketLayout): string[] {
+  return [l.base_branch, ...(l.hub_base ? [l.hub_base] : []), ...(l.repos ?? []).map((r) => r.base_branch)];
+}
 
 export class TicketRepository {
   private db: DatabaseSync;
@@ -22,18 +115,12 @@ export class TicketRepository {
       throw new Error("Ticket 'title' is required");
     }
 
-    if (!validateGitHubUrl(input.repo_url)) {
-      throw new Error(`Invalid repo_url '${input.repo_url}'. Only https://github.com/<owner>/<repo>[.git] URLs are allowed.`);
-    }
+    const layout = normalizeLayout(input, input.agent || 'pi');
 
     const id = input.id || `ticket-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
-    const baseBranch = input.base_branch || 'main';
+    const baseBranch = layout.base_branch;
     const targetBranch = input.target_branch || `feat/${id}`;
-
-    if (!validateBranchName(baseBranch)) {
-      throw new Error(`Invalid base_branch '${baseBranch}'`);
-    }
 
     if (!validateBranchName(targetBranch)) {
       throw new Error(`Invalid target_branch '${targetBranch}'`);
@@ -58,7 +145,7 @@ export class TicketRepository {
     if (!validateVerifyCommands(verifyCommands)) {
       throw new Error("Field 'verify_commands' must be an array of at most 20 non-empty strings");
     }
-    if (targetBranch === baseBranch) {
+    if (layoutBases(layout).includes(targetBranch)) {
       throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
     }
 
@@ -67,15 +154,16 @@ export class TicketRepository {
     const stmt = this.db.prepare(`
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
-        budget_usd, timeout_minutes, agent, model, prompt, verify_commands, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
+        hub_url, hub_base, repos, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
       id,
       input.title.trim(),
       input.description || null,
-      input.repo_url.trim(),
+      layout.repo_url,
       baseBranch,
       targetBranch,
       budgetUsd,
@@ -84,6 +172,9 @@ export class TicketRepository {
       input.model || null,
       input.prompt || null,
       JSON.stringify(verifyCommands),
+      layout.hub_url,
+      layout.hub_base,
+      layout.repos ? JSON.stringify(layout.repos) : null,
       status,
       now,
       now
@@ -111,12 +202,46 @@ export class TicketRepository {
     stmt.run(status, now, id);
   }
 
-  update(id: string, updates: Partial<Ticket>): Ticket | null {
+  update(id: string, updates: Partial<Ticket> & Partial<LayoutInput>): Ticket | null {
     const existing = this.get(id);
     if (!existing) return null;
 
-    if (updates.repo_url !== undefined && !validateGitHubUrl(updates.repo_url)) {
-      throw new Error(`Invalid repo_url '${updates.repo_url}'`);
+    // P5: changing where the ticket works replaces its whole layout (repo, list or hub);
+    // a lone base_branch change keeps the single repo.
+    let layout: TicketLayout = {
+      repo_url: existing.repo_url,
+      base_branch: existing.base_branch,
+      hub_url: existing.hub_url ?? null,
+      hub_base: existing.hub_base ?? null,
+      repos: existing.hub_url || existing.mode === 'single' ? null : existing.repos,
+    };
+    const layoutKeys = LAYOUT_KEYS.filter((k) => (updates as Record<string, unknown>)[k] !== undefined);
+    if (layoutKeys.length > 0) {
+      // Review M5: a partial change keeps the rest of the same kind of layout (a new
+      // repo_url keeps its base, hub_base alone keeps the hub); another kind replaces it.
+      const u = updates as LayoutInput;
+      let next: LayoutInput;
+      if (u.repos !== undefined) {
+        next = { repos: u.repos };
+      } else if (u.hub_url !== undefined || u.hub_base !== undefined) {
+        if (!existing.hub_url && u.hub_url === undefined) {
+          throw new Error("hub_base only applies to a ticket with 'hub_url'");
+        }
+        next = {
+          hub_url: u.hub_url ?? existing.hub_url ?? undefined,
+          hub_base: u.hub_base ?? (u.hub_url !== undefined && !existing.hub_url ? undefined : existing.hub_base ?? undefined),
+        };
+      } else {
+        if (existing.mode !== 'single' && u.repo_url === undefined) {
+          throw new Error("base_branch only applies to a single-repo ticket; change 'repos' or 'hub_base'");
+        }
+        const wasSingle = existing.mode === 'single';
+        next = {
+          repo_url: u.repo_url ?? existing.repo_url,
+          base_branch: u.base_branch ?? (wasSingle ? existing.base_branch : undefined),
+        };
+      }
+      layout = normalizeLayout(next, updates.agent ?? existing.agent);
     }
     if (updates.agent !== undefined && !isValidAgent(updates.agent)) {
       throw new Error(`Invalid agent '${updates.agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
@@ -124,16 +249,10 @@ export class TicketRepository {
     if (updates.target_branch !== undefined && !validateBranchName(updates.target_branch)) {
       throw new Error(`Invalid target_branch '${updates.target_branch}'`);
     }
-    if (updates.base_branch !== undefined && !validateBranchName(updates.base_branch)) {
-      throw new Error(`Invalid base_branch '${updates.base_branch}'`);
-    }
     if (updates.verify_commands !== undefined && !validateVerifyCommands(updates.verify_commands)) {
       throw new Error("Field 'verify_commands' must be an array of at most 20 non-empty strings");
     }
-    if (
-      (updates.target_branch !== undefined || updates.base_branch !== undefined) &&
-      (updates.target_branch ?? existing.target_branch) === (updates.base_branch ?? existing.base_branch)
-    ) {
+    if (layoutBases(layout).includes(updates.target_branch ?? existing.target_branch)) {
       throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
     }
     if (updates.budget_usd !== undefined) {
@@ -155,15 +274,15 @@ export class TicketRepository {
       UPDATE tickets SET
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
-        verify_commands = ?, status = ?, updated_at = ?
+        verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
 
     stmt.run(
       merged.title,
       merged.description || null,
-      merged.repo_url,
-      merged.base_branch,
+      layout.repo_url,
+      layout.base_branch,
       merged.target_branch,
       merged.budget_usd,
       merged.timeout_minutes,
@@ -171,6 +290,9 @@ export class TicketRepository {
       merged.model || null,
       merged.prompt || null,
       JSON.stringify(merged.verify_commands ?? []),
+      layout.hub_url,
+      layout.hub_base,
+      layout.repos ? JSON.stringify(layout.repos) : null,
       merged.status,
       merged.updated_at,
       id
@@ -186,12 +308,22 @@ export class TicketRepository {
   }
 
   private mapRow(row: Record<string, unknown>): Ticket {
+    const repoUrl = String(row.repo_url);
+    const baseBranch = String(row.base_branch);
+    const hubUrl = row.hub_url ? String(row.hub_url) : null;
+    // P5 migration: an old ticket (repos NULL) is a list of one.
+    const repos = parseRepos(row.repos) ?? (hubUrl ? [] : [{ url: repoUrl, base_branch: baseBranch }]);
+    const mode: TicketMode = hubUrl || repos.length >= 2 ? 'hub' : 'single';
     return {
       id: String(row.id),
       title: String(row.title),
       description: row.description ? String(row.description) : undefined,
-      repo_url: String(row.repo_url),
-      base_branch: String(row.base_branch),
+      repo_url: repoUrl,
+      base_branch: baseBranch,
+      hub_url: hubUrl,
+      hub_base: row.hub_base ? String(row.hub_base) : null,
+      repos,
+      mode,
       target_branch: String(row.target_branch),
       budget_usd: Number(row.budget_usd),
       timeout_minutes: Number(row.timeout_minutes),
@@ -213,5 +345,15 @@ function parseVerifyCommands(raw: unknown): string[] {
     return validateVerifyCommands(parsed) ? parsed : [];
   } catch {
     return [];
+  }
+}
+
+function parseRepos(raw: unknown): TicketRepo[] | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? (parsed as TicketRepo[]) : null;
+  } catch {
+    return null;
   }
 }

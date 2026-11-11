@@ -63,15 +63,23 @@ describe('Integration: run session through hc, without SSH (P3 criteria 3 and 4)
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('the runner image carries a pinned hc and neither sshd nor herdr', async () => {
+  // P5 (criterion 7): herdr is back (bond team in each run), pinned like hc; still no sshd
+  // and no published ports.
+  it('the runner image carries pinned hc and herdr, no sshd and no exposed ports', async () => {
     const image = orchestrator.config.runnerImage;
     const { stdout } = await execFileAsync('docker', [
       'run', '--rm', '--entrypoint', 'sh', image, '-c',
-      'hc --version; for b in sshd herdr; do command -v $b >/dev/null && echo HAS_$b; done; true',
+      'hc --version; herdr --version; command -v sshd >/dev/null && echo HAS_sshd; true',
     ]);
     assert.match(stdout, /hc 0\.1\.17/);
+    assert.match(stdout, /herdr 0\.9\.3/);
     assert.ok(!stdout.includes('HAS_sshd'), 'no sshd in the image');
-    assert.ok(!stdout.includes('HAS_herdr'), 'no herdr in the image');
+    const ports = await execFileAsync('docker', ['image', 'inspect', image, '--format', '{{json .Config.ExposedPorts}}']);
+    assert.strictEqual(ports.stdout.trim(), 'null', 'no exposed ports');
+    const dockerfile = fs.readFileSync(new URL('../../runner/Dockerfile', import.meta.url), 'utf8');
+    assert.match(dockerfile, /ARG HC_SHA256=[0-9a-f]{64}/);
+    assert.match(dockerfile, /ARG HERDR_SHA256=[0-9a-f]{64}/);
+    assert.match(dockerfile, /sha256sum -c -/);
   });
 
   it('registers the container as an hc machine, opens a writable agent terminal as runner, and removes everything on cancel', async () => {

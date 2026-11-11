@@ -127,8 +127,9 @@ export function createServer(orchestrator: Orchestrator): Server {
         }
         if (method === 'POST') {
           const body = (await readJson()) as unknown as CreateTicketInput;
-          if (!body.title || !body.repo_url) {
-            sendJson(400, { error: "Fields 'title' and 'repo_url' are required" });
+          // P5: a ticket names one repo (repo_url), a list (repos) or an existing hub (hub_url).
+          if (!body.title || (!body.repo_url && !body.repos && !body.hub_url)) {
+            sendJson(400, { error: "Field 'title' and one of 'repo_url', 'repos' or 'hub_url' are required" });
             return;
           }
           try {
@@ -157,7 +158,7 @@ export function createServer(orchestrator: Orchestrator): Server {
           const body = await readJson();
           // P4 review M1: the delivery pushes to the ticket's repo and branch; they cannot
           // change under a run that cloned the old ones.
-          const pinned = ['repo_url', 'target_branch', 'base_branch'].filter((k) => body[k] !== undefined);
+          const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base'].filter((k) => body[k] !== undefined);
           const active = orchestrator.runRepo.listActive().find((r) => r.ticket_id === ticketId);
           if (pinned.length > 0 && active) {
             sendJson(409, { error: `Cannot change ${pinned.join(', ')} while run '${active.id}' is active` });
@@ -269,10 +270,39 @@ export function createServer(orchestrator: Orchestrator): Server {
           sendJson(404, { error: `Run '${runId}' not found` });
           return;
         }
-        orchestrator.deliverRun(runId).catch(() => {
-          // the delivery records its own failures on the run (blocked, failed)
-        });
+        try {
+          orchestrator.deliverRun(runId).catch(() => {
+            // the delivery records its own failures on the run (blocked, failed)
+          });
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
         sendJson(202, orchestrator.runRepo.get(runId));
+        return;
+      }
+
+      // P5 «Aprobar arreglos»: apply the fixes of the hub analysis and analyse again.
+      const runApproveMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/hub\/approve$/);
+      if (runApproveMatch && method === 'POST') {
+        const runId = runApproveMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        try {
+          sendJson(200, await orchestrator.approveHubFixes(runId));
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            const code = err instanceof GitHubCredentialMissingError ? { code: err.code } : {};
+            sendJson(400, { error: (err as Error).message, ...code });
+            return;
+          }
+          throw err;
+        }
         return;
       }
 
@@ -414,7 +444,7 @@ export function createServer(orchestrator: Orchestrator): Server {
       }
 
       // P2 criterion 7 (D7): rebuild the runner image without touching credentials.
-      // Optional body {bond?, hc?, hc_sha256?, pi?} pins new versions via --build-arg (review M4);
+      // Optional body {bond?, hc?, hc_sha256?, herdr?, herdr_sha256?, pi?} pins new versions via --build-arg (review M4);
       // a new hc version needs its checksum (P2 debt N1).
       if (pathname === '/api/v1/system/rebuild' && method === 'POST') {
         let body: Record<string, unknown> = {};
@@ -422,7 +452,7 @@ export function createServer(orchestrator: Orchestrator): Server {
         // working with chunked transfer-encoding (no content-length header).
         body = await readJson();
         const versions: RunnerVersions = {};
-        for (const key of ['bond', 'hc', 'hc_sha256', 'pi'] as const) {
+        for (const key of ['bond', 'hc', 'hc_sha256', 'herdr', 'herdr_sha256', 'pi'] as const) {
           const value = body[key];
           if (value !== undefined) versions[key] = String(value);
         }

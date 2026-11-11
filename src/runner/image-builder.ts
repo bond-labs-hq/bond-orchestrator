@@ -23,6 +23,9 @@ export interface RunnerVersions {
   bond?: string;
   hc?: string;
   hc_sha256?: string;
+  /** P5: herdr is back in the image (bond team); its version needs its sha256 too. */
+  herdr?: string;
+  herdr_sha256?: string;
   pi?: string;
 }
 
@@ -71,10 +74,18 @@ export async function rebuildRunnerImage(
   if (versions.hc_sha256 !== undefined && !SHA256_RE.test(versions.hc_sha256)) {
     throw new InvalidVersionError("Invalid 'hc_sha256': must be 64 lowercase hex characters");
   }
+  if ((versions.herdr === undefined) !== (versions.herdr_sha256 === undefined)) {
+    throw new InvalidVersionError("'herdr' and 'herdr_sha256' go together: a new herdr version needs its checksum");
+  }
+  if (versions.herdr_sha256 !== undefined && !SHA256_RE.test(versions.herdr_sha256)) {
+    throw new InvalidVersionError("Invalid 'herdr_sha256': must be 64 lowercase hex characters");
+  }
   const pins: Array<[keyof RunnerVersions, string]> = [
     ['bond', 'BOND_VERSION'],
     ['hc', 'HC_VERSION'],
     ['hc_sha256', 'HC_SHA256'],
+    ['herdr', 'HERDR_VERSION'],
+    ['herdr_sha256', 'HERDR_SHA256'],
     ['pi', 'PI_VERSION'],
   ];
   for (const [field, argName] of pins) {

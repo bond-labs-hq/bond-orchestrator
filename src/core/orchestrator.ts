@@ -19,9 +19,13 @@ import {
   pullRequestBody,
   tail,
 } from './delivery.ts';
+import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
+import { HUB_DIR, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgents, type HubToml } from './hub.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
+  type HubAnalysis,
+  type HubFix,
   type Run,
   type Ticket,
   type RunState,
@@ -98,6 +102,13 @@ export class Orchestrator {
   private deliveries = new Map<string, Promise<Run>>();
   // P4: a token given explicitly at start (not stored); delivery falls back to the stored one.
   private runTokens = new Map<string, string>();
+  // P5: hub analyses in progress (fixed checks, hub agent, then the team), one per run.
+  private analyses = new Map<string, Promise<Run>>();
+  // P5: why each repo of a run's hub could not be mounted (lost on restart: then the
+  // analysis only says it is not there).
+  private mountFailures = new Map<string, Record<string, string>>();
+  // P5 review H1: runs whose fixes are being applied (analyzing, but not stranded).
+  private approving = new Set<string>();
 
   constructor(
     ticketRepo: TicketRepository,
@@ -234,6 +245,7 @@ export class Orchestrator {
           }
           if (
             run.state === 'running' ||
+            run.state === 'analyzing' ||
             run.state === 'verifying' ||
             run.state === 'queued' ||
             run.state === 'blocked'
@@ -370,12 +382,13 @@ export class Orchestrator {
         // P4 criterion 6 (M-3): an agent that ended mid-run ends the run's work.
         await this.checkAgentExits();
         this.resumeStrandedDeliveries();
+        this.resumeStrandedAnalyses();
 
         // 3. N-1 (P1 debt): detect containers that died while the orchestrator was running
         // (e.g. OOM kill). An active run (running, verifying, blocked) whose container is not
         // Up on two consecutive sweeps is terminated as failed/container_error through the
         // shared terminateRun path (teardown, conditional update, event).
-        const strikeStates: RunState[] = ['running', 'verifying', 'blocked'];
+        const strikeStates: RunState[] = ['running', 'analyzing', 'verifying', 'blocked'];
         const liveContainerNames = new Set(
           managedContainers
             .filter((c) => c.status.toLowerCase().includes('up'))
@@ -450,7 +463,7 @@ export class Orchestrator {
         // run id that cannot name a machine: never had one
       }
     }
-    const active: RunState[] = ['ready', 'queued', 'running', 'verifying', 'blocked'];
+    const active: RunState[] = ['ready', 'queued', 'analyzing', 'running', 'verifying', 'blocked'];
     for (const m of bond) {
       const r = byMachine.get(m);
       if (!r || active.includes(r.state)) continue;
@@ -476,7 +489,7 @@ export class Orchestrator {
     const reregistered: string[] = [];
     const candidates = this.runRepo
       .listActive()
-      .filter((r) => (r.state === 'running' || r.state === 'verifying' || r.state === 'blocked') && r.hc_machine && r.container_name)
+      .filter((r) => (r.state === 'running' || r.state === 'analyzing' || r.state === 'verifying' || r.state === 'blocked') && r.hc_machine && r.container_name)
       .filter((r) => !this.startingRuns.has(r.id) && !this.inFlightTerminations.has(r.id));
     if (candidates.length === 0) return reregistered;
     let machines: Set<string>;
@@ -551,6 +564,8 @@ export class Orchestrator {
     for (const r of this.runRepo.list({ state: 'running' })) {
       if (!r.hc_terminal) continue;
       if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id)) continue;
+      // P5: a hub run's terminal is herdr with the team, not one agent: its end decides nothing.
+      if (this.ticketRepo.get(r.ticket_id)?.mode === 'hub') continue;
       let t: { state: string | null; exit_code: number | null };
       try {
         t = await this.hcClient.getTerminal(r.hc_terminal);
@@ -603,6 +618,10 @@ export class Orchestrator {
     if (existing) return existing;
     const run = this.runRepo.get(runId);
     if (!run) throw new Error(`Run '${runId}' not found`);
+    if (this.ticketRepo.get(run.ticket_id)?.mode === 'hub') {
+      // P5, second half: delivery per repo (and of the hub). Until then, nothing is pushed.
+      throw new ValidationError('La entrega por repo de un run con hub aún no está disponible (P5, segunda parte)');
+    }
     if (run.state !== 'running' && run.state !== 'verifying') {
       throw new InvalidStateTransitionError(run.state, 'verifying');
     }
@@ -799,6 +818,7 @@ export class Orchestrator {
     }
     const ticket = this.ticketRepo.get(run.ticket_id);
     if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
+    if (ticket.mode === 'hub') return this.nudgeTeam(run, ticket, text);
     const terminal = await this.notifyAgent(runId, ticket, text);
     this.agentEvent(run, 'nudge', { terminal, message: text, from_state: run.state });
     if (run.state === 'blocked') {
@@ -848,6 +868,232 @@ export class Orchestrator {
     }
     this.agentEvent(run, 'branch.pushed', { repo: repoUrl, branch, sha: expectedSha });
     return 'pushed';
+  }
+
+  /** P5: the hub analysis in progress for a run, if any (tests wait on it). */
+  analysisOf(runId: string): Promise<Run> | undefined {
+    return this.analyses.get(runId);
+  }
+
+  private startAnalysis(runId: string): Promise<Run> {
+    const existing = this.analyses.get(runId);
+    if (existing) return existing;
+    const p = this.runAnalysis(runId).finally(() => this.analyses.delete(runId));
+    this.analyses.set(runId, p);
+    p.catch(() => {});
+    return p;
+  }
+
+  /** An `analyzing` run with no analysis in progress (e.g. after a restart): resume it. */
+  private resumeStrandedAnalyses(): void {
+    for (const r of this.runRepo.list({ state: 'analyzing' })) {
+      if (this.analyses.has(r.id) || this.approving.has(r.id) || this.inFlightTerminations.has(r.id) || this.startingRuns.has(r.id)) continue;
+      this.startAnalysis(r.id);
+    }
+  }
+
+  private hubSessionOf(run: Run): HubSession {
+    if (!run.container_name) throw new HubMountError('The run has no container');
+    return new HubSession(this.dockerClient, run.container_name);
+  }
+
+  private tokenFor(runId: string): string {
+    const token = this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
+    if (!token) throw new GitHubCredentialMissingError();
+    return token;
+  }
+
+  /**
+   * P5: analyse the mounted hub. First the fixed checks (bond hub sync and check, repos
+   * without url or that the token cannot read, missing bases and agents), then the hub
+   * agent on the ticket's story. With gaps the run goes to `blocked/hub_incomplete` and no
+   * repo agent starts; without them, the team starts and the run is `running`.
+   */
+  async analyzeHub(runId: string): Promise<HubAnalysis> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new Error(`Run '${runId}' not found`);
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
+    const session = this.hubSessionOf(run);
+    const warnings: string[] = [];
+
+    const syncError = await session.sync();
+    const checked = await session.check();
+    warnings.push(...checked.warnings);
+    const hub: HubToml = await session.readHubToml();
+    // Review H2: a created hub only lists the repos it could add; the ticket's other repos
+    // are still part of the session and must show up as gaps.
+    if (!ticket.hub_url) {
+      for (const r of ticket.repos) {
+        const name = repoNameFromUrl(r.url);
+        if (!hub.repos.some((h) => h.name === name)) {
+          hub.repos.push({ name, path: `repos/${name}`, url: r.url, base: r.base_branch, link: 'symlink' });
+        }
+      }
+    }
+
+    // Mounted or not: each repo with a GitHub url must be in the hub, with its base.
+    const known = this.mountFailures.get(runId) ?? {};
+    const inaccessible: Record<string, string> = {};
+    const missingBases: string[] = [];
+    for (const r of hub.repos) {
+      if (!r.url || !validateGitHubUrl(r.url)) continue;
+      // Review M1: an empty submodule dir would answer with the hub's own .git.
+      const present = await session.runner(['test', '-e', `${HUB_DIR}/${r.path}/.git`]);
+      if (present.exitCode !== 0) {
+        inaccessible[r.name] = known[r.name] || 'no se montó en el contenedor';
+        continue;
+      }
+      const base = await session.runner(['git', '-C', `${HUB_DIR}/${r.path}`, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${r.base}`]);
+      if (base.exitCode !== 0) missingBases.push(r.name);
+    }
+    const token = this.runTokens.get(runId) || this.settingsRepo.getGitHubToken() || '';
+    const proposedUrls = token
+      ? await proposeUrls(hub, ticket, (owner, repo) => this.github.canReadRepo(token, owner, repo))
+      : {};
+    const checkFailures = [...(syncError ? [`bond hub sync: ${syncError}`] : []), ...checked.failures];
+    // A repo that is not mounted fails its own checks too: say it once.
+    const unmounted = new Set([...Object.keys(inaccessible), ...hub.repos.filter((r) => !r.url).map((r) => r.name)]);
+    const gaps = fixedGaps({
+      hub,
+      inaccessible,
+      missingBases,
+      missingAgents: await session.missingAgents(teamAgents(ticket, hub)),
+      checkFailures: checkFailures.filter((f) => !unmounted.has(f.split(':')[0])),
+      proposedUrls,
+    });
+
+    let agentSummary: string | null = null;
+    const argv = this.analysisArgv(ticket);
+    if (argv) {
+      const res = await session.runAgent(argv, analysisPrompt(ticket, hub), this.config.analysisTimeoutMs);
+      const answer = res.exitCode === 0 ? parseAgentAnswer(res.stdout) : null;
+      if (answer) {
+        agentSummary = answer.summary || (answer.ready ? 'El hub cubre la historia' : null);
+        gaps.push(...agentGaps(answer, hub, gaps.length));
+      } else {
+        const why = res.exitCode === 0 ? 'no dio una respuesta en JSON' : `salió con código ${res.exitCode}`;
+        warnings.push(`El agente de hub ${why}: solo cuentan las comprobaciones fijas`);
+        agentSummary = null;
+      }
+    } else {
+      warnings.push('Sin agente de hub: solo cuentan las comprobaciones fijas');
+    }
+
+    return buildAnalysis({ hub, created: !ticket.hub_url, gaps, warnings, agentSummary });
+  }
+
+  /** The hub agent's command: the override, or the ticket's pi in print mode, read-only. */
+  private analysisArgv(ticket: Ticket): string[] | null {
+    const cmd = this.config.analysisCommand;
+    if (cmd === 'off') return null;
+    if (cmd) return [...cmd];
+    if (ticket.agent !== 'pi') return null;
+    // Review M2: --no-approve ignores the hub's .pi (extensions, MCP, settings): the hub's
+    // content is untrusted until a person approves the run.
+    const argv = ['pi', '-p', '--no-session', '--no-approve', '--tools', 'read,grep,find,ls'];
+    if (ticket.model) argv.push('--model', ticket.model);
+    return argv;
+  }
+
+  private async runAnalysis(runId: string): Promise<Run> {
+    const current = () => this.runRepo.get(runId)!;
+    const stillAnalyzing = () => this.runRepo.get(runId)?.state === 'analyzing';
+    let analysis: HubAnalysis;
+    try {
+      analysis = await this.analyzeHub(runId);
+    } catch (err) {
+      if (!stillAnalyzing()) return current();
+      const message = String((err as Error).message || err).slice(0, 300);
+      const run = current();
+      this.agentEvent(run, 'hub.analysis_failed', { error: message });
+      return this.terminateRun(runId, 'failed', 'hub_mount_failed');
+    }
+    if (!stillAnalyzing()) return current();
+    const run = this.runRepo.update(runId, { hub_analysis: analysis })!;
+    this.eventBus.publish(runId, run.ticket_id, 'hub.analysis', {
+      run_id: runId,
+      ticket_id: run.ticket_id,
+      status: analysis.status,
+      gaps: analysis.gaps.length,
+      fixable: analysis.gaps.filter((g) => g.fix).length,
+      timestamp: Date.now(),
+    });
+    if (analysis.status === 'gaps') {
+      this.setState(runId, 'analyzing', 'blocked', 'hub_incomplete');
+      return current();
+    }
+    // The hub covers the story: the team, one agent per repo, on the ticket's branch.
+    const ticket = this.ticketRepo.get(run.ticket_id)!;
+    try {
+      const terminal = await this.hubSessionOf(run).launchTeam(this.hcClient, run.hc_machine!, ticket);
+      this.runRepo.update(runId, { hc_terminal: terminal });
+    } catch (err) {
+      if (!stillAnalyzing()) return current();
+      const message = String((err as Error).message || err).slice(0, 300);
+      this.agentEvent(run, 'team.launch_failed', { error: message });
+      return this.terminateRun(runId, 'failed', `team_launch_failed: ${message}`);
+    }
+    if (!this.setState(runId, 'analyzing', 'running', null)) return current();
+    this.agentEvent(run, 'team.started', { branch: ticket.target_branch, repos: analysis.repos.map((r) => r.name) });
+    return current();
+  }
+
+  /**
+   * P5 «Aprobar arreglos»: apply the fixes the analysis proposed on the hub's run branch,
+   * commit them in the hub and analyse again. Only for a `blocked/hub_incomplete` run with
+   * at least one fix bond-app can apply; the rest stay as gaps for a person.
+   */
+  async approveHubFixes(runId: string): Promise<{ run: Run; applied: string[]; failed: string[] }> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new Error(`Run '${runId}' not found`);
+    if (run.state !== 'blocked' || run.failure_reason !== 'hub_incomplete' || !run.hub_analysis) {
+      throw new ValidationError('Solo se aprueban arreglos de un run bloqueado por un hub incompleto');
+    }
+    if (this.analyses.has(runId) || this.approving.has(runId)) throw new ValidationError('El hub ya se está analizando');
+    const fixes: HubFix[] = run.hub_analysis.gaps.map((g) => g.fix).filter((f): f is HubFix => Boolean(f));
+    if (fixes.length === 0) {
+      throw new ValidationError('El análisis no propone arreglos automáticos: arregla el hub a mano y relanza el run');
+    }
+    const ticket = this.ticketRepo.get(run.ticket_id)!;
+    const token = this.tokenFor(runId);
+    this.approving.add(runId);
+    let result: { applied: string[]; failed: string[] };
+    try {
+      if (!this.setState(runId, 'blocked', 'analyzing', null)) {
+        throw new ValidationError('El run cambió de estado mientras se aprobaba');
+      }
+      try {
+        result = await this.hubSessionOf(run).applyFixes(fixes, ticket.target_branch, token);
+      } catch (err) {
+        const message = String((err as Error).message || err).slice(0, 300);
+        this.agentEvent(run, 'hub.fixes_failed', { error: message });
+        this.setState(runId, 'analyzing', 'blocked', 'hub_incomplete');
+        throw new ValidationError(`No se pudieron aplicar los arreglos: ${message}`);
+      }
+      this.agentEvent(run, 'hub.fixes_applied', { applied: result.applied, failed: result.failed });
+      if (this.runRepo.get(runId)?.state === 'analyzing') this.startAnalysis(runId);
+    } finally {
+      this.approving.delete(runId);
+    }
+    return { run: this.runRepo.get(runId)!, ...result };
+  }
+
+  /** P5: a person's message to a hub run's team (every agent of the branch). */
+  private async nudgeTeam(run: Run, ticket: Ticket, text: string): Promise<Run> {
+    if (run.state !== 'running') {
+      throw new ValidationError('Un run con hub bloqueado se desbloquea con «Aprobar arreglos» (o se relanza tras arreglar el hub)');
+    }
+    const res = await this.hubSessionOf(run).runner(
+      // Review L3: bond team prompt has no end of options; a message never starts with '-'.
+      ['sh', '-c', `cd ${HUB_DIR} && exec bond team prompt "$@" </dev/null`, '--', ticket.target_branch, text.startsWith('-') ? `Mensaje: ${text}` : text, '--no-record'],
+      60_000
+    );
+    if (res.exitCode !== 0) {
+      throw new ValidationError(`bond team prompt failed: ${(res.stderr || res.stdout).trim().split('\n')[0].slice(0, 200)}`);
+    }
+    this.agentEvent(run, 'nudge', { team: ticket.target_branch, message: text, from_state: run.state });
+    return this.runRepo.get(run.id)!;
   }
 
   /**
@@ -910,6 +1156,8 @@ export class Orchestrator {
       if (!validateGitHubUrl(ticket.repo_url)) {
         throw new ValidationError(`Invalid repo_url '${ticket.repo_url}'`);
       }
+    } else if (ticket.mode === 'hub') {
+      throw new ValidationError('A hub run needs its repos: it cannot start without cloning');
     }
 
     // Validate transition: ready -> queued
@@ -976,32 +1224,33 @@ export class Orchestrator {
 
       assertQueued();
 
-      // 4. Clone and Branch Checkout (Criterion 4, 10, M1, D14, N4, M-C)
-      if (!options.skipClone) {
-        // Apply offline git rewrites if specified (L5)
-        if (options.gitInsteadOf) {
+      // Offline git rewrites for tests (L5), before any clone.
+      if (!options.skipClone && options.gitInsteadOf) {
+        await this.dockerClient.exec(
+          containerInfo.containerName,
+          ['git', 'config', '--system', '--add', 'safe.directory', '*'],
+          undefined,
+          15000
+        );
+        for (const [url, target] of Object.entries(options.gitInsteadOf)) {
           await this.dockerClient.exec(
             containerInfo.containerName,
-            ['git', 'config', '--system', '--add', 'safe.directory', '*'],
+            ['git', 'config', '--system', `url.${target}.insteadOf`, url],
             undefined,
             15000
           );
-          for (const [url, target] of Object.entries(options.gitInsteadOf)) {
-            await this.dockerClient.exec(
-              containerInfo.containerName,
-              ['git', 'config', '--system', `url.${target}.insteadOf`, url],
-              undefined,
-              15000
-            );
-            await this.dockerClient.exec(
-              containerInfo.containerName,
-              ['git', 'config', '--system', `url.${target}/.insteadOf`, `${url}/`],
-              undefined,
-              15000
-            );
-          }
+          await this.dockerClient.exec(
+            containerInfo.containerName,
+            ['git', 'config', '--system', `url.${target}/.insteadOf`, `${url}/`],
+            undefined,
+            15000
+          );
         }
+      }
 
+      // 4. Clone and Branch Checkout (Criterion 4, 10, M1, D14, N4, M-C). P5: a hub run
+      // mounts its hub instead (below, after the hc machine).
+      if (!options.skipClone && ticket.mode === 'single') {
         const cloneRes = await this.dockerClient.injectStdin(
           containerInfo.containerName,
           ['sh', '-c', 'if [ "$1" = "--" ]; then shift; fi; exec runner-clone "$@"', '--', '--', ticket.repo_url, '/workspace/repo'],
@@ -1045,10 +1294,12 @@ export class Orchestrator {
         assertQueued();
       }
 
-      // 5. Inject Agent credentials (D7, M7, L6)
-      const credential = this.settingsRepo.getCredential(ticket.agent);
-      if (credential) {
-        const destPath = this.getAgentConfigPath(ticket.agent);
+      // 5. Inject Agent credentials (D7, M7, L6). P5: every agent of the ticket's repos.
+      const agents = new Set([ticket.agent, ...ticket.repos.map((r) => r.agent).filter((a): a is string => Boolean(a))]);
+      for (const agent of agents) {
+        const credential = this.settingsRepo.getCredential(agent);
+        if (!credential) continue;
+        const destPath = this.getAgentConfigPath(agent);
         const credRes = await this.dockerClient.injectStdin(
           containerInfo.containerName,
           ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', destPath],
@@ -1070,6 +1321,30 @@ export class Orchestrator {
       await this.hcClient.addMachine(hcMachine, containerInfo.containerName);
 
       assertQueued();
+
+      if (ticket.mode === 'hub') {
+        // P5: mount (or create) the hub, then analyse it in the background: the start
+        // answers once the run is `analyzing`; the team only starts if the hub is complete.
+        const session = new HubSession(this.dockerClient, containerInfo.containerName);
+        await session.prepare(this.settingsRepo.getGitHubSummary().login);
+        assertQueued();
+        // Review H3: every repo mounted refreshes the run, so the queued watchdog (which
+        // looks at updated_at) does not kill a hub with many repos halfway.
+        session.onProgress = () => {
+          assertQueued();
+          this.runRepo.update(run.id, {});
+        };
+        const mounted = ticket.hub_url
+          ? await session.mountExisting(ticket.hub_url, ticket.hub_base || 'main', githubToken!)
+          : await session.createHub(ticket, githubToken!);
+        this.mountFailures.set(runId, mounted.inaccessible);
+        assertQueued();
+        if (!this.setState(run.id, 'queued', 'analyzing', null, { started_at: new Date().toISOString() })) {
+          assertQueued();
+        }
+        this.startAnalysis(run.id);
+        return this.runRepo.get(run.id)!;
+      }
 
       const agentCwd = options.skipClone ? '/workspace' : '/workspace/repo';
       const hcTerminal = await this.hcClient.startTerminal(hcMachine, this.agentCommandFor(ticket), agentCwd);
@@ -1108,6 +1383,7 @@ export class Orchestrator {
       this.startingRuns.delete(runId);
       if (startError) {
         this.runTokens.delete(runId);
+        this.mountFailures.delete(runId);
         // M-D: Teardown resources unconditionally in finally
         try {
           await this.teardownRunResources(runId, containerName);
@@ -1120,7 +1396,14 @@ export class Orchestrator {
         if (latest && latest.state !== 'failed' && latest.state !== 'pr_ready') {
           const oldState = latest.state;
           const failureReason =
-            startError instanceof ValidationError ? 'validation_error' : 'container_error';
+            startError instanceof ValidationError
+              ? 'validation_error'
+              : startError instanceof HubMountError
+                ? 'hub_mount_failed'
+                : 'container_error';
+          if (startError instanceof HubMountError) {
+            this.agentEvent(latest, 'hub.mount_failed', { error: startError.message.slice(0, 300) });
+          }
           const { updated } = this.runRepo.updateStateConditionally(
             runId,
             oldState,
@@ -1253,6 +1536,7 @@ export class Orchestrator {
     }
     this.inFlightTerminations.add(runId);
     this.runTokens.delete(runId);
+    this.mountFailures.delete(runId);
 
     try {
       const run = this.runRepo.get(runId);
