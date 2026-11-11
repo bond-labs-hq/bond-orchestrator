@@ -19,6 +19,7 @@ import { FakeHcClient } from '../helpers/fake-hc.ts';
 import type { Ticket } from '../../src/types.ts';
 
 const TOKEN = 'gho_' + 'x'.repeat(36);
+const HEAD_SHA = 'c'.repeat(40);
 
 /** Docker double: scripted answers for the verify, commit and push steps; records calls. */
 class DeliveryDocker extends DockerClient {
@@ -54,12 +55,18 @@ class DeliveryDocker extends DockerClient {
       return { stdout: 'FAIL: 1 test', stderr: '', exitCode: this.verifyExit };
     }
     if (command.includes('rev-parse')) return { stdout: '', stderr: '', exitCode: 1 };
-    if (command[3] === 'bond-commit') return { stdout: `ahead=${this.ahead}\nworkflows=${this.workflows}\n`, stderr: '', exitCode: 0 };
+    if (command[3] === 'bond-commit') return { stdout: `head=${HEAD_SHA}\n`, stderr: '', exitCode: 0 };
     return { stdout: '', stderr: '', exitCode: 0 };
   }
   override async injectStdin(_c: string, command: string[], input: string, user?: string) {
     this.stdinCalls.push({ command, input, user });
-    if (command[3] === 'runner-push') return { stdout: '', stderr: '', exitCode: this.pushExit };
+    if (command[3] === 'runner-push') {
+      // Root's decisions (exercised for real in the sandbox e2e): nothing ahead -> 7,
+      // workflows changed -> 8; else the push result.
+      if (this.ahead === 0) return { stdout: 'runner-push: nothing to deliver', stderr: '', exitCode: 7 };
+      if (this.workflows > 0) return { stdout: 'runner-push: the branch changes .github/workflows: .github/workflows/x.yml ', stderr: '', exitCode: 8 };
+      return { stdout: '', stderr: '', exitCode: this.pushExit };
+    }
     return { stdout: 'ok', stderr: '', exitCode: 0 };
   }
 }
@@ -152,8 +159,8 @@ describe('P4 delivery: push target guard (criterion 2)', () => {
     const { orchestrator, docker } = setup();
     const { runId } = await startedRun(orchestrator);
     const before = docker.stdinCalls.length;
-    await assert.rejects(() => orchestrator.pushRunBranch(runId, 'https://github.com/o/other.git', 'feat/tk1'), PushNotAllowedError);
-    await assert.rejects(() => orchestrator.pushRunBranch(runId, 'https://github.com/o/r.git', 'main'), PushNotAllowedError);
+    await assert.rejects(() => orchestrator.pushRunBranch(runId, 'https://github.com/o/other.git', 'feat/tk1', 'a'.repeat(40)), PushNotAllowedError);
+    await assert.rejects(() => orchestrator.pushRunBranch(runId, 'https://github.com/o/r.git', 'main', 'a'.repeat(40)), PushNotAllowedError);
     assert.strictEqual(docker.stdinCalls.length, before, 'no docker exec for a refused push');
   });
 });
@@ -171,7 +178,7 @@ describe('P4 delivery pipeline (criteria 1, 3, 4)', () => {
     assert.strictEqual(orchestrator.ticketRepo.get('tk1')!.status, 'pr_ready');
 
     const push = docker.stdinCalls.find((c) => c.command[3] === 'runner-push')!;
-    assert.deepStrictEqual(push.command.slice(4), ['https://github.com/o/r.git', 'feat/tk1', '/tmp/bond-delivery.bundle']);
+    assert.deepStrictEqual(push.command.slice(4), ['https://github.com/o/r.git', 'feat/tk1', '/tmp/bond-delivery.bundle', HEAD_SHA, 'main']);
     assert.strictEqual(push.user, undefined, 'push runs as root, out of the agent user reach');
     assert.strictEqual(push.input, `${TOKEN}\n`);
     const argv = JSON.stringify([...docker.execCalls.map((c) => c.command), ...docker.stdinCalls.map((c) => c.command)]);
@@ -263,7 +270,20 @@ describe('P4 delivery pipeline (criteria 1, 3, 4)', () => {
     const r = await orchestrator.deliverRun(runId);
     assert.strictEqual(r.state, 'blocked');
     assert.match(String(r.failure_reason), /\.github\/workflows/);
-    assert.strictEqual(docker.stdinCalls.filter((c) => c.command[3] === 'runner-push').length, 0);
+  });
+
+  it('the push output is masked before it is cut (review LOW-6)', async () => {
+    const { orchestrator, docker } = setup();
+    docker.pushExit = 1;
+    docker.injectStdin = async (_c, command) =>
+      command[3] === 'runner-push'
+        ? { stdout: `${'line\n'.repeat(10)}remote: bad ${TOKEN} here\n`, stderr: '', exitCode: 1 }
+        : { stdout: 'ok', stderr: '', exitCode: 0 };
+    const { runId } = await startedRun(orchestrator);
+    const r = await orchestrator.deliverRun(runId);
+    assert.strictEqual(r.state, 'blocked');
+    assert.ok(!String(r.failure_reason).includes(TOKEN.slice(0, 12)), String(r.failure_reason));
+    assert.match(String(r.failure_reason), /\*\*\*/);
   });
 
   it('a failed agent notification after a verification failure blocks the run (review L6)', async () => {

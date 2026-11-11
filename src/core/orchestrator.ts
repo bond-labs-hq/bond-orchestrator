@@ -13,6 +13,7 @@ import {
   assertPushTarget,
   BUNDLE_PATH,
   COMMIT_SCRIPT,
+  PUSH_EXIT,
   PUSH_SCRIPT,
   PushNotAllowedError,
   pullRequestBody,
@@ -648,7 +649,7 @@ export class Orchestrator {
       }
       this.agentEvent(run, 'verification.passed', { commands: ticket.verify_commands.length });
 
-      // 2. Commit what the agent left on the run's branch; count what it adds to the base.
+      // 2. Commit what the agent left on the run's branch and bundle it.
       const login = this.settingsRepo.getGitHubSummary().login;
       const commit = await this.dockerClient.exec(
         ctr,
@@ -658,7 +659,6 @@ export class Orchestrator {
           `${ticket.title}\n\nbond-app run ${runId} (ticket ${ticket.id})`,
           login || 'bond-app',
           login ? `${login}@users.noreply.github.com` : 'bond-app@localhost',
-          ticket.base_branch,
         ],
         'runner',
         120_000
@@ -667,23 +667,20 @@ export class Orchestrator {
       if (commit.exitCode !== 0) {
         throw new Error(`commit failed (exit ${commit.exitCode}): ${tail(commit.stderr || commit.stdout, 5)}`);
       }
-      const ahead = Number(/ahead=(\d+)/.exec(commit.stdout)?.[1] ?? 'NaN');
-      // Review M4: a pushed branch can run GitHub Actions with the repo's secrets. A run
-      // that touches .github/workflows is not pushed: a person reviews it first.
-      const workflows = Number(/workflows=(\d+)/.exec(commit.stdout)?.[1] ?? '0');
-      if (workflows > 0) {
-        throw new Error(`the branch changes .github/workflows (${workflows} file(s)); not pushed: review it by hand`);
-      }
-      if (!Number.isFinite(ahead)) throw new Error('commit step gave no commit count');
-      if (ahead === 0) {
+      // Only the head sha comes from the clone, and only to pin what root may push.
+      const headSha = /head=([0-9a-f]{40})\b/.exec(commit.stdout)?.[1];
+      if (!headSha) throw new Error('commit step gave no head sha');
+
+      // 3. Push only the ticket's branch to the ticket's repo (criterion 2). Root decides
+      // on the exact object pushed: it is the committed head, adds commits to the real base
+      // from GitHub and changes nothing under .github/workflows (review HIGH-1).
+      const token = this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
+      if (!token) throw new GitHubCredentialMissingError();
+      const pushed = await this.pushRunBranch(runId, ticket.repo_url, ticket.target_branch, headSha, token);
+      if (pushed === 'nothing_to_deliver') {
         this.agentEvent(run, 'delivery.no_changes', { branch: ticket.target_branch });
         return await this.terminateRun(runId, 'failed', 'no_changes');
       }
-
-      // 3. Push only the ticket's branch to the ticket's repo (criterion 2).
-      const token = this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
-      if (!token) throw new GitHubCredentialMissingError();
-      await this.pushRunBranch(runId, ticket.repo_url, ticket.target_branch, token);
       if (!stillVerifying()) return current();
 
       // 4. The pull request, with the ticket summary (criterion 1).
@@ -814,27 +811,43 @@ export class Orchestrator {
    * Criterion 2: push the run's bundled branch from the container, as root, with the token
    * on stdin (D8). Refuses (PushNotAllowedError) any repo or branch but the ticket's.
    */
-  async pushRunBranch(runId: string, repoUrl: string, branch: string, token?: string): Promise<void> {
+  async pushRunBranch(
+    runId: string,
+    repoUrl: string,
+    branch: string,
+    expectedSha: string,
+    token?: string
+  ): Promise<'pushed' | 'nothing_to_deliver'> {
     const run = this.runRepo.get(runId);
     if (!run) throw new Error(`Run '${runId}' not found`);
     const ticket = this.ticketRepo.get(run.ticket_id);
     if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
     assertPushTarget(ticket, repoUrl, branch);
+    if (!/^[0-9a-f]{40}$/.test(expectedSha)) throw new Error('Invalid expected head sha');
     if (!run.container_name) throw new Error('The run has no container');
     const secret = token || this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
     if (!secret) throw new GitHubCredentialMissingError();
     const res = await this.dockerClient.injectStdin(
       run.container_name,
-      ['bash', '-c', PUSH_SCRIPT, 'runner-push', repoUrl, branch, BUNDLE_PATH],
+      ['bash', '-c', PUSH_SCRIPT, 'runner-push', repoUrl, branch, BUNDLE_PATH, expectedSha, ticket.base_branch],
       `${secret}\n`,
       undefined,
-      120_000
+      180_000
     );
+    // Review LOW-6: mask the whole output first, then cut it.
+    const out = tail(`${res.stdout}\n${res.stderr}`.split(secret).join('***'), 6);
+    if (res.exitCode === PUSH_EXIT.nothingToDeliver) return 'nothing_to_deliver';
+    if (res.exitCode === PUSH_EXIT.workflows) {
+      throw new Error(`not pushed: ${out.replace(/^runner-push: /m, '')}; review it by hand`);
+    }
+    if (res.exitCode === PUSH_EXIT.mismatch) {
+      throw new Error(`not pushed: the bundle does not match the committed head ${expectedSha}`);
+    }
     if (res.exitCode !== 0) {
-      const out = tail(`${res.stdout}\n${res.stderr}`, 6).split(secret).join('***');
       throw new Error(`push of ${branch} failed (exit ${res.exitCode}): ${out}`);
     }
-    this.agentEvent(run, 'branch.pushed', { repo: repoUrl, branch });
+    this.agentEvent(run, 'branch.pushed', { repo: repoUrl, branch, sha: expectedSha });
+    return 'pushed';
   }
 
   /**

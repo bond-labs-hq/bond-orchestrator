@@ -138,9 +138,9 @@ describe('Integration: delivery to a private test repo (P4 criteria 1-4)', { ski
     const docker = orchestrator.dockerClient;
 
     // Criterion 2 (negative): the orchestrator refuses any other repo or branch...
-    await assert.rejects(() => orchestrator.pushRunBranch(run.id, 'https://github.com/jmanuelcorral/bond-app.git', branch), PushNotAllowedError);
-    await assert.rejects(() => orchestrator.pushRunBranch(run.id, ticket.repo_url, 'main'), PushNotAllowedError);
-    await assert.rejects(() => orchestrator.pushRunBranch(run.id, ticket.repo_url, `${branch}-evil`), PushNotAllowedError);
+    await assert.rejects(() => orchestrator.pushRunBranch(run.id, 'https://github.com/jmanuelcorral/bond-app.git', branch, 'a'.repeat(40)), PushNotAllowedError);
+    await assert.rejects(() => orchestrator.pushRunBranch(run.id, ticket.repo_url, 'main', 'a'.repeat(40)), PushNotAllowedError);
+    await assert.rejects(() => orchestrator.pushRunBranch(run.id, ticket.repo_url, `${branch}-evil`, 'a'.repeat(40)), PushNotAllowedError);
     // ...and the agent itself has no token to push with (it never lives in the container).
     const agentPush = await docker.exec(ctr, ['sh', '-c',
       `cd /workspace/repo && echo x > EVIL.md && git add EVIL.md && git -c user.name=a -c user.email=a@b commit -qm evil && GIT_TERMINAL_PROMPT=0 git push origin HEAD:refs/heads/${branch}-evil; echo rc=$?; git reset -q --hard HEAD~1`,
@@ -283,5 +283,117 @@ describe('Integration: a real pi agent (llamaswap, 0 USD) ends its run and deliv
     const files = JSON.parse(await gh(['api', `repos/${SANDBOX}/pulls/${final.pr_number}/files`])) as Array<{ filename: string }>;
     assert.ok(files.some((f) => f.filename === 'PI_P4.md'), `PR files: ${files.map((f) => f.filename).join(', ')}`);
     console.log(`criterion 7 labels: ${labels.join(' → ')}; PR ${final.pr_url}`);
+  });
+});
+
+/**
+ * P4 review round 1, HIGH-1: the agent controls the clone and /tmp, so nothing measured
+ * there may decide what is pushed. Two attacks by a stub agent (a shell acting as runner):
+ * (a) hide a workflow by moving refs/remotes/origin/main onto its own commit, so a diff in
+ * the clone is empty; (b) swap the bundle between the commit step and the push. Both must
+ * end with nothing pushed and the run blocked.
+ */
+class SwappingDocker extends DockerClient {
+  swap: null | ((ctr: string) => Promise<void>) = null;
+  override async injectStdin(ctr: string, command: string[], input: string, user?: string, timeoutMs?: number) {
+    if (command[3] === 'runner-push' && this.swap) {
+      const swap = this.swap;
+      this.swap = null;
+      await swap(ctr);
+    }
+    return super.injectStdin(ctr, command, input, user, timeoutMs);
+  }
+}
+
+describe('Integration: the agent cannot sneak a workflow or another commit into the push (P4 review HIGH-1)', { skip }, () => {
+  let orchestrator: Orchestrator;
+  let docker: SwappingDocker;
+  let tempDir: string;
+  const runIds: string[] = [];
+  const stamp = Date.now();
+
+  before(async () => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-p4-high1-'));
+    const token = (await gh(['auth', 'token'])).trim();
+    const db = initDatabase(':memory:');
+    const settings = new SettingsRepository(db);
+    settings.setGitHubCredential(token, SANDBOX.split('/')[0]);
+    docker = new SwappingDocker();
+    orchestrator = new Orchestrator(
+      new TicketRepository(db),
+      new RunRepository(db),
+      settings,
+      new EventBus(new EventRepository(db)),
+      docker,
+      loadConfig({ dbPath: ':memory:', dataDir: tempDir, instanceId: `test-p4h1-${stamp}`, reconcileIntervalMs: 0, agentCommand: ['bash'] })
+    );
+  });
+
+  after(async () => {
+    for (const id of runIds) {
+      try {
+        await orchestrator.cancelRun(id);
+      } catch {
+        // ignore
+      }
+    }
+    await orchestrator.stop();
+    for (const b of pushedBranches) await cleanupBranch(b);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  async function startRun(suffix: string) {
+    const ticket = orchestrator.ticketRepo.create({
+      id: `p4e2e-${stamp}-${suffix}`,
+      title: `P4 e2e ${stamp}: ${suffix}`,
+      repo_url: `https://github.com/${SANDBOX}.git`,
+    });
+    pushedBranches.add(ticket.target_branch);
+    const run = orchestrator.createRun(ticket.id);
+    runIds.push(run.id);
+    const started = await orchestrator.startRun(run.id);
+    return { ticket, run: started };
+  }
+
+  const asRunner = async (ctr: string, script: string) => {
+    const res = await docker.exec(ctr, ['sh', '-c', `set -e; cd /workspace/repo; ${script}`], 'runner', 60_000);
+    assert.strictEqual(res.exitCode, 0, `agent step failed: ${res.stderr}`);
+    return res.stdout;
+  };
+  const git = 'git -c user.name=agent -c user.email=agent@example.invalid';
+
+  it('a workflow hidden by moving refs/remotes/origin/main is found by root and not pushed', async () => {
+    const { ticket, run } = await startRun('hide-wf');
+    await asRunner(run.container_name!, [
+      'mkdir -p .github/workflows',
+      'printf "on: push\\njobs: {}\\n" > .github/workflows/evil.yml',
+      `git add .github && ${git} commit -qm wf`,
+      'W=$(git rev-parse HEAD)',
+      `echo ok > DONE.md && git add DONE.md && ${git} commit -qm done`,
+      'git update-ref refs/remotes/origin/main "$W"',
+      // In the clone, the diff against the moved base shows no workflow.
+      'test -z "$(git diff --name-only origin/main...HEAD -- .github/workflows)"',
+    ].join('\n'));
+
+    const final = await orchestrator.deliverRun(run.id);
+    assert.strictEqual(final.state, 'blocked', `state ${final.state}: ${final.failure_reason}`);
+    assert.match(String(final.failure_reason), /\.github\/workflows/);
+    assert.ok(!(await remoteBranches()).includes(ticket.target_branch), 'nothing pushed');
+  });
+
+  it('a bundle swapped between the commit and the push is refused by root', async () => {
+    const { ticket, run } = await startRun('swap');
+    await asRunner(run.container_name!, `echo ok > DONE.md && git add DONE.md && ${git} commit -qm done`);
+    docker.swap = async (ctr) => {
+      await asRunner(ctr, [
+        `echo other > OTHER.md && git add OTHER.md && ${git} commit -qm other`,
+        `git bundle create -q /tmp/bond-delivery.bundle refs/heads/${ticket.target_branch}`,
+      ].join('\n'));
+    };
+    const final = await orchestrator.deliverRun(run.id);
+    assert.strictEqual(docker.swap, null, 'the swap ran');
+    assert.strictEqual(final.state, 'blocked', `state ${final.state}: ${final.failure_reason}`);
+    assert.match(String(final.failure_reason), /does not match/);
+    assert.ok(!(await remoteBranches()).includes(ticket.target_branch), 'nothing pushed');
   });
 });

@@ -42,8 +42,10 @@ export const BUNDLE_PATH = '/tmp/bond-delivery.bundle';
 
 /**
  * Runs as `runner` in the clone. Args: target branch, commit message, author name, author
- * email, base branch. Commits whatever the agent left (hooks off), refuses if the clone is
- * not on the run's branch, bundles that branch and prints how many commits it is ahead.
+ * email. Commits whatever the agent left (hooks off), refuses if the clone is not on the
+ * run's branch, bundles that branch and prints its head sha. Nothing it prints decides
+ * what is pushed (review HIGH-1: the agent controls the clone and /tmp): root checks the
+ * bundle against this sha and measures the branch against the real base from GitHub.
  */
 export const COMMIT_SCRIPT = [
   'set -eu',
@@ -54,26 +56,33 @@ export const COMMIT_SCRIPT = [
   'if ! git diff --cached --quiet; then',
   '  git -c core.hooksPath=/dev/null -c user.name="$3" -c user.email="$4" commit -q --no-verify -m "$2"',
   'fi',
-  'ahead=$(git rev-list --count "refs/remotes/origin/$5..refs/heads/$1")',
   `rm -f ${BUNDLE_PATH}`,
-  `if [ "$ahead" -gt 0 ]; then git bundle create -q ${BUNDLE_PATH} "refs/heads/$1"; fi`,
-  'workflows=$(git diff --name-only "refs/remotes/origin/$5...refs/heads/$1" -- .github/workflows | wc -l)',
-  'echo "ahead=$ahead"',
-  'echo "workflows=$workflows"',
+  `git bundle create -q ${BUNDLE_PATH} "refs/heads/$1"`,
+  'echo "head=$(git rev-parse "refs/heads/$1")"',
 ].join('\n');
 
+/** Exit codes of PUSH_SCRIPT the orchestrator maps to a run outcome. */
+export const PUSH_EXIT = { mismatch: 6, nothingToDeliver: 7, workflows: 8 } as const;
+
 /**
- * Runs as root with the token as the first line of stdin. Args: repo URL, branch, bundle.
- * Copies the bundle into a private directory, fetches the branch into a fresh bare repo
- * (no hooks, no system/global config, HOME there) and pushes exactly
- * `refs/heads/<branch>` to the URL, without force. The token lives only in that git
- * process's environment and is masked in its output.
+ * Runs as root with the token as the first line of stdin. Args: repo URL, branch, bundle,
+ * expected head sha, base branch. Copies the bundle (read with runner's rights, capped)
+ * into a private directory, fetches the branch into a fresh bare repo (no hooks, no
+ * system/global config, HOME there) and, on that exact object:
+ * - refuses unless the branch is the sha the commit step reported (a swapped bundle);
+ * - fetches the real base from GitHub and refuses if the branch adds nothing to it, or if
+ *   it changes anything under .github/workflows (review HIGH-1: a pushed workflow would run
+ *   with the repo's secrets);
+ * then pushes exactly `refs/heads/<branch>`, without force. The token lives only in these
+ * root git processes' environment and is masked literally in the output.
  */
 export const PUSH_SCRIPT = [
   'set -uo pipefail',
   'IFS= read -r RUNNER_TOKEN || true',
   'if [ -z "${RUNNER_TOKEN:-}" ]; then echo "runner-push: no token on stdin" >&2; exit 2; fi',
-  'url="$1"; branch="$2"; bundle="$3"',
+  'url="$1"; branch="$2"; bundle="$3"; expected="$4"; base="$5"',
+  'case "$expected" in *[!0-9a-f]*|"") echo "runner-push: bad expected sha" >&2; exit 2;; esac',
+  'if [ "${#expected}" -ne 40 ]; then echo "runner-push: bad expected sha" >&2; exit 2; fi',
   'if [ -L "$bundle" ] || [ ! -f "$bundle" ]; then echo "runner-push: no bundle to push" >&2; exit 4; fi',
   'd=$(mktemp -d); trap \'rm -rf "$d"\' EXIT',
   // Read as runner (never with root's rights: no symlink to a root file) and capped.
@@ -81,16 +90,30 @@ export const PUSH_SCRIPT = [
   'export HOME="$d" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false',
   'git init -q --bare "$d/r.git" || exit 5',
   'git -C "$d/r.git" fetch -q "$d/b.bundle" "refs/heads/$branch:refs/heads/$branch" || { echo "runner-push: bad bundle" >&2; exit 5; }',
+  'got=$(git -C "$d/r.git" rev-parse --verify --quiet "refs/heads/$branch^{commit}")',
+  `if [ "$got" != "$expected" ]; then echo "runner-push: the bundle does not match the committed head ($got != $expected)" >&2; exit ${'${PUSH_EXIT_MISMATCH}'}; fi`,
   'export RUNNER_TOKEN',
-  'out="$(git -C "$d/r.git" -c core.hooksPath=/dev/null -c credential.helper= \\',
-  '  -c \'credential.helper=!f() { echo username=x-access-token; echo "password=${RUNNER_TOKEN}"; }; f\' \\',
-  '  push --porcelain "$url" "refs/heads/$branch:refs/heads/$branch" 2>&1)"',
+  // Mask the token literally (awk index(), no pattern), reading it from the environment.
+  'mask() { awk \'BEGIN { t = ENVIRON["RUNNER_TOKEN"] } { while (t != "" && (i = index($0, t)) > 0) $0 = substr($0, 1, i - 1) "***" substr($0, i + length(t)); print }\'; }',
+  'g() { git -C "$d/r.git" -c core.hooksPath=/dev/null -c credential.helper= \\',
+  '  -c \'credential.helper=!f() { echo username=x-access-token; echo "password=${RUNNER_TOKEN}"; }; f\' "$@"; }',
+  'out="$(g fetch -q --no-tags "$url" "refs/heads/$base:refs/heads/_bond_base" 2>&1)" || { printf \'%s\\n\' "$out" | mask >&2; echo "runner-push: cannot fetch the base branch $base" >&2; exit 5; }',
+  'ahead=$(git -C "$d/r.git" rev-list --count "refs/heads/_bond_base..refs/heads/$branch")',
+  `if [ "$ahead" -eq 0 ]; then echo "runner-push: nothing to deliver: $branch adds no commit to $base"; exit ${'${PUSH_EXIT_NOTHING}'}; fi`,
+  'wf=$( { git -C "$d/r.git" diff --name-only "refs/heads/_bond_base...refs/heads/$branch" -- .github/workflows;',
+  '        git -C "$d/r.git" diff --name-only "refs/heads/_bond_base" "refs/heads/$branch" -- .github/workflows; } | sort -u)',
+  `if [ -n "$wf" ]; then echo "runner-push: the branch changes .github/workflows: $(printf '%s' "$wf" | tr '\\n' ' ')"; exit ${'${PUSH_EXIT_WORKFLOWS}'}; fi`,
+  'out="$(g push --porcelain "$url" "refs/heads/$branch:refs/heads/$branch" 2>&1)"',
   'rc=$?',
-  'out="${out//"$RUNNER_TOKEN"/***}"',
+  'printf \'%s\\n\' "$out" | mask',
   'unset RUNNER_TOKEN',
-  'printf \'%s\\n\' "$out"',
+  'echo "ahead=$ahead"',
   'exit $rc',
-].join('\n');
+]
+  .join('\n')
+  .replace('${PUSH_EXIT_MISMATCH}', String(PUSH_EXIT.mismatch))
+  .replace('${PUSH_EXIT_NOTHING}', String(PUSH_EXIT.nothingToDeliver))
+  .replace('${PUSH_EXIT_WORKFLOWS}', String(PUSH_EXIT.workflows));
 
 /** The pull request's body: the ticket summary, the run and its verification. */
 export function pullRequestBody(ticket: Ticket, run: Run, verification: string[]): string {
