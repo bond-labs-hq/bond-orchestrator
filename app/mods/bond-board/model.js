@@ -3,8 +3,8 @@
 
 /** Board columns, in order: label and the ticket statuses each one shows (P7: 5 fixed columns). */
 export const COLUMNS = [
-  { id: "ready", label: "Ready", states: ["ready", "queued"] },
-  { id: "running", label: "Running", states: ["running", "analyzing", "verifying"] },
+  { id: "ready", label: "Ready", states: ["ready", "queued", "analyzing"] },
+  { id: "running", label: "Running", states: ["running", "verifying"] },
   { id: "waiting", label: "Waiting", states: ["waiting", "blocked"] },
   { id: "finished", label: "Finished", states: ["finished", "pr_ready"] },
   { id: "error", label: "Error", states: ["failed", "error"] },
@@ -101,7 +101,7 @@ export function cardColumn(status, run, hcInfo) {
   if (status === "waiting" || status === "blocked" || run?.state === "waiting" || run?.state === "blocked") return "waiting";
   const hcStatus = statusText(hcInfo?.status);
   if (hcStatus === "blocked") return "waiting";
-  if (status === "running" || status === "verifying" || status === "analyzing" || run?.state === "running" || run?.state === "verifying" || run?.state === "analyzing") return "running";
+  if (status === "running" || status === "verifying" || run?.state === "running" || run?.state === "verifying") return "running";
   return "ready";
 }
 
@@ -196,6 +196,7 @@ export function agentStateLabel(run, hcInfo) {
   if (hcInfo?.state === "live") return "agente: vivo (sin estado)";
   if (run.state === "queued") return "arrancando…";
   if (run.state === "analyzing") return "analizando el hub…";
+  if (run.state === "waiting") return run.failure_reason ? String(run.failure_reason) : "esperando respuesta…";
   return `run: ${run.state}`;
 }
 

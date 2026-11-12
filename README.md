@@ -40,8 +40,10 @@ del contenedor (sin parámetros y sin token de GitHub), que pide la entrega al o
 través del socket local `/var/run/bond-app/bond-app.sock`. La entrega:
 
 1. **Verifica** con los `verify_commands` del ticket (array de comandos de shell que se
-   ejecutan como `runner` en el clon). Si uno falla, el run pasa a **Waiting**
-   (`verification_failed`) y el agente recibe el comando y su salida para reintentar.
+   ejecutan como `runner` en el clon). Si uno falla bajo el límite (por defecto 3), el
+   run vuelve a **Running** y el agente recibe el comando y su salida para reintentar; al
+   alcanzar el límite consecutivo, pasa a **Waiting** (`verification_failed`) esperando la
+   intervención del usuario (nudge/desbloqueo).
 2. **Commit** de lo que dejó el agente en `feat/<ticket>` (sin hooks).
 3. **Push** solo de la rama del ticket al repo del ticket: lo hace el orquestador, no el
    agente. El token (D20) entra por stdin de un `docker exec` como root que empuja desde
@@ -50,12 +52,25 @@ través del socket local `/var/run/bond-app/bond-app.sock`. La entrega:
 4. **PR** con la API REST de GitHub desde el host (token solo en la cabecera), con el
    resumen del ticket; evento `run.pr_opened`.
 
-**Borrado de tarjeta (P7):** cada tarjeta dispone de un botón «Borrar…» en todos sus estados.
-Al pulsarlo se abre un diálogo de confirmación que detiene y elimina el contenedor Docker,
-la red, la máquina en herdr-core y los worktrees locales. En estado **Finished**, antes de
-borrar la rama remota, el orquestador comprueba si dicha rama ya fue integrada (merged) en la
-rama base (`main`); si no está integrada, la UI advierte al usuario y requiere pulsar
-«Borrar igualmente» para forzar la eliminación remota.
+**Borrado de tarjeta (P7):** cada tarjeta dispone de un botón «Borrar…» en todos sus estados
+(`DELETE /api/v1/tickets/:id` o `/runs/:id`, que borra el ticket completo y todos sus runs
+asociados). Al pulsarlo se abre un diálogo de confirmación que detiene y elimina el contenedor
+Docker, la red, la máquina en herdr-core y los worktrees locales. En estado **Finished**, antes de
+borrar la rama remota `feat/<ticket>`, el orquestador comprueba contra GitHub si dicha rama
+ya fue integrada (merged) en la rama base (`main`); si no está integrada, la UI advierte al
+usuario y requiere pulsar «Borrar igualmente» para forzar la eliminación remota.
+
+### Correspondencia entre estados del run y columnas del tablero (P7)
+
+El tablero de `bond-board` organiza las tarjetas en cinco columnas de ancho fijo. Cada estado interno del run (`RunState`) mapea a una columna:
+
+| Columna en el tablero | Estados del run (`RunState`) | Descripción en el flujo de trabajo |
+|---|---|---|
+| **Ready** | `ready`, `queued`, `analyzing` | Ticket recién creado, encolado para arranque o en proceso de registro y análisis del hub. |
+| **Running** | `running`, `verifying` | Ejecución activa de los agentes en el contenedor o verificación en curso de los `verify_commands`. |
+| **Waiting** | `waiting`, `blocked` | Algún agente espera respuesta del usuario (`waiting`), o el run está bloqueado (`blocked`: hub incompleto, límite de fallos de verificación, error en registro de issue). |
+| **Finished** | `finished`, `pr_ready` | El agente o equipo terminó su trabajo con éxito (o entrega realizada). El usuario puede inspeccionar la consola, pedir la entrega (`bond-app pr`) o borrar la tarjeta. |
+| **Error** | `failed` | Error irrecuperable (fallo de contenedor, timeout, presupuesto agotado, salida anómala del agente o fallo en push/PR). |
 
 **Hub en cada run (P5):** un ticket trabaja sobre un solo repo (`repo_url`, el flujo de
 P4), sobre una lista de repos (`repos: [{url, base_branch?, agent?}]`; con dos o más, el
