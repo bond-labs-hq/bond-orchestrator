@@ -138,11 +138,12 @@ describe('bond brand assets (P6 criterion 2)', () => {
 
 describe('brand.js and the P6 models', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let brand: any, board: any, status: any;
+  let brand: any, board: any, status: any, agents: any;
   before(async () => {
     brand = await import(path.join(modsDir, 'bond-titlebar', 'brand.js'));
     board = await import(path.join(modsDir, 'bond-board', 'model.js'));
     status = await import(path.join(modsDir, 'bond-status', 'model.js'));
+    agents = await import(path.join(modsDir, 'bond-agents', 'model.js'));
   });
 
   it('stateColor reads bond_* from the theme and falls back to herdr names on another theme', () => {
@@ -263,5 +264,65 @@ describe('brand.js and the P6 models', () => {
     // Same minimums as the orchestrator's (src/runner/hc-client.ts).
     const hc = fs.readFileSync(path.join(repoRoot, 'src', 'runner', 'hc-client.ts'), 'utf8');
     assert.ok(hc.includes(`MIN_HC_VERSION = '${status.MIN_HC}'`) && hc.includes(`MIN_HERDR_APP_VERSION = '${status.MIN_HERDR_APP}'`));
+  });
+
+  it('the agents model formats commits, files, state and sections (criterion 8)', () => {
+    assert.strictEqual(agents.formatAhead(3), '+3');
+    assert.strictEqual(agents.formatAhead(0), '-');
+    assert.strictEqual(agents.formatFiles(['a', 'b']), '2');
+    assert.strictEqual(agents.formatFiles([]), '-');
+
+    const info = agents.stateInfo('trabajando');
+    assert.strictEqual(info.icon, '🔄');
+    assert.strictEqual(info.label, 'Trabajando');
+    assert.strictEqual(info.tone, 'working');
+
+    const blocked = agents.stateInfo('bloqueado');
+    assert.strictEqual(blocked.icon, '⛔');
+    assert.strictEqual(blocked.tone, 'blocked');
+
+    const runs = [
+      { id: 'run-1', ticket_id: 't-1', state: 'running' },
+      { id: 'run-2', ticket_id: 't-2', state: 'waiting' },
+    ];
+    const tickets = [
+      { id: 't-1', title: 'Task 1' },
+      { id: 't-2', title: 'Task 2' },
+    ];
+    const teamStatus = {
+      'run-1': [
+        {
+          branch: 'feat/t-1',
+          repo: 'frontend',
+          state: 'trabajando',
+          ahead: 1,
+          files: ['x.ts'],
+          agent: { name: 'kevin', pane: 'w1:p2' },
+        },
+      ],
+      'run-2': [
+        {
+          branch: 'feat/t-2',
+          repo: 'backend',
+          state: 'bloqueado',
+          ahead: 0,
+          files: [],
+          agent: { name: 'stuart', pane: 'w1:p3', question: 'Deploy now?' },
+        },
+      ],
+    };
+
+    const sections = agents.buildAgentsSections(runs, tickets, 'run-1', teamStatus);
+    assert.strictEqual(sections.length, 2);
+    assert.strictEqual(sections[0].title, 'Task 1');
+    assert.strictEqual(sections[0].isSelected, true);
+    assert.strictEqual(sections[0].rows.length, 1);
+    assert.strictEqual(sections[0].rows[0].agentName, 'kevin');
+    assert.strictEqual(sections[0].rows[0].aheadLabel, '+1');
+    assert.strictEqual(sections[0].rows[0].filesLabel, '1');
+
+    assert.strictEqual(sections[1].isSelected, false);
+    assert.strictEqual(sections[1].rows[0].question, 'Deploy now?');
+    assert.strictEqual(sections[1].rows[0].style.icon, '⛔');
   });
 });

@@ -195,10 +195,18 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     const agentsRes = await inRun(o, done, ['herdr', 'agent', 'list']);
     const agentPanes = (JSON.parse(agentsRes.stdout).result?.agents ?? []).map((a: { pane_id: string }) => a.pane_id) as string[];
     assert.ok(agentPanes.length >= 2, `agents in herdr: ${agentsRes.stdout}`);
-    // P7: launcher shell and live table panes closed; only agent panes remain
+    // P7 criterion 8: no live-table pane and launcher shell does not have focus (an agent pane is focused)
     const panesRes = await inRun(o, done, ['herdr', 'pane', 'list']);
-    const allPanes = (JSON.parse(panesRes.stdout).result?.panes ?? []).map((p: { pane_id: string }) => p.pane_id) as string[];
-    assert.deepStrictEqual(allPanes.sort(), agentPanes.sort(), 'auxiliary launcher and table panes are closed');
+    const rawPanes = (JSON.parse(panesRes.stdout).result?.panes ?? []) as Array<{ pane_id: string; focused?: boolean; title?: string }>;
+    const tablePane = rawPanes.find((p) => (p.title || '').includes('status --watch') || (p.title || '').includes('tabla'));
+    assert.strictEqual(tablePane, undefined, 'no live-table pane exists');
+    const agentsResult = (JSON.parse(agentsRes.stdout).result?.agents ?? []) as Array<{ pane_id: string; focused?: boolean }>;
+    const focusedAgent = agentsResult.find((a) => a.focused);
+    assert.ok(focusedAgent, 'an agent pane has focus (launcher shell is not focused)');
+
+    // P7 criterion 8: team status is available for the hub run
+    const teamStatus = await o.getRunTeamStatus(done.id);
+    assert.ok(Array.isArray(teamStatus) && teamStatus.length >= 2, `teamStatus rows: ${JSON.stringify(teamStatus)}`);
     for (const pane of agentPanes) {
       await inRun(o, done, ['herdr', 'pane', 'send-text', pane, 'bond-app-typed-check']);
       const read = await inRun(o, done, ['herdr', 'pane', 'read', pane]);

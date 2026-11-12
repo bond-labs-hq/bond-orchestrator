@@ -48,12 +48,12 @@ describe('npm run app:install (P3)', () => {
   it('installs the bond layout and the bond-* mods, checks versions, and passes herdr-app check', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
     const res = run('--check', '--api', 'http://127.0.0.1:3999/api/v1', '--token-file', tokenFile);
     assert.strictEqual(res.status, 0, res.stderr);
-    assert.match(res.stdout, /herdr-app check passed: bond-board, bond-settings, bond-status, bond-titlebar/);
+    assert.match(res.stdout, /herdr-app check passed: bond-agents, bond-board, bond-settings, bond-status, bond-titlebar/);
     assert.match(res.stdout, /herdr-app \d+\.\d+\.\d+ \(min 0\.1\.12\), hc \d+\.\d+\.\d+ \(min 0\.1\.17\)/);
 
     assert.ok(fs.existsSync(path.join(home, 'layouts', 'bond.json')));
     assert.ok(fs.existsSync(path.join(home, 'layouts', 'bond.svg')));
-    for (const m of ['bond-board', 'bond-settings', 'bond-status']) {
+    for (const m of ['bond-agents', 'bond-board', 'bond-settings', 'bond-status']) {
       const dir = path.join(home, 'mods', m);
       for (const f of ['main.js', 'api.js', 'config.js', 'mod.json', '.bond-app']) {
         assert.ok(fs.existsSync(path.join(dir, f)), `${m}/${f}`);

@@ -377,6 +377,27 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
+      // P7 (criterion 8): get the team status for a run
+      const runTeamStatusMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/team-status$/);
+      if (runTeamStatusMatch && method === 'GET') {
+        const runId = runTeamStatusMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        try {
+          const status = await orchestrator.getRunTeamStatus(runId);
+          sendJson(200, status);
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          sendJson(500, { error: (err as Error).message });
+        }
+        return;
+      }
+
       const runTransitionMatch =pathname.match(/^\/api\/v1\/runs\/([^/]+)\/transition$/);
       if (runTransitionMatch && method === 'POST') {
         const runId = runTransitionMatch[1];

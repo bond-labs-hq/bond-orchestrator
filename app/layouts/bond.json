@@ -93,7 +93,7 @@
           "min": 160,
           "max": 420,
           "content": {
-            "mod": "agents"
+            "mod": "bond-agents"
           }
         },
         {

@@ -141,7 +141,8 @@ export class DockerClient {
 
     // P3 (D19): no published ports. The host reaches the container only with docker exec
     // (hc machine --via). --init reaps the processes docker exec sessions leave behind.
-    args.push('--network', network, '--init');
+    // P7 (Ampliación): BOND_TEAM_NO_TABLE=1 disables bond team's live table.
+    args.push('--network', network, '--init', '-e', 'BOND_TEAM_NO_TABLE=1');
 
     // Security options: criterion 12
     if (options.securityProfile !== false) {

@@ -308,3 +308,26 @@ export function validateGitHubToken(token: unknown): token is string {
 export function validateGitHubLogin(login: unknown): login is string {
   return typeof login === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login);
 }
+
+/** P7: Row of `bond team status --json` inside the run's container. */
+export interface TeamStatusRow {
+  branch: string;
+  path: string;
+  state: 'trabajando' | 'bloqueado' | 'sin commitear' | 'lista' | 'integrada' | 'sin commits' | string;
+  ahead: number;
+  files: string[];
+  dirty: number;
+  integrated: boolean;
+  worked?: boolean;
+  managed?: boolean;
+  repo?: string;
+  base?: string;
+  agent?: {
+    name?: string;
+    kind?: string;
+    status?: string;
+    question?: string;
+    pane?: string;
+    notice?: boolean;
+  };
+}

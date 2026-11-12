@@ -50,8 +50,10 @@ class P7Docker extends DockerClient {
   async writeFile(_container: string, filePath: string, content: string | Buffer): Promise<void> {
     this.filesWritten.set(filePath, content.toString());
   }
-  override async exec(_c: string, command: string[], user?: string) {
+  execHandler?: (container: string, command: string[], user?: string) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  override async exec(c: string, command: string[], user?: string) {
     this.execCalls.push({ command, user });
+    if (this.execHandler) return this.execHandler(c, command, user);
     if (command[3] === 'bond-commit') return { stdout: `head=${HEAD_SHA}\n`, stderr: '', exitCode: 0 };
     return { stdout: '', stderr: '', exitCode: 0 };
   }
@@ -594,5 +596,73 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     // MEDIUM-3: ensureRunSocketServer recreates unix socket
     const socketDir = orchestrator.ensureRunSocketServer(run.id);
     assert.ok(fs.existsSync(path.join(socketDir, 'bond-app.sock')));
+  });
+
+  it('criterion 8: getRunTeamStatus and GET /api/v1/runs/:id/team-status', async () => {
+    const fakeRows = [
+      {
+        branch: 'feat/p7-ticket',
+        path: '/workspace/hub/repos/repo-a',
+        state: 'trabajando',
+        ahead: 2,
+        files: ['file1.ts', 'file2.ts'],
+        dirty: 0,
+        integrated: false,
+        repo: 'repo-a',
+        agent: { name: 'kevin', kind: 'agy', status: 'working', pane: 'w1:p2' },
+      },
+      {
+        branch: 'feat/p7-ticket',
+        path: '/workspace/hub/repos/repo-b',
+        state: 'bloqueado',
+        ahead: 0,
+        files: [],
+        dirty: 0,
+        integrated: false,
+        repo: 'repo-b',
+        agent: { name: 'stuart', kind: 'agy', status: 'blocked', pane: 'w1:p3', question: 'Confirm deploy?' },
+      },
+    ];
+
+    const { orchestrator, ticketRepo, runRepo, docker } = setup();
+    docker.execHandler = async (_ctr, cmd) => {
+      const fullCmd = Array.isArray(cmd) ? cmd.join(' ') : String(cmd);
+      if (fullCmd.includes('bond team status --json')) {
+        return { stdout: JSON.stringify(fakeRows), stderr: '', exitCode: 0 };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    const server = createServer(orchestrator);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    cleanups.push(() => server.close());
+
+    const ticket = ticketRepo.create({ title: 'Hub team status ticket', repo_url: 'https://github.com/o/r' });
+    const run = orchestrator.createRun(ticket.id);
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
+
+    // 1. Direct call on orchestrator
+    const status = await orchestrator.getRunTeamStatus(run.id);
+    assert.strictEqual(status.length, 2);
+    assert.strictEqual(status[0].repo, 'repo-a');
+    assert.strictEqual(status[0].state, 'trabajando');
+    assert.strictEqual(status[0].agent?.name, 'kevin');
+    assert.strictEqual(status[1].agent?.question, 'Confirm deploy?');
+
+    // 2. HTTP API GET /api/v1/runs/:id/team-status
+    const addr = server.address() as { port: number };
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/runs/${run.id}/team-status`, {
+      headers: { Authorization: `Bearer ${orchestrator.config.authToken}` },
+    });
+    assert.strictEqual(res.status, 200);
+    const body = (await res.json()) as any[];
+    assert.strictEqual(body.length, 2);
+    assert.strictEqual(body[0].ahead, 2);
+    assert.strictEqual(body[1].state, 'bloqueado');
+
+    // 3. Unknown run returns 404
+    const res404 = await fetch(`http://127.0.0.1:${addr.port}/api/v1/runs/unknown-run/team-status`, {
+      headers: { Authorization: `Bearer ${orchestrator.config.authToken}` },
+    });
+    assert.strictEqual(res404.status, 404);
   });
 });

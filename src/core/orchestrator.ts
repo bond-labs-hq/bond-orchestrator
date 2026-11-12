@@ -39,6 +39,7 @@ import {
   type Ticket,
   type RunState,
   type FailureReason,
+  type TeamStatusRow,
 } from '../types.ts';
 import type { AppConfig } from '../config.ts';
 
@@ -1032,6 +1033,29 @@ export class Orchestrator {
     const updated = this.runRepo.get(runId)!;
     this.agentEvent(updated, 'agent.finished', { manual: true });
     return updated;
+  }
+
+  /**
+   * P7 (criterion 8): get the team status for a run from `bond team status --json`
+   * executed inside the container in the hub workspace.
+   */
+  async getRunTeamStatus(runId: string): Promise<TeamStatusRow[]> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new ValidationError(`Run '${runId}' not found`);
+    if (!run.container_name) return [];
+    try {
+      const res = await this.dockerClient.exec(
+        run.container_name,
+        ['sh', '-c', 'cd /workspace/hub && exec bond team status --json </dev/null'],
+        'runner',
+        15_000
+      );
+      if (res.exitCode !== 0) return [];
+      const data = JSON.parse(res.stdout);
+      return Array.isArray(data) ? (data as TeamStatusRow[]) : [];
+    } catch {
+      return [];
+    }
   }
 
   /**

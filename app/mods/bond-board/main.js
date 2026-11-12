@@ -31,6 +31,7 @@ import { stateColor, UI } from "./brand.js";
 const REFRESH_KEY = "bond.board.refresh";
 // The board's repo/agent filter: a picker popup of this mod sets it, the board reads it.
 const FILTER_KEY = "bond.board.filter";
+const SELECTED_RUN_KEY = "bond.selected_run";
 
 export default class BondBoard extends View {
   init(_props, cx) {
@@ -433,6 +434,7 @@ export default class BondBoard extends View {
 
   selectCard(card, cx) {
     this.selectedCardId = card.id;
+    setShared(SELECTED_RUN_KEY, card.run?.id ?? null);
     const sp = this.spaceForCard(card);
     if (sp) {
       if (card.title && sp.name !== card.title) {

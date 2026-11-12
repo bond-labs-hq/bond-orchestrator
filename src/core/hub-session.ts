@@ -34,7 +34,7 @@ export class HubMountError extends Error {
 
 type ExecResult = { stdout: string; stderr: string; exitCode: number };
 
-const RUNNER_ENV = ['env', 'HOME=/home/runner', 'USER=runner', 'GIT_TERMINAL_PROMPT=0'];
+const RUNNER_ENV = ['env', 'HOME=/home/runner', 'USER=runner', 'GIT_TERMINAL_PROMPT=0', 'BOND_TEAM_NO_TABLE=1'];
 const MODEL_RE = /^[A-Za-z0-9_./:@-]{1,120}$/;
 /** Shell prefix: refuse when "$1" resolves (through symlinks) outside the hub. */
 const INSIDE_HUB = `case "$(realpath -m -- "$1")" in ${HUB_DIR}/*) ;; *) echo "outside the hub: $1" >&2; exit 9;; esac; `;
@@ -492,7 +492,7 @@ export class HubSession {
     // and puts the file back once the team is open (nothing of it reaches a commit).
     const agents = new Map(repos.map((r) => [r, teamAgentFor(ticket, r.name)]));
     for (const [r, agent] of agents) await this.setDefaultAgent(r.path, agent);
-    const words = ['bond', 'team', branch, '--yes'];
+    const words = ['bond', 'team', branch, '--yes', '--no-table'];
     const allPi = [...agents.values()].every((a) => a === 'pi');
     if (ticket.model && allPi && agents.size > 0) {
       if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
@@ -534,60 +534,7 @@ export class HubSession {
       if (last) throw new HubMountError(`bond team prompt failed: ${last}`);
     }
 
-    // P7: Close the launcher shell and live-table panes, keeping only agent panes and focusing the first agent.
-    await this.cleanupAuxiliaryPanes(repos.length);
-
     return terminal;
-  }
-
-  /**
-   * P7: After `bond team` opens the agents in the run's herdr session, close the live-table
-   * pane ('bond team status --watch') and the launcher shell pane, leaving only agent panes
-   * and focusing the first agent pane.
-   */
-  async cleanupAuxiliaryPanes(expectedAgentCount: number): Promise<void> {
-    try {
-      let agents: Array<{ pane_id?: string; agent?: string }> = [];
-      const deadline = Date.now() + 15_000;
-      while (Date.now() < deadline) {
-        const agentListRes = await this.runner(['herdr', 'agent', 'list'], 10_000);
-        if (agentListRes.exitCode === 0) {
-          try {
-            const data = JSON.parse(agentListRes.stdout) as { result?: { agents?: Array<{ pane_id?: string; agent?: string }> } };
-            agents = (data.result?.agents || []).filter((a) => Boolean(a.pane_id));
-            if (agents.length >= Math.max(1, expectedAgentCount)) break;
-          } catch {}
-        }
-        await new Promise((r) => setTimeout(r, 500));
-      }
-
-      if (agents.length === 0) return;
-
-      const agentPaneIds = new Set(agents.map((a) => a.pane_id!).filter(Boolean));
-      const firstAgentTarget = agents[0].pane_id || agents[0].agent;
-
-      // 1. Focus the first agent pane so focus leaves the launcher shell
-      if (firstAgentTarget) {
-        await this.runner(['herdr', 'agent', 'focus', firstAgentTarget], 10_000);
-      }
-
-      // 2. Close non-agent panes (launcher shell, live table)
-      const currentPanes = await this.herdrPanes();
-      if (currentPanes && currentPanes.length > 0) {
-        for (const p of currentPanes) {
-          if (!agentPaneIds.has(p)) {
-            await this.runner(['herdr', 'pane', 'close', p], 10_000);
-          }
-        }
-      }
-
-      // 3. Re-focus the first agent pane
-      if (firstAgentTarget) {
-        await this.runner(['herdr', 'agent', 'focus', firstAgentTarget], 10_000);
-      }
-    } catch {
-      // Best-effort cleanup: never fail the team launch on auxiliary pane cleanup error
-    }
   }
 }
 
