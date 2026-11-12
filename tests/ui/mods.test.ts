@@ -489,6 +489,13 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.deepStrictEqual(find(layout, 'agents')?.content, { mod: 'bond-agents' });
     assert.deepStrictEqual((find(layout, 'board')?.size as { weight: number }).weight, 3);
     assert.deepStrictEqual((find(layout, 'main')?.size as { weight: number }).weight, 3);
+    // P7: board and console split is resizable without fixed px blocking dragging
+    const work = find(layout, 'work') as { resizable?: boolean; divider?: unknown };
+    assert.strictEqual(work.resizable, true, 'work column is resizable');
+    assert.ok(work.divider, 'work column has divider');
+    const bodyNode = find(layout, 'body') as { resizable?: boolean; divider?: unknown };
+    assert.strictEqual(bodyNode.resizable, true, 'body row is resizable');
+    assert.ok(bodyNode.divider, 'body row has divider');
     const titlebar = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
     for (const id of ['settings', 'agents']) assert.ok(titlebar.includes(`"${id}")`), `the title bar toggles ${id}`);
     assert.match(titlebar, /run\("layout\.toggle", \{ id: node \}\)/);

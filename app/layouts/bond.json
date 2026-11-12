@@ -24,6 +24,7 @@
     {
       "id": "body",
       "type": "row",
+      "resizable": true,
       "divider": {
         "width": 1,
         "color": "border"
@@ -32,6 +33,7 @@
         {
           "id": "work",
           "type": "column",
+          "resizable": true,
           "divider": {
             "width": 1,
             "color": "border"
@@ -43,44 +45,55 @@
               "size": {
                 "weight": 3
               },
-              "min": 180,
+              "min": 38,
               "content": {
                 "mod": "bond-board"
               }
             },
             {
-              "id": "tabs",
-              "type": "block",
-              "size": {
-                "px": 30
-              },
-              "content": {
-                "mod": "bond-tabs"
-              }
-            },
-            {
-              "id": "main",
-              "type": "block",
+              "id": "console",
+              "type": "column",
               "size": {
                 "weight": 3
               },
               "min": 120,
-              "background": "canvas",
-              "content": {
-                "tab": "active",
-                "pane": {
-                  "gap": 6,
-                  "radius": 8,
-                  "border": {
-                    "width": 1,
-                    "color": "border"
+              "resizable": false,
+              "children": [
+                {
+                  "id": "tabs",
+                  "type": "block",
+                  "size": {
+                    "px": 30
                   },
-                  "focus": {
-                    "width": 1,
-                    "color": "accent"
+                  "content": {
+                    "mod": "bond-tabs"
+                  }
+                },
+                {
+                  "id": "main",
+                  "type": "block",
+                  "size": {
+                    "weight": 3
+                  },
+                  "min": 90,
+                  "background": "canvas",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 6,
+                      "radius": 8,
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "focus": {
+                        "width": 1,
+                        "color": "accent"
+                      }
+                    }
                   }
                 }
-              }
+              ]
             }
           ]
         },
