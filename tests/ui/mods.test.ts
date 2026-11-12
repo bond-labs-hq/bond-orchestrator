@@ -276,6 +276,13 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
          ['this.runs = [];', `this.runs = ${JSON.stringify(runs)};`],
          ['this.loaded = false;', 'this.loaded = true; this.search.set_value("one");'],
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      // P7 criterion 10: session mode with collapsed bar showing active card and return button
+      ['bond-board', {}, 'board-session-mode',
+        [['this.tickets = [];', `this.tickets = ${JSON.stringify(tickets)};`],
+         ['this.runs = [];', `this.runs = ${JSON.stringify(runs)};`],
+         ['this.boardMode = "kanban";', 'this.boardMode = "session"; this.selectedCardId = "t-run";'],
+         ['this.loaded = false;', 'this.loaded = true;'],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       ['bond-status', {}, 'status-up',
         [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs })}; return;`]]],
       ['bond-status', {}, 'status-down',

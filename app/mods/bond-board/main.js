@@ -37,6 +37,8 @@ export default class BondBoard extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.view = p.view ?? "board";
+    this.boardMode = "kanban";
+    this.selectedCardId = null;
     this.busy = false;
     this.error = null;
     this.handle = cx.focus_handle();
@@ -432,9 +434,21 @@ export default class BondBoard extends View {
     } catch {}
   }
 
+  backToKanban(cx) {
+    this.boardMode = "kanban";
+    try {
+      run("layout.resize", { id: "board", weight: 3 });
+    } catch {}
+    if (cx) cx.notify();
+  }
+
   selectCard(card, cx) {
     this.selectedCardId = card.id;
     setShared(SELECTED_RUN_KEY, card.run?.id ?? null);
+    this.boardMode = "session";
+    try {
+      run("layout.resize", { id: "board", px: 38 });
+    } catch {}
     const sp = this.spaceForCard(card);
     if (sp) {
       if (card.title && sp.name !== card.title) {
@@ -618,10 +632,84 @@ export default class BondBoard extends View {
       .children(col.cards.map((c) => this.card(c)));
   }
 
+  renderSessionBar(card) {
+    const t = theme();
+    const colColor = stateColor(t, card.column);
+    return h_flex()
+      .id("bond-session-bar")
+      .size_full()
+      .px(10)
+      .gap(10)
+      .items_center()
+      .bg(t.chrome)
+      .border_b(1)
+      .border_color(t.border)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .id("btn-back-to-kanban")
+          .h(24)
+          .px(8)
+          .gap(4)
+          .items_center()
+          .rounded(UI.radius)
+          .bg(t.raised)
+          .border_1()
+          .border_color(t.border)
+          .text_size(11.5)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.backToKanban(cx))
+          .child("← Volver al kanban")
+      )
+      .child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .child(div().size(8).rounded(4).bg(colColor))
+          .child(
+            div()
+              .font_semibold()
+              .text_size(12.5)
+              .text_color(t.foreground)
+              .truncate()
+              .child(String(card.title || card.id))
+          )
+      )
+      .when(Boolean(card.repo), (el) =>
+        el.child(
+          div()
+            .text_size(11)
+            .text_color(t.muted)
+            .truncate()
+            .child(String(card.repo))
+        )
+      )
+      .child(div().flex_1())
+      .child(
+        div()
+          .px(6)
+          .py(1)
+          .rounded(UI.radius)
+          .bg(t.raised)
+          .text_size(11)
+          .text_color(colColor)
+          .child(String(card.state || card.column))
+      );
+  }
+
   renderBoard() {
     const t = theme();
     const cards = buildCards(this.tickets, this.runs, this.agentStatus);
     this.syncSpaces(cards);
+
+    if (this.boardMode === "session" && this.selectedCardId) {
+      const activeCard = cards.find((c) => c.id === this.selectedCardId);
+      if (activeCard) {
+        return this.renderSessionBar(activeCard);
+      }
+    }
+
     const filter = shared(FILTER_KEY) ?? {};
     const shown = filterCards(cards, { repo: filter.repo, agent: filter.agent, text: this.search.value() });
     const columns = groupByColumn(shown);
