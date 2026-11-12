@@ -534,10 +534,11 @@ export class HubSession {
       `3. Coordinate repo agents via 'bond team status' and 'bond team collect', and report progress to the user here.`,
     ].join('\n\n');
 
-    // Write prompt file
+    // Write prompt file outside the hub repo so the git worktree stays clean
+    const promptPath = '/home/runner/.bond/orchestrator-prompt.txt';
     await this.runner([
       'sh', '-c',
-      `mkdir -p ${HUB_DIR}/.bond && cat > ${HUB_DIR}/.bond/orchestrator-prompt.txt << 'EOF'\n${promptText}\nEOF`
+      `mkdir -p /home/runner/.bond && cat > ${promptPath} << 'EOF'\n${promptText}\nEOF`
     ], 15_000);
 
     // Start pi orchestrator agent in the top pane (replacing the launcher shell)
@@ -547,7 +548,7 @@ export class HubSession {
       if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
       modelArg = `--model ${shq(ticket.model)} `;
     }
-    const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${agentCmd} ${modelArg}"$(cat ${HUB_DIR}/.bond/orchestrator-prompt.txt)"`;
+    const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
     const runRes = await this.runner(['herdr', 'pane', 'run', pane, runCmd], 15_000);
     if (runRes.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(runRes.stderr || runRes.stdout)}`);
 
