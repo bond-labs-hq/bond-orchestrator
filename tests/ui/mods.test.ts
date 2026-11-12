@@ -296,6 +296,90 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-settings', {}, 'github-gh-missing',
         [['this.ghLocal = null;', 'this.ghLocal = { installed: false, ok: false, login: null };'],
          ['    this.load(cx);\n', '']]],
+      // P7 criterion 10: bond-agents with real-shaped team-status data containing null fields,
+      // and with selectedRunId set or null (following active run or listing all live runs).
+      ['bond-agents', {}, 'agents-with-nulls',
+        [['this.runs = [];', `this.runs = ${JSON.stringify([
+          { id: 'run-w', ticket_id: 't-w', state: 'waiting' },
+          { id: 'run-r', ticket_id: 't-r', state: 'running' },
+        ])};`],
+         ['this.tickets = [];', `this.tickets = ${JSON.stringify([
+          { id: 't-w', title: 'Ticket Waiting' },
+          { id: 't-r', title: 'Ticket Running' },
+        ])};`],
+         ['this.teamStatusByRun = {};', `this.teamStatusByRun = ${JSON.stringify({
+          'run-w': [
+            {
+              branch: 'feat/w',
+              path: '/workspace/hub/repos/frontend',
+              repo: 'frontend',
+              state: 'bloqueado',
+              ahead: 0,
+              files: [],
+              dirty: 0,
+              integrated: false,
+              agent: {
+                name: 'pi',
+                kind: 'pi',
+                status: 'blocked',
+                question: 'Trust parent folder?',
+                pane: 'w1:p2',
+              },
+            },
+            {
+              branch: null,
+              path: null,
+              repo: null,
+              state: 'sin commits',
+              ahead: null,
+              files: null,
+              dirty: null,
+              integrated: null,
+              agent: null,
+            },
+          ],
+          'run-r': [
+            {
+              branch: 'feat/r',
+              path: '/workspace/hub/repos/backend',
+              repo: 'backend',
+              state: 'trabajando',
+              ahead: 2,
+              files: ['index.ts'],
+              dirty: 1,
+              integrated: false,
+              agent: {
+                name: 'kevin',
+                kind: 'agy',
+                status: 'working',
+                question: null,
+                pane: null,
+              },
+            },
+          ],
+        })};`],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      ['bond-agents', {}, 'agents-selected-run',
+        [['this.runs = [];', `this.runs = ${JSON.stringify([
+          { id: 'run-w', ticket_id: 't-w', state: 'waiting' },
+        ])};`],
+         ['this.tickets = [];', `this.tickets = ${JSON.stringify([
+          { id: 't-w', title: 'Ticket Waiting' },
+        ])};`],
+         ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "run-w";'],
+         ['this.teamStatusByRun = {};', `this.teamStatusByRun = ${JSON.stringify({
+          'run-w': [
+            {
+              branch: 'feat/w',
+              repo: 'frontend',
+              state: 'trabajando',
+              ahead: 1,
+              files: ['a.ts'],
+              agent: { name: 'pi', status: 'working', question: null, pane: 'w1:p1' },
+            },
+          ],
+        })};`],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
     ];
     for (const [mod, props, name, replacements] of views) {
       const dir = path.join(scratch, `${mod}-${name}`);

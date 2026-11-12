@@ -8,8 +8,26 @@ export const MIN_HC = "0.1.17";
 /** How often the bar asks the API. */
 export const POLL_MS = 5000;
 
-/** Run states that hold a container (the board's ACTIVE_STATES). */
-const ACTIVE = ["queued", "analyzing", "running", "verifying", "blocked"];
+/** Run states that hold an active container/session (the board's active states). */
+export const ACTIVE = [
+  "queued",
+  "analyzing",
+  "running",
+  "waiting",
+  "blocked",
+  "verifying",
+  "finished",
+  "pr_ready",
+];
+
+export function isRunActive(r) {
+  if (!r || r.state === "failed") return false;
+  if (r.state === "finished" || r.state === "pr_ready") {
+    // If container_name is explicitly null, the container was torn down
+    return r.container_name !== null;
+  }
+  return ACTIVE.includes(r.state);
+}
 
 /** -1, 0 or 1, comparing "0.1.20" with "v0.1.17". */
 export function compareVersions(a, b) {
@@ -44,7 +62,7 @@ export function statusSummary(state, versions) {
       ? { tone: "ok", text: `GitHub: ${gh.login ?? "conectado"}` }
       : { tone: "warn", text: "GitHub: sin credencial" };
   const runs = Array.isArray(state?.runs) ? state.runs : null;
-  const active = runs ? runs.filter((r) => ACTIVE.includes(r.state)).length : 0;
+  const active = runs ? runs.filter((r) => isRunActive(r)).length : 0;
   const runsItem = runs === null
     ? { active: 0, text: "runs: ?" }
     : { active, text: active === 1 ? "1 run activo" : `${active} runs activos` };

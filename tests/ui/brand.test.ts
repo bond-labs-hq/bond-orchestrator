@@ -249,6 +249,19 @@ describe('brand.js and the P6 models', () => {
     s = status.statusSummary({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [{ state: 'running' }, { state: 'blocked' }, { state: 'failed' }] }, { app: '0.1.15', core: '0.1.20' });
     assert.deepStrictEqual([s.api.tone, s.github.text, s.runs.text], ['ok', 'GitHub: octo', '2 runs activos']);
     assert.deepStrictEqual(s.versions, { app: '0.1.15', core: '0.1.20' });
+    // Counts waiting and finished-alive runs too (P7 criterion 10)
+    s = status.statusSummary({
+      api: { ok: true },
+      github: { configured: true, login: 'octo' },
+      runs: [
+        { state: 'running' },
+        { state: 'waiting' },
+        { state: 'finished', container_name: 'c1' },
+        { state: 'finished', container_name: null },
+        { state: 'failed' },
+      ],
+    }, {});
+    assert.strictEqual(s.runs.text, '3 runs activos');
     s = status.statusSummary({ api: { ok: true }, github: { configured: false }, runs: [] }, {});
     assert.deepStrictEqual([s.github.tone, s.runs.text], ['warn', '0 runs activos']);
     s = status.statusSummary({ api: { ok: false, error: 'x' }, github: null, runs: null }, {});
@@ -312,17 +325,56 @@ describe('brand.js and the P6 models', () => {
       ],
     };
 
-    const sections = agents.buildAgentsSections(runs, tickets, 'run-1', teamStatus);
-    assert.strictEqual(sections.length, 2);
-    assert.strictEqual(sections[0].title, 'Task 1');
-    assert.strictEqual(sections[0].isSelected, true);
-    assert.strictEqual(sections[0].rows.length, 1);
-    assert.strictEqual(sections[0].rows[0].agentName, 'kevin');
-    assert.strictEqual(sections[0].rows[0].aheadLabel, '+1');
-    assert.strictEqual(sections[0].rows[0].filesLabel, '1');
+    // With selected run: shows only that run
+    const selectedSections = agents.buildAgentsSections(runs, tickets, 'run-1', teamStatus);
+    assert.strictEqual(selectedSections.length, 1);
+    assert.strictEqual(selectedSections[0].title, 'Task 1');
+    assert.strictEqual(selectedSections[0].isSelected, true);
+    assert.strictEqual(selectedSections[0].rows.length, 1);
+    assert.strictEqual(selectedSections[0].rows[0].agentName, 'kevin');
+    assert.strictEqual(selectedSections[0].rows[0].aheadLabel, '+1');
+    assert.strictEqual(selectedSections[0].rows[0].filesLabel, '1');
 
-    assert.strictEqual(sections[1].isSelected, false);
-    assert.strictEqual(sections[1].rows[0].question, 'Deploy now?');
-    assert.strictEqual(sections[1].rows[0].style.icon, '⛔');
+    // Without selected run: lists all live runs
+    const allSections = agents.buildAgentsSections(runs, tickets, null, teamStatus);
+    assert.strictEqual(allSections.length, 2);
+    assert.strictEqual(allSections[0].title, 'Task 1');
+    assert.strictEqual(allSections[1].title, 'Task 2');
+    assert.strictEqual(allSections[1].rows[0].question, 'Deploy now?');
+    assert.strictEqual(allSections[1].rows[0].style.icon, '⛔');
+
+    // Null and missing fields are safely handled
+    const nullRows = [
+      {
+        branch: null,
+        repo: null,
+        state: null,
+        ahead: null,
+        files: null,
+        agent: null,
+      },
+      {
+        branch: 'feat/nulls',
+        repo: '.',
+        state: 'sin commits',
+        ahead: 0,
+        files: [],
+        agent: { name: null, kind: null, status: null, question: null, pane: null },
+      },
+    ];
+    const nullSections = agents.buildAgentsSections(
+      [{ id: 'run-null', ticket_id: 't-null', state: 'waiting' }],
+      [],
+      null,
+      { 'run-null': nullRows }
+    );
+    assert.strictEqual(nullSections.length, 1);
+    assert.strictEqual(nullSections[0].rows.length, 2);
+    assert.strictEqual(nullSections[0].rows[0].agentName, 'agente');
+    assert.strictEqual(nullSections[0].rows[0].aheadLabel, '-');
+    assert.strictEqual(nullSections[0].rows[0].filesLabel, '-');
+    assert.strictEqual(nullSections[0].rows[0].repoLabel, '-');
+    assert.strictEqual(nullSections[0].rows[1].agentName, 'agente');
+    assert.strictEqual(nullSections[0].rows[1].question, null);
   });
 });

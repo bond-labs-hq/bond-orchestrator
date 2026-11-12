@@ -6,7 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, run, shared } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, REFRESH_KEY, buildAgentsSections } from "./model.js";
+import { POLL_MS, SELECTED_RUN_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections } from "./model.js";
 
 export default class BondAgents extends View {
   init(_props, cx) {
@@ -46,10 +46,10 @@ export default class BondAgents extends View {
         this.tickets = tickets ?? [];
         this.loadError = null;
 
-        // Fetch team status for runs with active or finished state
+        // Fetch team status for all live runs or the selected run
         const statusMap = {};
         const activeRuns = this.runs.filter((r) =>
-          ["running", "waiting", "verifying", "finished", "pr_ready"].includes(r.state)
+          LIVE_STATES.includes(r.state) || r.id === this.selectedRunId
         );
 
         await Promise.all(
@@ -82,9 +82,16 @@ export default class BondAgents extends View {
   }
 
   agentRow(row, t) {
-    const toneColor = t[row.style.tone] ?? t.foreground;
+    const toneColor = t[row.style?.tone] ?? t.foreground ?? "#ffffff";
+    const agentName = String(row.agentName ?? "agente");
+    const repoLabel = String(row.repoLabel ?? "-");
+    const icon = String(row.style?.icon ?? "•");
+    const label = String(row.style?.label ?? "Desconocido");
+    const ahead = String(row.aheadLabel ?? "-");
+    const files = String(row.filesLabel ?? "-");
+
     return v_flex()
-      .id(`agent-row-${row.agentName}-${row.repoLabel}`)
+      .id(`agent-row-${agentName}-${repoLabel}`)
       .w_full()
       .p(6)
       .rounded(UI.radius)
@@ -104,14 +111,14 @@ export default class BondAgents extends View {
               .text_size(12)
               .font_semibold()
               .text_color(t.foreground)
-              .child(row.agentName)
+              .child(agentName)
           )
           .child(
             div()
               .text_size(10.5)
               .text_color(t.muted)
               .truncate()
-              .child(`· ${row.repoLabel}`)
+              .child(`· ${repoLabel}`)
           )
           .child(div().flex_1())
           .child(
@@ -120,8 +127,8 @@ export default class BondAgents extends View {
               .items_center()
               .text_size(11)
               .text_color(toneColor)
-              .child(row.style.icon)
-              .child(row.style.label)
+              .child(icon)
+              .child(label)
           )
       )
       .child(
@@ -130,14 +137,17 @@ export default class BondAgents extends View {
           .gap(10)
           .text_size(11)
           .text_color(t.dim)
-          .child(div().child(`Commits: ${row.aheadLabel}`))
-          .child(div().child(`Ficheros: ${row.filesLabel}`))
+          .child(div().child(`Commits: ${ahead}`))
+          .child(div().child(`Ficheros: ${files}`))
           .when(Boolean(row.branch), (el) =>
-            el.child(div().truncate().child(`Rama: ${row.branch}`))
+            el.child(div().truncate().child(`Rama: ${String(row.branch)}`))
           )
       )
-      .when(Boolean(row.question), (el) =>
-        el.child(
+      .when(Boolean(row.question), (el) => {
+        const qText = typeof row.question === "object"
+          ? String(row.question.text ?? JSON.stringify(row.question))
+          : String(row.question);
+        return el.child(
           v_flex()
             .w_full()
             .p(6)
@@ -157,15 +167,18 @@ export default class BondAgents extends View {
               div()
                 .text_size(11)
                 .text_color(t.foreground)
-                .child(row.question)
+                .child(qText)
             )
-        )
-      );
+        );
+      });
   }
 
   renderSection(s, t) {
-    const isSelected = s.isSelected;
-    const color = stateColor(s.state, t);
+    const isSelected = Boolean(s.isSelected);
+    const color = stateColor(t, s.state) ?? t.foreground ?? "#ffffff";
+    const title = String(s.title ?? s.run?.id ?? "Run");
+    const stateText = String(s.state ?? "");
+
     return v_flex()
       .id(`agents-section-${s.run.id}`)
       .w_full()
@@ -186,7 +199,7 @@ export default class BondAgents extends View {
               .font_semibold()
               .text_color(t.foreground)
               .truncate()
-              .child(s.title)
+              .child(title)
           )
           .child(
             div()
@@ -196,7 +209,7 @@ export default class BondAgents extends View {
               .bg(t.raised)
               .text_size(10.5)
               .text_color(color)
-              .child(s.state)
+              .child(stateText)
           )
       )
       .when(s.rows.length === 0, (el) =>
@@ -265,7 +278,7 @@ export default class BondAgents extends View {
           div()
             .text_size(11.5)
             .text_color(t.blocked)
-            .child(`API: ${this.loadError}`)
+            .child(String(`API: ${this.loadError}`))
         )
       )
       .when(sections.length === 0, (el) =>
