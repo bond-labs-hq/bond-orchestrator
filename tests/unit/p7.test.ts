@@ -477,7 +477,7 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     assert.deepStrictEqual(initialRuns, []);
     assert.strictEqual(runRepo.get(run.id)!.state, 'running');
 
-    // 1. An agent completes a turn and asks a question (completion_seq: 1, idle): transitions running -> waiting
+    // 1. One agent waiting, another working: stays running (criterion 9: any working -> Running)
     agentListResponse = {
       id: 'cli:agent:list',
       result: {
@@ -487,14 +487,11 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
         ],
       },
     };
-    const waitingRuns = await orchestrator.checkAgentWaiting();
-    assert.deepStrictEqual(waitingRuns, [run.id]);
-    const waitingRun = runRepo.get(run.id)!;
-    assert.strictEqual(waitingRun.state, 'waiting');
-    assert.strictEqual(waitingRun.failure_reason, 'Esperando respuesta: frontend');
-    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'waiting');
+    const stillRunning = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(stillRunning, []);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
 
-    // 2. Both agents are now waiting: failure_reason updates to include both
+    // 2. Both agents are now waiting: transitions running -> waiting (criterion 9: all waiting -> Waiting)
     agentListResponse = {
       id: 'cli:agent:list',
       result: {
@@ -504,8 +501,12 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
         ],
       },
     };
-    await orchestrator.checkAgentWaiting();
-    assert.strictEqual(runRepo.get(run.id)!.failure_reason, 'Esperando respuesta: frontend, backend');
+    const waitingRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(waitingRuns, [run.id]);
+    const waitingRun = runRepo.get(run.id)!;
+    assert.strictEqual(waitingRun.state, 'waiting');
+    assert.strictEqual(waitingRun.failure_reason, 'Esperando respuesta: frontend, backend');
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'waiting');
 
     // 3. Every agent is working again: sweep transitions waiting -> running
     agentListResponse = {

@@ -55,6 +55,7 @@ RUN useradd --create-home --uid 10001 --shell /bin/bash runner \
 # agents start working instead of waiting on the trust dialog. Not credentials.
 COPY --chown=runner:runner herdr-config.toml /home/runner/.config/herdr/config.toml
 COPY --chown=runner:runner pi-trust.json /home/runner/.pi/agent/trust.json
+RUN ln -sf /home/runner/.pi/agent/trust.json /home/runner/.pi/agent/trusted.json
 
 COPY entrypoint.sh runner-clone.sh healthcheck.sh /usr/local/lib/runner/
 RUN chmod 0755 /usr/local/lib/runner/*.sh \

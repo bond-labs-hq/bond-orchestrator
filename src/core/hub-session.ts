@@ -460,8 +460,10 @@ export class HubSession {
 
   /**
    * Start the team: herdr's TUI in an hc terminal of the run (the session the card opens),
-   * then `bond team <branch> --yes` in its first pane, and the ticket's prompt to every
-   * agent of the branch. Returns the hc terminal's address.
+   * then start the hub orchestrator agent (pi) in the first pane in the hub root.
+   * Its prompt includes the ticket story and instructions to open the team with
+   * `bond team <branch> --repos <repos> --no-table` (BOND_TEAM_NO_TABLE=1), coordinate repo
+   * agents via `bond team prompt`, and report to the user (P7 criterion 9).
    */
   async launchTeam(
     hc: HcClient,
@@ -475,7 +477,7 @@ export class HubSession {
     const branch = ticket.target_branch;
     if (!validateBranchName(branch)) throw new HubMountError(`Invalid branch '${branch}'`);
     const terminal = await hc.startTerminal(machine, ['herdr'], HUB_DIR, 'team');
-    // Review L-2: stored before bond team runs, so a restart in between finds it.
+    // Review L-2: stored before the orchestrator runs, so a restart in between finds it.
     opts.onTerminal?.(terminal);
     const deadline = Date.now() + waitMs;
     let panes: string[] | null = null;
@@ -487,52 +489,74 @@ export class HubSession {
     if (!panes || panes.length === 0) throw new HubMountError('herdr did not start in the run');
     const pane = panes[0];
 
+    // P7 criterion 9: trust the hub folder in pi's trust.json and trusted.json
+    await this.runner([
+      'sh', '-c',
+      'mkdir -p /home/runner/.pi/agent && ' +
+      'node -e "const fs = require(\'fs\'); ' +
+      'for (const file of [\'/home/runner/.pi/agent/trust.json\', \'/home/runner/.pi/agent/trusted.json\']) { ' +
+      '  const d = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, \'utf8\')) : {}; ' +
+      '  d[\'/workspace/hub\'] = true; d[\'/workspace\'] = true; ' +
+      '  fs.writeFileSync(file, JSON.stringify(d, null, 2)); ' +
+      '}"'
+    ], 15_000);
+
     // P5 (user, 2026-11-11): bond team, without --agent, gives each repo the default agent
     // of its bond.toml. The run sets it to the ticket's agent for that repo, on disk only,
     // and puts the file back once the team is open (nothing of it reaches a commit).
     const agents = new Map(repos.map((r) => [r, teamAgentFor(ticket, r.name)]));
     for (const [r, agent] of agents) await this.setDefaultAgent(r.path, agent);
-    const words = ['bond', 'team', branch, '--yes', '--no-table'];
-    const allPi = [...agents.values()].every((a) => a === 'pi');
-    if (ticket.model && allPi && agents.size > 0) {
+
+    const story = [ticket.title, ticket.story ?? '', ticket.description ?? '', ticket.prompt ?? '']
+      .filter((s) => s.trim())
+      .join('\n\n');
+    const repoList = repos.map((r) => r.name).join(' ');
+    const teamCmd = `bond team ${shq(branch)} --repos ${repoList} --no-table`;
+    const promptText = [
+      `You are the hub orchestrator agent for this ticket. / Eres el agente orquestador del hub para este ticket.`,
+      `Ticket story / Historia del ticket:\n${story}`,
+      `Instructions / Instrucciones:`,
+      `1. Open the work team by running:`,
+      `   ${teamCmd}`,
+      `   (BOND_TEAM_NO_TABLE=1 is set in your environment).`,
+      `2. Distribute tasks to the repository agents using:`,
+      `   bond team prompt ${branch} "<task instructions>"`,
+      `3. Coordinate repo agents via 'bond team status' and 'bond team collect', and report progress to the user here.`,
+    ].join('\n\n');
+
+    // Write prompt file
+    await this.runner([
+      'sh', '-c',
+      `mkdir -p ${HUB_DIR}/.bond && cat > ${HUB_DIR}/.bond/orchestrator-prompt.txt << 'EOF'\n${promptText}\nEOF`
+    ], 15_000);
+
+    // Start pi orchestrator agent in the top pane (replacing the launcher shell)
+    const agentCmd = ticket.agent === 'pi' || !ticket.agent ? 'pi' : ticket.agent;
+    let modelArg = '';
+    if (ticket.model) {
       if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
-      words.push('--', '--model', ticket.model);
+      modelArg = `--model ${shq(ticket.model)} `;
     }
-    const marker = 'BOND_APP_TEAM_EXIT';
-    const line = `cd ${HUB_DIR} && ${words.map(shq).join(' ')}; echo ${marker}=$?`;
-    const run = await this.runner(['herdr', 'pane', 'run', pane, line], 15_000);
-    if (run.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(run.stderr || run.stdout)}`);
-    let exit: number | null = null;
+    const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${agentCmd} ${modelArg}"$(cat ${HUB_DIR}/.bond/orchestrator-prompt.txt)"`;
+    const runRes = await this.runner(['herdr', 'pane', 'run', pane, runCmd], 15_000);
+    if (runRes.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(runRes.stderr || runRes.stdout)}`);
+
+    // Wait for the team to be opened
+    let opened = false;
     while (Date.now() < deadline) {
-      const out = await this.runner(['herdr', 'pane', 'read', pane], 15_000);
-      const m = new RegExp(`^${marker}=(\\d+)`, 'm').exec(out.stdout);
-      if (m) {
-        exit = Number(m[1]);
+      if (await this.teamOpen(branch, repos.length)) {
+        opened = true;
         break;
       }
       await new Promise((r) => setTimeout(r, pollMs));
     }
-    for (const r of agents.keys()) await this.restoreDefaultAgent(r.path);
-    if (exit === null) throw new HubMountError('bond team did not finish opening the team');
-    if (exit !== 0) throw new HubMountError(`bond team failed (exit ${exit}); open the run's session to see why`);
-
-    const story = [ticket.title, ticket.story ?? '', ticket.description ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
-    // Review L3: bond team prompt has no end of options; the task never starts with '-'.
-    const prompt = story.trim() ? `Ticket: ${story}` : '';
-    if (prompt) {
-      let last = '';
-      // Review L-6: a few tries (the agents may still be starting), not until the deadline.
-      for (let attempt = 0; attempt < 6 && Date.now() < deadline; attempt++) {
-        const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && exec bond team prompt "$@" </dev/null`, '--', branch, prompt, '--no-record'], 60_000);
-        if (res.exitCode === 0) {
-          last = '';
-          break;
-        }
-        last = firstLine(res.stderr || res.stdout);
-        await new Promise((r) => setTimeout(r, pollMs * 2));
-      }
-      if (last) throw new HubMountError(`bond team prompt failed: ${last}`);
+    if (!opened) {
+      // Fallback in case agent took longer or didn't run bond team
+      const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
+      await this.runner(['sh', '-c', fallbackCmd], 60_000);
     }
+
+    for (const r of agents.keys()) await this.restoreDefaultAgent(r.path);
 
     return terminal;
   }

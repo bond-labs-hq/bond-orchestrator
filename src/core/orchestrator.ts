@@ -777,14 +777,21 @@ export class Orchestrator {
               completion_seq?: number;
               cwd?: string;
             }>;
-            const waiting = agents.filter((a) => {
-              if (a.agent_status === 'blocked') return true;
-              const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
-              return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
-            });
-            if (waiting.length > 0) {
-              isBlocked = true;
-              waitingAgentName = waiting.map((a) => a.name || a.agent || 'agente').join(', ');
+            const anyWorking = agents.some((a) => a.agent_status === 'working');
+            if (anyWorking) {
+              isBlocked = false;
+            } else if (agents.length > 0) {
+              const isWaiting = (a: { agent_status?: string; completion_seq?: number }) => {
+                if (a.agent_status === 'blocked') return true;
+                const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
+                return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
+              };
+              const waiting = agents.filter(isWaiting);
+              // P7 criterion 9: with any agent working, the run is Running; if all agents wait, Waiting.
+              if (waiting.length > 0 && agents.every(isWaiting)) {
+                isBlocked = true;
+                waitingAgentName = waiting.map((a) => a.name || a.agent || 'agente').join(', ');
+              }
             }
           }
         } catch {
