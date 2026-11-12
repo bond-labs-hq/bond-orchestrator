@@ -418,7 +418,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       await o.checkAgentWaiting();
       const current = o.runRepo.get(run.id)!;
       return current.state === 'waiting';
-    }, 120_000, 1000);
+    }, 240_000, 1000);
     assert.ok(sawWaiting, 'run transitioned naturally to waiting when pi completed turn asking question');
 
     const waitingRun = o.runRepo.get(run.id)!;

@@ -235,4 +235,95 @@ describe('Watchdog (Criteria 3 & 4, N2)', () => {
     assert.strictEqual(checkRun.state, 'running');
     assert.strictEqual(mockDocker.stoppedContainers.length, 0);
   });
+
+  it('does not time out while waiting for user, even if wall-clock exceeds timeout_minutes (P7)', async () => {
+    const ticket = ticketRepo.create({
+      id: 'ticket-waiting-timeout',
+      title: 'Waiting run timeout pause',
+      repo_url: 'https://github.com/org/repo.git',
+      timeout_minutes: 10,
+    });
+
+    const run = runRepo.create(ticket.id, 'run-waiting-timeout');
+    // Set started_at 45 minutes in the past, but state is waiting
+    const fortyFiveMinutesAgo = new Date(Date.now() - 45 * 60 * 1000).toISOString();
+    runRepo.update(run.id, {
+      state: 'waiting',
+      container_name: 'bond-app-run-waiting',
+      started_at: fortyFiveMinutesAgo,
+      cost_usd: 0.05,
+    });
+
+    const triggered = await watchdog.checkRun(run.id);
+    assert.strictEqual(triggered, false, 'watchdog must not terminate a waiting run on execution timeout');
+
+    const checkRun = runRepo.get(run.id)!;
+    assert.strictEqual(checkRun.state, 'waiting');
+    assert.strictEqual(mockDocker.stoppedContainers.length, 0);
+  });
+
+  it('does not time out in blocked or finished states (P7)', async () => {
+    const ticket = ticketRepo.create({
+      id: 'ticket-blocked-finished',
+      title: 'Blocked and finished timeout pause',
+      repo_url: 'https://github.com/org/repo.git',
+      timeout_minutes: 10,
+    });
+
+    const rBlocked = runRepo.create(ticket.id, 'run-blocked');
+    runRepo.update(rBlocked.id, {
+      state: 'blocked',
+      container_name: 'bond-app-run-blocked',
+      started_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    });
+    assert.strictEqual(await watchdog.checkRun(rBlocked.id), false);
+    assert.strictEqual(runRepo.get(rBlocked.id)!.state, 'blocked');
+
+    const rFinished = runRepo.create(ticket.id, 'run-finished');
+    runRepo.update(rFinished.id, {
+      state: 'finished',
+      container_name: 'bond-app-run-finished',
+      started_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    });
+    assert.strictEqual(await watchdog.checkRun(rFinished.id), false);
+    assert.strictEqual(runRepo.get(rFinished.id)!.state, 'finished');
+  });
+
+  it('pauses timeout clock while waiting and counts only time in running/verifying/analyzing (P7)', async () => {
+    const ticket = ticketRepo.create({
+      id: 'ticket-pause-resume',
+      title: 'Pause and resume active time',
+      repo_url: 'https://github.com/org/repo.git',
+      timeout_minutes: 10, // 600,000 ms limit
+    });
+
+    const run = runRepo.create(ticket.id, 'run-pause-resume');
+    // Wall-clock started 50 minutes ago, but only 5 minutes were spent running before entering waiting
+    const fiftyMinutesAgo = new Date(Date.now() - 50 * 60 * 1000).toISOString();
+    const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+    runRepo.update(run.id, {
+      state: 'running',
+      container_name: 'bond-app-run-pause-resume',
+      started_at: fiftyMinutesAgo,
+      active_ms: 5 * 60 * 1000, // 5 min prior active time
+      last_active_at: twoMinutesAgo, // resumed 2 min ago (total active = 7 min < 10 min)
+      cost_usd: 0.05,
+    });
+
+    // 7 min active < 10 min limit: should NOT trigger timeout
+    const triggered1 = await watchdog.checkRun(run.id);
+    assert.strictEqual(triggered1, false);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+
+    // Now advance last_active_at to 6 minutes ago (total active = 5 + 6 = 11 min > 10 min limit)
+    const sixMinutesAgo = new Date(Date.now() - 6 * 60 * 1000).toISOString();
+    runRepo.update(run.id, {
+      last_active_at: sixMinutesAgo,
+    });
+
+    const triggered2 = await watchdog.checkRun(run.id);
+    assert.strictEqual(triggered2, true);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'failed');
+    assert.strictEqual(runRepo.get(run.id)!.failure_reason, 'timeout');
+  });
 });

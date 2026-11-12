@@ -69,6 +69,8 @@ export function initDatabase(dbPath: string): DatabaseSync {
       pr_number INTEGER,
       hub_analysis TEXT,
       repo_states TEXT,
+      active_ms INTEGER NOT NULL DEFAULT 0,
+      last_active_at TEXT,
       started_at TEXT,
       finished_at TEXT,
       created_at TEXT NOT NULL,
@@ -143,6 +145,9 @@ export function initDatabase(dbPath: string): DatabaseSync {
   // P5: the hub analysis of a run.
   if (!colNames.has('hub_analysis')) db.exec('ALTER TABLE runs ADD COLUMN hub_analysis TEXT;');
   if (!colNames.has('repo_states')) db.exec('ALTER TABLE runs ADD COLUMN repo_states TEXT;');
+  // P7: active execution time tracking (paused in waiting, blocked and finished).
+  if (!colNames.has('active_ms')) db.exec('ALTER TABLE runs ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0;');
+  if (!colNames.has('last_active_at')) db.exec('ALTER TABLE runs ADD COLUMN last_active_at TEXT;');
   const ticketCols = db.prepare('PRAGMA table_info(tickets)').all() as unknown as Array<{ name: string }>;
   if (!ticketCols.some((c) => c.name === 'verify_commands')) {
     db.exec('ALTER TABLE tickets ADD COLUMN verify_commands TEXT;');

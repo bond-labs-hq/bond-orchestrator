@@ -47,10 +47,18 @@ export class FakeHcClient extends HcClient {
 
   override async assertTerminalAlive(_address: string, _settleMs?: number): Promise<void> {}
 
-  override async startTerminal(machine: string, argv: string[], cwd: string): Promise<string> {
+  override async startTerminal(
+    machine: string,
+    argv: string[],
+    cwd: string,
+    name = 'agent',
+    labels?: Record<string, string>
+  ): Promise<string> {
     if (!this.machines.has(machine)) throw new Error(`unknown machine ${machine}`);
     const address = `${machine}/t${this.terminals.filter((t) => t.machine === machine).length + 1}`;
     this.terminals.push({ machine, argv, cwd, address });
     return address;
   }
+
+  override async labelTerminal(_address: string, _labels: Record<string, string>): Promise<void> {}
 }

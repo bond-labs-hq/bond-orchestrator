@@ -113,16 +113,32 @@ export class HcClient {
   /**
    * Start the run's agent in a background terminal on that machine. Returns its address
    * (`<machine>/t1`). No parent: the terminal must not end with whatever started the
-   * orchestrator.
+   * orchestrator. Labels it with herdr.space=s1 and herdr.tab=t1 with --keep so herdr-app
+   * adopts it into its own space without an extra shell.
    */
-  async startTerminal(machine: string, argv: string[], cwd: string, name = 'agent'): Promise<string> {
+  async startTerminal(
+    machine: string,
+    argv: string[],
+    cwd: string,
+    name = 'agent',
+    labels: Record<string, string> = { 'herdr.space': 's1', 'herdr.tab': 't1' }
+  ): Promise<string> {
     if (argv.length === 0) throw new HcError('Empty agent command', 'usage');
+    const labelArgs = Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
     const res = (await this.call([
       'run', '--on', machine, '--bg', '--json', '--no-parent', '--no-notify',
+      '--keep', ...labelArgs,
       '--name', name, '--cwd', cwd, '--', ...argv,
     ])) as { address?: string };
     if (!res.address) throw new HcError('hc run returned no terminal address');
     return res.address;
+  }
+
+  /** Set labels on a terminal (`hc label <address> <key>=<value>`). */
+  async labelTerminal(address: string, labels: Record<string, string>): Promise<void> {
+    const args = Object.entries(labels).map(([k, v]) => `${k}=${v}`);
+    if (args.length === 0) return;
+    await this.call(['label', address, ...args, '--json']);
   }
 
   /**

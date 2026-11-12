@@ -156,9 +156,9 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       canOpen: Boolean(terminal) && run.state !== "queued",
       // P4: delivery, blocked runs and the PR.
       verifyFailures: Number(run?.verify_failures || 0),
-      // P5/P7: delivery can be requested on running or finished; nudge on blocked/waiting
+      // P5/P7: delivery can be requested on running or finished; nudge on blocked runs (e.g. hub_incomplete)
       canDeliver: Boolean(run && (run.state === "running" || run.state === "finished") && !run.pr_url),
-      canNudge: Boolean(run && (run.state === "blocked" || run.state === "waiting")),
+      canNudge: Boolean(run && run.state === "blocked"),
       canFinish: Boolean(run && (run.state === "running" || run.state === "waiting")),
       hubBlocked,
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),

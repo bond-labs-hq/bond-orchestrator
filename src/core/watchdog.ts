@@ -1,6 +1,7 @@
 import type { RunRepository } from '../db/run-repo.ts';
 import type { TicketRepository } from '../db/ticket-repo.ts';
 import type { Orchestrator } from './orchestrator.ts';
+import { ACTIVE_TIMEOUT_STATES } from '../types.ts';
 
 export class Watchdog {
   private timer: NodeJS.Timeout | null = null;
@@ -84,11 +85,20 @@ export class Watchdog {
         }
       }
 
-      // 3. Execution timeout check (Criterion 4)
-      if (run.started_at && ticket.timeout_minutes > 0) {
-        const elapsedMs = Date.now() - new Date(run.started_at).getTime();
+      // 3. Execution timeout check (Criterion 4, P7)
+      // Wall-clock timeout counts only time in running/verifying/analyzing (pause it in waiting, blocked and finished).
+      if (
+        run.started_at &&
+        ticket.timeout_minutes > 0 &&
+        ACTIVE_TIMEOUT_STATES.has(run.state)
+      ) {
         const timeoutMs = ticket.timeout_minutes * 60 * 1000;
-        if (elapsedMs > timeoutMs) {
+        const currentSegmentStart = run.last_active_at
+          ? new Date(run.last_active_at).getTime()
+          : new Date(run.started_at).getTime();
+        const currentSegmentMs = Math.max(0, Date.now() - currentSegmentStart);
+        const totalActiveMs = Number(run.active_ms || 0) + currentSegmentMs;
+        if (totalActiveMs > timeoutMs) {
           await this.terminateViaOrchestrator(run.id, 'timeout');
           return true;
         }

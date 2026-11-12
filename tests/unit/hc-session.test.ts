@@ -102,6 +102,7 @@ describe('hc client (P3, D19)', () => {
     assert.strictEqual(address, 'bond-r1/t1');
     assert.deepStrictEqual(calls[1], [
       'run', '--on', 'bond-r1', '--bg', '--json', '--no-parent', '--no-notify',
+      '--keep', '--label', 'herdr.space=s1', '--label', 'herdr.tab=t1',
       '--name', 'agent', '--cwd', '/workspace/repo', '--', 'pi', 'fix the bug',
     ]);
     assert.deepStrictEqual(await hc.listMachines(), ['bond-r1']);

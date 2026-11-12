@@ -103,10 +103,12 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
   it('P4: running cards offer «Entregar», blocked ones «Desbloquear» with the reason, PR Ready ones their PR', () => {
     const p4Tickets = [
       { id: 't-b', title: 'Blocked', repo_url: 'https://github.com/o/r', target_branch: 'feat/b', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'blocked' },
+      { id: 't-w', title: 'Waiting', repo_url: 'https://github.com/o/r', target_branch: 'feat/w', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'waiting' },
       { id: 't-pr', title: 'Done', repo_url: 'https://github.com/o/r', target_branch: 'feat/p', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'pr_ready' },
     ];
     const p4Runs = [
       { id: 'r-b', ticket_id: 't-b', state: 'blocked', failure_reason: 'verification_failed', verify_failures: 3, hc_terminal: 'bond-r-b/t1', created_at: '2026-11-11T10:00:00Z' },
+      { id: 'r-w', ticket_id: 't-w', state: 'waiting', failure_reason: 'Esperando respuesta: pi', hc_terminal: 'bond-r-w/t1', created_at: '2026-11-11T10:00:00Z' },
       { id: 'r-pr', ticket_id: 't-pr', state: 'pr_ready', pr_url: 'https://github.com/o/r/pull/3', pr_number: 3, created_at: '2026-11-11T10:00:00Z' },
     ];
     const cards = model.buildCards([...tickets, ...p4Tickets], [...runs, ...p4Runs], {}, NOW);
@@ -120,11 +122,14 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.strictEqual(by('t-b').failureReason, 'verification_failed');
     assert.strictEqual(by('t-b').verifyFailures, 3);
     assert.strictEqual(by('t-b').canOpen, true, 'a blocked run keeps its session');
+    assert.strictEqual(by('t-w').canNudge, false, 'waiting runs do not offer Desbloquear button (unlocking is via console typing)');
+    assert.strictEqual(by('t-w').canFinish, true);
+    assert.strictEqual(by('t-w').canOpen, true);
     assert.strictEqual(by('t-pr').prUrl, 'https://github.com/o/r/pull/3');
     assert.strictEqual(by('t-pr').canDeliver, false);
     assert.strictEqual(by('t-pr').canFinish, false);
     const cols = model.groupByColumn(cards);
-    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'waiting').cards.map((c: { id: string }) => c.id), ['t-b']);
+    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'waiting').cards.map((c: { id: string }) => c.id), ['t-b', 't-w']);
     assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'finished').cards.map((c: { id: string }) => c.id), ['t-pr']);
   });
 

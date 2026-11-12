@@ -19,7 +19,7 @@
 // | "create" | "pick", ... } when this mod is opened as a dialog or popup by the board.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
-import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
+import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
@@ -168,6 +168,13 @@ export default class BondBoard extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        if (p.machine) {
+          try {
+            const list = spaces() ?? [];
+            const sp = list.find((s) => s.machine === p.machine);
+            if (sp) run("space.close", { id: sp.id, confirmed: true });
+          } catch {}
+        }
         await cancelRun(api, p.runId);
         notify({ title: "Run cancelado", body: p.title, level: "info" });
         setShared(REFRESH_KEY, Date.now());
@@ -298,7 +305,7 @@ export default class BondBoard extends View {
   openCancel(card) {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 420,
-      props: { view: "cancel", runId: card.run.id, title: card.title },
+      props: { view: "cancel", runId: card.run.id, title: card.title, machine: card.run?.hc_machine },
     });
   }
 
@@ -361,7 +368,7 @@ export default class BondBoard extends View {
   openDelete(card) {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 480,
-      props: { view: "delete", ticketId: card.id, title: card.title, status: card.status, column: card.column },
+      props: { view: "delete", ticketId: card.id, title: card.title, status: card.status, column: card.column, machine: card.run?.hc_machine },
     });
   }
 
@@ -373,6 +380,13 @@ export default class BondBoard extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        if (p.machine) {
+          try {
+            const list = spaces() ?? [];
+            const sp = list.find((s) => s.machine === p.machine);
+            if (sp) run("space.close", { id: sp.id, confirmed: true });
+          } catch {}
+        }
         await deleteTicket(api, p.ticketId, force);
         notify({ title: "Ticket borrado", body: p.title, level: "info" });
         setShared(REFRESH_KEY, Date.now());
@@ -391,9 +405,46 @@ export default class BondBoard extends View {
     });
   }
 
+  spaceForCard(card) {
+    const machine = card?.run?.hc_machine;
+    if (!machine) return null;
+    try {
+      const list = spaces() ?? [];
+      return list.find((s) => s.machine === machine) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  syncSpaces(cards) {
+    try {
+      const list = spaces() ?? [];
+      for (const card of cards ?? []) {
+        const machine = card?.run?.hc_machine;
+        if (!machine || !card.title) continue;
+        const sp = list.find((s) => s.machine === machine);
+        if (sp && sp.name !== card.title) {
+          try {
+            run("space.rename", { id: sp.id, name: card.title });
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
   selectCard(card, cx) {
     this.selectedCardId = card.id;
-    if (card.terminal) {
+    const sp = this.spaceForCard(card);
+    if (sp) {
+      if (card.title && sp.name !== card.title) {
+        try {
+          run("space.rename", { id: sp.id, name: card.title });
+        } catch {}
+      }
+      try {
+        run("space.select", { id: sp.id });
+      } catch {}
+    } else if (card.terminal) {
       try {
         run("terminal.show", { terminal: card.terminal });
       } catch {
@@ -566,6 +617,7 @@ export default class BondBoard extends View {
   renderBoard() {
     const t = theme();
     const cards = buildCards(this.tickets, this.runs, this.agentStatus);
+    this.syncSpaces(cards);
     const filter = shared(FILTER_KEY) ?? {};
     const shown = filterCards(cards, { repo: filter.repo, agent: filter.agent, text: this.search.value() });
     const columns = groupByColumn(shown);

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Run, RunState, FailureReason, HubAnalysis, RepoDelivery } from '../types.ts';
+import { ACTIVE_TIMEOUT_STATES, type Run, type RunState, type FailureReason, type HubAnalysis, type RepoDelivery } from '../types.ts';
 
 export class RunRepository {
   private db: DatabaseSync;
@@ -76,9 +76,12 @@ export class RunRepository {
     const existing = this.get(id);
     if (!existing) return null;
 
+    const activeTime = applyActiveTimeTransition(existing, updates.state || existing.state, updates);
     const merged = {
       ...existing,
       ...updates,
+      active_ms: activeTime.active_ms,
+      last_active_at: activeTime.last_active_at,
       updated_at: updates.updated_at || new Date().toISOString(),
     };
     const stmt = this.db.prepare(`
@@ -86,6 +89,7 @@ export class RunRepository {
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
         hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
         verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?, repo_states = ?,
+        active_ms = ?, last_active_at = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -104,6 +108,8 @@ export class RunRepository {
       merged.pr_number || null,
       merged.hub_analysis ? JSON.stringify(merged.hub_analysis) : null,
       merged.repo_states ? JSON.stringify(merged.repo_states) : null,
+      merged.active_ms,
+      merged.last_active_at || null,
       merged.started_at || null,
       merged.finished_at || null,
       merged.updated_at,
@@ -128,10 +134,13 @@ export class RunRepository {
       return { updated: false, run: existing };
     }
 
+    const activeTime = applyActiveTimeTransition(existing, newState, updates);
     const merged = {
       ...existing,
       ...updates,
       state: newState,
+      active_ms: activeTime.active_ms,
+      last_active_at: activeTime.last_active_at,
       updated_at: updates.updated_at || new Date().toISOString(),
     };
     const stmt = this.db.prepare(`
@@ -139,6 +148,7 @@ export class RunRepository {
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
         hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
         verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?, repo_states = ?,
+        active_ms = ?, last_active_at = ?,
         started_at = ?, finished_at = ?, updated_at = ?
       WHERE id = ? AND state = ?
     `);
@@ -157,6 +167,8 @@ export class RunRepository {
       merged.pr_number || null,
       merged.hub_analysis ? JSON.stringify(merged.hub_analysis) : null,
       merged.repo_states ? JSON.stringify(merged.repo_states) : null,
+      merged.active_ms,
+      merged.last_active_at || null,
       merged.started_at || null,
       merged.finished_at || null,
       merged.updated_at,
@@ -193,6 +205,8 @@ export class RunRepository {
       pr_number: row.pr_number ? Number(row.pr_number) : undefined,
       hub_analysis: parseAnalysis(row.hub_analysis),
       repo_states: parseStates(row.repo_states),
+      active_ms: Number(row.active_ms || 0),
+      last_active_at: row.last_active_at ? String(row.last_active_at) : undefined,
       started_at: row.started_at ? String(row.started_at) : undefined,
       finished_at: row.finished_at ? String(row.finished_at) : undefined,
       created_at: String(row.created_at),
@@ -219,4 +233,82 @@ function parseStates(raw: unknown): Record<string, RepoDelivery> | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * P7: Compute active execution time across state transitions.
+ * Active states: 'running', 'verifying', 'analyzing'.
+ * Paused states: 'waiting', 'blocked', 'finished' (and other inactive states).
+ */
+function applyActiveTimeTransition(
+  existing: Run,
+  newState: RunState,
+  updates: Partial<Run>,
+  now = Date.now()
+): { active_ms: number; last_active_at: string | null } {
+  if (updates.active_ms !== undefined || updates.last_active_at !== undefined) {
+    return {
+      active_ms: updates.active_ms !== undefined ? Number(updates.active_ms) : Number(existing.active_ms || 0),
+      last_active_at: updates.last_active_at !== undefined ? (updates.last_active_at || null) : (existing.last_active_at || null),
+    };
+  }
+
+  const wasActive = ACTIVE_TIMEOUT_STATES.has(existing.state);
+  const willBeActive = ACTIVE_TIMEOUT_STATES.has(newState);
+
+  if (existing.state === newState) {
+    if (willBeActive && updates.started_at) {
+      return {
+        active_ms: Number(existing.active_ms || 0),
+        last_active_at: updates.started_at,
+      };
+    }
+    if (willBeActive && !existing.last_active_at && existing.started_at) {
+      return {
+        active_ms: Number(existing.active_ms || 0),
+        last_active_at: existing.started_at,
+      };
+    }
+    return {
+      active_ms: Number(existing.active_ms || 0),
+      last_active_at: existing.last_active_at || null,
+    };
+  }
+
+  // Active -> Paused
+  if (wasActive && !willBeActive) {
+    const start = existing.last_active_at
+      ? new Date(existing.last_active_at).getTime()
+      : (existing.started_at ? new Date(existing.started_at).getTime() : now);
+    const delta = Math.max(0, now - start);
+    return {
+      active_ms: Number(existing.active_ms || 0) + delta,
+      last_active_at: null,
+    };
+  }
+
+  // Paused -> Active
+  if (!wasActive && willBeActive) {
+    return {
+      active_ms: Number(existing.active_ms || 0),
+      last_active_at: updates.started_at || new Date(now).toISOString(),
+    };
+  }
+
+  // Active -> Active
+  if (wasActive && willBeActive) {
+    const start = existing.last_active_at
+      ? new Date(existing.last_active_at).getTime()
+      : (existing.started_at ? new Date(existing.started_at).getTime() : now);
+    const delta = Math.max(0, now - start);
+    return {
+      active_ms: Number(existing.active_ms || 0) + delta,
+      last_active_at: new Date(now).toISOString(),
+    };
+  }
+
+  return {
+    active_ms: Number(existing.active_ms || 0),
+    last_active_at: existing.last_active_at || null,
+  };
 }

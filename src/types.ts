@@ -15,6 +15,9 @@ export const RUN_STATES = [
 
 export type RunState = (typeof RUN_STATES)[number];
 
+/** Active execution states where wall-clock execution timeout accumulates (P7). */
+export const ACTIVE_TIMEOUT_STATES = new Set<RunState>(['running', 'verifying', 'analyzing']);
+
 export type FailureReason =
   | 'budget_exceeded'
   | 'timeout'
@@ -170,6 +173,10 @@ export interface Run {
   hub_analysis?: HubAnalysis | null;
   /** P5: delivery state of each repo of a hub run (and of the hub), by name. */
   repo_states?: Record<string, RepoDelivery> | null;
+  /** P7: accumulated execution time in active states (running, verifying, analyzing), in ms. */
+  active_ms?: number;
+  /** P7: timestamp when the current active segment started. Null when paused (waiting, blocked, finished). */
+  last_active_at?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;
