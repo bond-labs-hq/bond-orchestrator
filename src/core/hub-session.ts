@@ -476,6 +476,16 @@ export class HubSession {
     const pollMs = opts.pollMs ?? 1000;
     const branch = ticket.target_branch;
     if (!validateBranchName(branch)) throw new HubMountError(`Invalid branch '${branch}'`);
+
+    // P7 criterion 10: ensure herdr inner sidebar is hidden before starting herdr
+    await this.runner([
+      'sh', '-c',
+      'mkdir -p /home/runner/.config/herdr && ' +
+      'if ! grep -q "sidebar_collapsed_mode" /home/runner/.config/herdr/config.toml 2>/dev/null; then ' +
+      '  printf "\\n[ui]\\nsidebar_start_collapsed = true\\nsidebar_collapsed_mode = \\"hidden\\"\\n" >> /home/runner/.config/herdr/config.toml; ' +
+      'fi'
+    ], 10_000);
+
     const terminal = await hc.startTerminal(machine, ['herdr'], HUB_DIR, 'team');
     // Review L-2: stored before the orchestrator runs, so a restart in between finds it.
     opts.onTerminal?.(terminal);

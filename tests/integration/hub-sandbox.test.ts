@@ -204,6 +204,11 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     const focusedAgent = agentsResult.find((a) => a.focused);
     assert.ok(focusedAgent, 'an agent pane has focus (launcher shell is not focused)');
 
+    // P7 criterion 10: herdr's inner sidebar is hidden so the console shows only agent panes
+    const cfgRes = await inRun(o, done, ['cat', '/home/runner/.config/herdr/config.toml']);
+    assert.match(cfgRes.stdout, /sidebar_collapsed_mode\s*=\s*"hidden"/);
+    assert.match(cfgRes.stdout, /sidebar_start_collapsed\s*=\s*true/);
+
     // P7 criterion 8: team status is available for the hub run
     const teamStatus = await o.getRunTeamStatus(done.id);
     assert.ok(Array.isArray(teamStatus) && teamStatus.length >= 2, `teamStatus rows: ${JSON.stringify(teamStatus)}`);

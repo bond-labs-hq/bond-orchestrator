@@ -1,5 +1,9 @@
 # bond-app runner (P5): no first-run assistant in the run's herdr.
 onboarding = false
 
+[ui]
+sidebar_start_collapsed = true
+sidebar_collapsed_mode = "hidden"
+
 [ui.toast]
 delivery = "off"
