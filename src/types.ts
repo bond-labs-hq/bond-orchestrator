@@ -28,10 +28,9 @@ export type FailureReason =
   // P5: the hub misses something the ticket needs (the card shows the analysis).
   | 'hub_incomplete'
   | 'hub_mount_failed'
-  // P7: issue registration & analysis failure
+  // P7: issue registration failure
   | 'invalid_issue_url'
-  | 'issue_inaccessible'
-  | 'analysis_agent_failed';
+  | 'issue_inaccessible';
 
 export const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'opencode', 'copilot', 'crush', 'agy'] as const;
 export type SupportedAgent = (typeof SUPPORTED_AGENTS)[number];

@@ -304,7 +304,8 @@ export class Orchestrator {
             run.state === 'analyzing' ||
             run.state === 'verifying' ||
             run.state === 'queued' ||
-            run.state === 'blocked'
+            run.state === 'blocked' ||
+            run.state === 'waiting'
           ) {
             const isLive = run.container_name ? liveContainersMap.has(run.container_name) : false;
             if (!isLive) {
@@ -349,6 +350,21 @@ export class Orchestrator {
                 });
                 runsMarkedFailed.push(run.id);
               }
+            }
+          }
+        }
+
+        // P7 (MEDIUM-3): Re-establish Unix socket servers for live runs with Up containers
+        for (const r of activeRuns) {
+          if (
+            r.container_name &&
+            liveContainersMap.has(r.container_name) &&
+            ['running', 'analyzing', 'verifying', 'blocked', 'waiting', 'finished'].includes(r.state)
+          ) {
+            try {
+              this.ensureRunSocketServer(r.id);
+            } catch {
+              // ignore
             }
           }
         }
@@ -437,14 +453,16 @@ export class Orchestrator {
         await this.reregisterLostMachines();
         // P4 criterion 6 (M-3): an agent that ended mid-run ends the run's work.
         await this.checkAgentExits();
+        // P7 criterion 3 (HIGH-1): an agent waiting for user input moves run to waiting and back.
+        await this.checkAgentWaiting();
         this.resumeStrandedDeliveries();
         this.resumeStrandedAnalyses();
 
         // 3. N-1 (P1 debt): detect containers that died while the orchestrator was running
-        // (e.g. OOM kill). An active run (running, verifying, blocked) whose container is not
+        // (e.g. OOM kill). An active run (running, verifying, blocked, waiting) whose container is not
         // Up on two consecutive sweeps is terminated as failed/container_error through the
         // shared terminateRun path (teardown, conditional update, event).
-        const strikeStates: RunState[] = ['running', 'analyzing', 'verifying', 'blocked'];
+        const strikeStates: RunState[] = ['running', 'analyzing', 'verifying', 'blocked', 'waiting'];
         const liveContainerNames = new Set(
           managedContainers
             .filter((c) => c.status.toLowerCase().includes('up'))
@@ -545,7 +563,17 @@ export class Orchestrator {
     const reregistered: string[] = [];
     const candidates = this.runRepo
       .listActive()
-      .filter((r) => (r.state === 'running' || r.state === 'analyzing' || r.state === 'verifying' || r.state === 'blocked') && r.hc_machine && r.container_name)
+      .filter(
+        (r) =>
+          (r.state === 'running' ||
+            r.state === 'analyzing' ||
+            r.state === 'verifying' ||
+            r.state === 'blocked' ||
+            r.state === 'waiting' ||
+            r.state === 'finished') &&
+          r.hc_machine &&
+          r.container_name
+      )
       .filter((r) => !this.startingRuns.has(r.id) && !this.inFlightTerminations.has(r.id));
     if (candidates.length === 0) return reregistered;
     let machines: Set<string>;
@@ -584,7 +612,7 @@ export class Orchestrator {
     validateTransition(from, to);
     const { updated, run } = this.runRepo.updateStateConditionally(runId, from, to, {
       ...extra,
-      failure_reason: reason || undefined,
+      failure_reason: reason !== undefined ? reason : undefined,
     });
     if (!updated || !run) return false;
     this.ticketRepo.updateStatus(run.ticket_id, to);
@@ -648,6 +676,88 @@ export class Orchestrator {
       }
     }
     return ended;
+  }
+
+  /**
+   * P7 criterion 3 (HIGH-1): an agent waiting for the user moves the run to `waiting`
+   * and back to `running` when answered.
+   * - single-repo runs: hc agent status of the run terminal (`blocked`).
+   * - hub runs: `herdr agent list` inside the container as `runner`, checking for any agent
+   *   with `agent_status === 'blocked'`.
+   */
+  async checkAgentWaiting(): Promise<string[]> {
+    const transitioned: string[] = [];
+    const candidates = this.runRepo
+      .listActive()
+      .filter((r) => r.state === 'running' || r.state === 'waiting');
+
+    for (const r of candidates) {
+      if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id)) {
+        continue;
+      }
+      const ticket = this.ticketRepo.get(r.ticket_id);
+      if (!ticket) continue;
+
+      let isBlocked = false;
+      let waitingAgentName: string | null = null;
+
+      if (ticket.mode === 'hub') {
+        if (!r.container_name) continue;
+        try {
+          const res = await this.dockerClient.exec(r.container_name, ['herdr', 'agent', 'list'], 'runner', 5000);
+          if (res.exitCode === 0) {
+            const data = JSON.parse(res.stdout);
+            const agents = (data.result?.agents || []) as Array<{
+              name?: string;
+              agent?: string;
+              agent_status?: string;
+              cwd?: string;
+            }>;
+            const blocked = agents.find((a) => a.agent_status === 'blocked');
+            if (blocked) {
+              isBlocked = true;
+              waitingAgentName = blocked.name || blocked.agent || 'agente';
+            }
+          }
+        } catch {
+          continue;
+        }
+      } else {
+        if (!r.hc_terminal) continue;
+        try {
+          const t = await this.hcClient.getTerminal(r.hc_terminal);
+          if (t.state === 'live' && t.status === 'blocked') {
+            isBlocked = true;
+            waitingAgentName = ticket.agent || 'agente';
+          }
+        } catch {
+          continue;
+        }
+      }
+
+      const latest = this.runRepo.get(r.id);
+      if (!latest || (latest.state !== 'running' && latest.state !== 'waiting')) continue;
+
+      if (isBlocked) {
+        if (latest.state === 'running') {
+          const reason = `Esperando respuesta: ${waitingAgentName}`;
+          if (this.setState(r.id, 'running', 'waiting', reason)) {
+            this.ticketRepo.updateStatus(r.ticket_id, 'waiting');
+            this.agentEvent(latest, 'agent.waiting', { agent: waitingAgentName, reason });
+            transitioned.push(r.id);
+          }
+        }
+      } else if (latest.state === 'waiting') {
+        // Agent is no longer blocked (answered or resumed)
+        if (this.setState(r.id, 'waiting', 'running', null)) {
+          this.ticketRepo.updateStatus(r.ticket_id, 'running');
+          this.agentEvent(latest, 'agent.resumed', {});
+          transitioned.push(r.id);
+        }
+      }
+    }
+
+    return transitioned;
   }
 
   /** A `verifying` run with no delivery in progress (e.g. after a restart): resume it. */
@@ -876,7 +986,7 @@ export class Orchestrator {
     if (this.deliveries.has(runId)) {
       throw new ValidationError('The run is being verified or delivered: wait for it to finish before nudging');
     }
-    if (run.state !== 'blocked' && run.state !== 'running') {
+    if (run.state !== 'blocked' && run.state !== 'running' && run.state !== 'waiting') {
       throw new ValidationError(`Only a blocked or running run can be nudged (this one is '${run.state}')`);
     }
     const ticket = this.ticketRepo.get(run.ticket_id);
@@ -884,8 +994,9 @@ export class Orchestrator {
     if (ticket.mode === 'hub') return this.nudgeTeam(run, ticket, text);
     const terminal = await this.notifyAgent(runId, ticket, text);
     this.agentEvent(run, 'nudge', { terminal, message: text, from_state: run.state });
-    if (run.state === 'blocked') {
-      this.setState(runId, 'blocked', 'running', null, { verify_failures: 0 });
+    if (run.state === 'blocked' || run.state === 'waiting') {
+      this.setState(runId, run.state, 'running', null, { verify_failures: 0 });
+      this.ticketRepo.updateStatus(ticket.id, 'running');
     }
     return this.runRepo.get(runId)!;
   }
@@ -1393,10 +1504,46 @@ export class Orchestrator {
     if (run.state === 'blocked' && run.failure_reason === 'hub_incomplete') {
       return this.unblockHub(run, ticket, text);
     }
-    await this.messageTeam(run, ticket, text);
+
+    // P7 (Criterion 3): If an agent in the team is waiting for input, deliver the nudge
+    // directly to that agent's pane instead of broadcasting bond team prompt (which rejects
+    // while any agent is waiting).
+    let deliveredToPane = false;
+    if (run.state === 'waiting' && run.container_name) {
+      try {
+        const listRes = await this.dockerClient.exec(run.container_name, ['herdr', 'agent', 'list'], 'runner', 5000);
+        if (listRes.exitCode === 0) {
+          const data = JSON.parse(listRes.stdout);
+          const agents = (data.result?.agents || []) as Array<{ pane_id?: string; agent_status?: string; agent?: string }>;
+          const blocked = agents.find((a) => a.agent_status === 'blocked' && a.pane_id);
+          if (blocked && blocked.pane_id) {
+            await this.dockerClient.exec(run.container_name, ['herdr', 'pane', 'send-text', blocked.pane_id, `${text}\n`], 'runner', 5000);
+            try {
+              await this.dockerClient.exec(
+                run.container_name,
+                ['herdr', 'pane', 'report-agent', '--source', 'cli', '--agent', blocked.agent || 'pi', '--state', 'working', blocked.pane_id],
+                'runner',
+                5000
+              );
+            } catch {
+              // ignore
+            }
+            deliveredToPane = true;
+          }
+        }
+      } catch {
+        // fallback to messageTeam below
+      }
+    }
+
+    if (!deliveredToPane) {
+      await this.messageTeam(run, ticket, text);
+    }
+
     this.agentEvent(run, 'nudge', { team: ticket.target_branch, message: text, from_state: run.state });
-    if (run.state === 'blocked') {
-      this.setState(run.id, 'blocked', 'running', null, { verify_failures: 0 });
+    if (run.state === 'blocked' || run.state === 'waiting') {
+      this.setState(run.id, run.state, 'running', null, { verify_failures: 0 });
+      this.ticketRepo.updateStatus(ticket.id, 'running');
     }
     return this.runRepo.get(run.id)!;
   }
@@ -1497,6 +1644,51 @@ export class Orchestrator {
     return this.internalStartRun(runId, options);
   }
 
+  /**
+   * P7 (MEDIUM-3): Dedicated Unix socket server for 'bond-app pr' channel.
+   * Survives or is recreated upon orchestrator restart for any live runs.
+   */
+  ensureRunSocketServer(runId: string): string {
+    const existing = this.runServers.get(runId);
+    if (existing) return existing.socketDir;
+
+    const socketDir = path.join(os.tmpdir(), `bond-app-sock-${runId}`);
+    fs.mkdirSync(socketDir, { recursive: true, mode: 0o777 });
+    const hostSocketPath = path.join(socketDir, 'bond-app.sock');
+    try { fs.rmSync(hostSocketPath, { force: true }); } catch {}
+
+    const socketServer = http.createServer(async (req, res) => {
+      if (req.method === 'POST' && req.url === '/pr') {
+        try {
+          const delivered = await this.deliverRun(runId);
+          const isSuccess = delivered.state === 'finished' && Boolean(delivered.pr_url);
+          res.writeHead(isSuccess ? 200 : 500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: isSuccess,
+            state: delivered.state,
+            pr_url: delivered.pr_url,
+            pr_number: delivered.pr_number,
+            error: delivered.failure_reason,
+          }));
+        } catch (err) {
+          const msg = String((err as Error).message || err);
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: msg }));
+        }
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    socketServer.on('error', () => {});
+    socketServer.listen(hostSocketPath, () => {
+      try { fs.chmodSync(hostSocketPath, 0o666); } catch {}
+    });
+    socketServer.unref();
+    this.runServers.set(runId, { server: socketServer, socketDir });
+    return socketDir;
+  }
+
   private async internalStartRun(runId: string, options: TestStartRunOptions = {}): Promise<Run> {
     const run = this.runRepo.get(runId);
     if (!run) {
@@ -1581,40 +1773,7 @@ export class Orchestrator {
       assertQueued();
 
       // P7: Dedicated Unix socket server for 'bond-app pr' channel
-      const socketDir = path.join(os.tmpdir(), `bond-app-sock-${run.id}`);
-      fs.mkdirSync(socketDir, { recursive: true, mode: 0o777 });
-      const hostSocketPath = path.join(socketDir, 'bond-app.sock');
-      try { fs.rmSync(hostSocketPath, { force: true }); } catch {}
-
-      const socketServer = http.createServer(async (req, res) => {
-        if (req.method === 'POST' && req.url === '/pr') {
-          try {
-            const delivered = await this.deliverRun(run.id);
-            const isSuccess = delivered.state === 'finished' && Boolean(delivered.pr_url);
-            res.writeHead(isSuccess ? 200 : 500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-              ok: isSuccess,
-              state: delivered.state,
-              pr_url: delivered.pr_url,
-              pr_number: delivered.pr_number,
-              error: delivered.failure_reason,
-            }));
-          } catch (err) {
-            const msg = String((err as Error).message || err);
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: msg }));
-          }
-        } else {
-          res.writeHead(404);
-          res.end();
-        }
-      });
-      socketServer.on('error', () => {});
-      socketServer.listen(hostSocketPath, () => {
-        try { fs.chmodSync(hostSocketPath, 0o666); } catch {}
-      });
-      socketServer.unref();
-      this.runServers.set(run.id, { server: socketServer, socketDir });
+      const socketDir = this.ensureRunSocketServer(run.id);
 
       const extraMounts = [...(options.extraMounts ?? []), `${socketDir}:/var/run/bond-app`];
 
@@ -2173,7 +2332,7 @@ fi
       ticket_title: ticket.title,
       container: latestRun?.container_name ?? null,
       container_name: latestRun?.container_name ?? null,
-      network: latestRun?.id ? `bond-app-net-${latestRun.id}` : null,
+      network: latestRun?.id ? `bond-net-${latestRun.id}` : null,
       hc_machine: latestRun?.hc_machine ?? null,
       local_branch: ticket.target_branch,
       local_branches: [ticket.target_branch],

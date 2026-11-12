@@ -55,7 +55,7 @@ export class RunRepository {
   listActive(): Run[] {
     const stmt = this.db.prepare(`
       SELECT * FROM runs
-      WHERE state IN ('ready', 'queued', 'analyzing', 'running', 'verifying', 'blocked')
+      WHERE state IN ('ready', 'queued', 'analyzing', 'running', 'verifying', 'blocked', 'waiting', 'finished')
       ORDER BY created_at ASC
     `);
     const rows = stmt.all() as unknown as Array<Record<string, unknown>>;
