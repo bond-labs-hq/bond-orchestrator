@@ -6,7 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, run, shared } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections } from "./model.js";
+import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections } from "./model.js";
 
 export default class BondAgents extends View {
   init(_props, cx) {
@@ -15,16 +15,22 @@ export default class BondAgents extends View {
     this.teamStatusByRun = {};
     this.loadError = null;
     this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;
+    this.selectedTicketId = shared(SELECTED_TICKET_KEY) ?? null;
     this.seenRefresh = shared(REFRESH_KEY) ?? null;
 
     this.refresh(cx);
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
     cx.timer.every(1000, (cx) => {
-      const selected = shared(SELECTED_RUN_KEY) ?? null;
+      const selectedRun = shared(SELECTED_RUN_KEY) ?? null;
+      const selectedTicket = shared(SELECTED_TICKET_KEY) ?? null;
       const marker = shared(REFRESH_KEY) ?? null;
       let dirty = false;
-      if (selected !== this.selectedRunId) {
-        this.selectedRunId = selected;
+      if (selectedRun !== this.selectedRunId) {
+        this.selectedRunId = selectedRun;
+        dirty = true;
+      }
+      if (selectedTicket !== this.selectedTicketId) {
+        this.selectedTicketId = selectedTicket;
         dirty = true;
       }
       if (marker !== this.seenRefresh) {
@@ -46,24 +52,22 @@ export default class BondAgents extends View {
         this.tickets = tickets ?? [];
         this.loadError = null;
 
-        // Fetch team status for all live runs or the selected run
+        // Fetch team status only for the selected run
         const statusMap = {};
-        const activeRuns = this.runs.filter((r) =>
-          LIVE_STATES.includes(r.state) || r.id === this.selectedRunId
-        );
+        const targetRun = this.selectedRunId
+          ? this.runs.find((r) => r.id === this.selectedRunId)
+          : (this.selectedTicketId ? this.runs.find((r) => r.ticket_id === this.selectedTicketId) : null);
 
-        await Promise.all(
-          activeRuns.map(async (r) => {
-            try {
-              const res = await api(`/runs/${r.id}/team-status`);
-              if (Array.isArray(res)) {
-                statusMap[r.id] = res;
-              }
-            } catch {
-              // Graceful fallback if team status is unavailable
+        if (targetRun) {
+          try {
+            const res = await api(`/runs/${targetRun.id}/team-status`);
+            if (Array.isArray(res)) {
+              statusMap[targetRun.id] = res;
             }
-          })
-        );
+          } catch {
+            // Graceful fallback if team status is unavailable
+          }
+        }
 
         this.teamStatusByRun = statusMap;
       } catch (e) {
@@ -176,11 +180,11 @@ export default class BondAgents extends View {
   renderSection(s, t) {
     const isSelected = Boolean(s.isSelected);
     const color = stateColor(t, s.state) ?? t.foreground ?? "#ffffff";
-    const title = String(s.title ?? s.run?.id ?? "Run");
+    const title = String(s.title ?? s.run?.id ?? s.ticket?.id ?? "Run");
     const stateText = String(s.state ?? "");
 
     return v_flex()
-      .id(`agents-section-${s.run.id}`)
+      .id(`agents-section-${s.run?.id ?? s.ticket?.id ?? "run"}`)
       .w_full()
       .p(8)
       .rounded(UI.radius)
@@ -232,11 +236,13 @@ export default class BondAgents extends View {
 
   render() {
     const t = theme();
+    const hasSelected = Boolean(this.selectedRunId || this.selectedTicketId);
     const sections = buildAgentsSections(
       this.runs,
       this.tickets,
       this.selectedRunId,
-      this.teamStatusByRun
+      this.teamStatusByRun,
+      this.selectedTicketId
     );
 
     return v_flex()
@@ -281,7 +287,15 @@ export default class BondAgents extends View {
             .child(String(`API: ${this.loadError}`))
         )
       )
-      .when(sections.length === 0, (el) =>
+      .when(!hasSelected, (el) =>
+        el.child(
+          div()
+            .text_size(11.5)
+            .text_color(t.dim)
+            .child("Selecciona una tarjeta para ver el detalle")
+        )
+      )
+      .when(hasSelected && sections.length === 0, (el) =>
         el.child(
           div()
             .text_size(11.5)

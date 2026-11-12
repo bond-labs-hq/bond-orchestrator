@@ -32,6 +32,7 @@ const REFRESH_KEY = "bond.board.refresh";
 // The board's repo/agent filter: a picker popup of this mod sets it, the board reads it.
 const FILTER_KEY = "bond.board.filter";
 const SELECTED_RUN_KEY = "bond.selected_run";
+const SELECTED_TICKET_KEY = "bond.selected_ticket";
 
 export default class BondBoard extends View {
   init(_props, cx) {
@@ -42,6 +43,13 @@ export default class BondBoard extends View {
     this.busy = false;
     this.error = null;
     this.handle = cx.focus_handle();
+    if (this.view === "board") {
+      setShared(SELECTED_RUN_KEY, null);
+      setShared(SELECTED_TICKET_KEY, null);
+      try {
+        run("layout.hide", { id: "console" });
+      } catch {}
+    }
     if (this.view === "launch") {
       // D20: the clone uses the GitHub credential stored in Ajustes (the user's gh
       // session); the dialog never asks for a token. Without one, it says so.
@@ -436,6 +444,12 @@ export default class BondBoard extends View {
 
   backToKanban(cx) {
     this.boardMode = "kanban";
+    this.selectedCardId = null;
+    setShared(SELECTED_RUN_KEY, null);
+    setShared(SELECTED_TICKET_KEY, null);
+    try {
+      run("layout.hide", { id: "console" });
+    } catch {}
     try {
       run("layout.resize", { id: "board", weight: 3 });
     } catch {}
@@ -445,7 +459,14 @@ export default class BondBoard extends View {
   selectCard(card, cx) {
     this.selectedCardId = card.id;
     setShared(SELECTED_RUN_KEY, card.run?.id ?? null);
+    setShared(SELECTED_TICKET_KEY, card.id);
     this.boardMode = "session";
+    try {
+      run("layout.show", { id: "console" });
+    } catch {}
+    try {
+      run("layout.show", { id: "main" });
+    } catch {}
     try {
       run("layout.resize", { id: "board", px: 38 });
     } catch {}
@@ -468,9 +489,6 @@ export default class BondBoard extends View {
         } catch {}
       }
     }
-    try {
-      run("layout.show", { id: "main" });
-    } catch {}
     if (cx) cx.notify();
   }
 
@@ -708,6 +726,7 @@ export default class BondBoard extends View {
       if (activeCard) {
         return this.renderSessionBar(activeCard);
       }
+      this.backToKanban();
     }
 
     const filter = shared(FILTER_KEY) ?? {};

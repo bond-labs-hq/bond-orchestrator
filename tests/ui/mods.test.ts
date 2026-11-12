@@ -304,7 +304,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         [['this.ghLocal = null;', 'this.ghLocal = { installed: false, ok: false, login: null };'],
          ['    this.load(cx);\n', '']]],
       // P7 criterion 10: bond-agents with real-shaped team-status data containing null fields,
-      // and with selectedRunId set or null (following active run or listing all live runs).
+      // and with selectedRunId set or null (following active run or listing prompt when unselected).
       ['bond-agents', {}, 'agents-with-nulls',
         [['this.runs = [];', `this.runs = ${JSON.stringify([
           { id: 'run-w', ticket_id: 't-w', state: 'waiting' },
@@ -314,6 +314,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
           { id: 't-w', title: 'Ticket Waiting' },
           { id: 't-r', title: 'Ticket Running' },
         ])};`],
+         ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "run-w";'],
          ['this.teamStatusByRun = {};', `this.teamStatusByRun = ${JSON.stringify({
           'run-w': [
             {
@@ -387,6 +388,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
           ],
         })};`],
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      ['bond-agents', {}, 'agents-unselected', []],
     ];
     for (const [mod, props, name, replacements] of views) {
       const dir = path.join(scratch, `${mod}-${name}`);
@@ -496,6 +498,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.deepStrictEqual(find(layout, 'agents')?.content, { mod: 'bond-agents' });
     assert.deepStrictEqual((find(layout, 'board')?.size as { weight: number }).weight, 3);
     assert.deepStrictEqual((find(layout, 'main')?.size as { weight: number }).weight, 3);
+    assert.strictEqual(find(layout, 'console')?.hidden, true, 'console starts collapsed/hidden in kanban mode');
     // P7: board and console split is resizable without fixed px blocking dragging
     const work = find(layout, 'work') as { resizable?: boolean; divider?: unknown };
     assert.strictEqual(work.resizable, true, 'work column is resizable');

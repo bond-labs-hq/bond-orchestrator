@@ -4,6 +4,7 @@
 
 export const POLL_MS = 3000;
 export const SELECTED_RUN_KEY = "bond.selected_run";
+export const SELECTED_TICKET_KEY = "bond.selected_ticket";
 export const REFRESH_KEY = "bond.refresh";
 
 export const LIVE_STATES = ["running", "waiting", "verifying", "blocked", "finished", "pr_ready"];
@@ -40,38 +41,39 @@ export function repoDisplayName(row, ticket) {
 
 /**
  * Builds the display list of run sections for the agents panel.
- * Follows the active/selected run; when none is selected, lists all live runs' agents.
+ * Shows ONLY the selected card's run/ticket; when none is selected, returns empty array
+ * (so the panel can prompt the user to select a card).
  * @param {Array} runs - List of runs from /runs
  * @param {Array} tickets - List of tickets from /tickets
  * @param {string|null} selectedRunId - Run ID selected in the board (shared)
  * @param {Record<string, Array>} teamStatusByRun - Map of runId -> team status rows
+ * @param {string|null} [selectedTicketId] - Ticket ID selected in the board (shared)
  */
-export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRun) {
+export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRun, selectedTicketId) {
+  if (!selectedRunId && !selectedTicketId) {
+    return [];
+  }
+
   const ticketMap = new Map((tickets || []).map((t) => [t.id, t]));
-  const liveRuns = (runs || []).filter((r) => LIVE_STATES.includes(r.state));
 
-  let targetRuns = [];
+  let targetRun = null;
   if (selectedRunId) {
-    const selected = (runs || []).find((r) => r.id === selectedRunId);
-    if (selected) {
-      targetRuns = [selected];
-    }
+    targetRun = (runs || []).find((r) => r.id === selectedRunId) || null;
   }
-  if (targetRuns.length === 0) {
-    targetRuns = liveRuns;
+  if (!targetRun && selectedTicketId) {
+    targetRun = (runs || []).find((r) => r.ticket_id === selectedTicketId) || null;
   }
 
-  return targetRuns.map((run) => {
-    const ticket = ticketMap.get(run.ticket_id) || null;
-    const rows = teamStatusByRun?.[run.id] || [];
-    const isSelected = run.id === selectedRunId;
+  if (targetRun) {
+    const ticket = ticketMap.get(targetRun.ticket_id) || null;
+    const rows = teamStatusByRun?.[targetRun.id] || [];
 
-    return {
-      run,
+    return [{
+      run: targetRun,
       ticket,
-      isSelected,
-      title: ticket?.title || run.id,
-      state: run.state,
+      isSelected: true,
+      title: ticket?.title || targetRun.id,
+      state: targetRun.state,
       rows: rows.map((r) => {
         const agent = r?.agent || {};
         return {
@@ -86,6 +88,22 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
           style: stateInfo(r?.state),
         };
       }),
-    };
-  });
+    }];
+  }
+
+  if (selectedTicketId) {
+    const ticket = ticketMap.get(selectedTicketId) || null;
+    if (ticket) {
+      return [{
+        run: null,
+        ticket,
+        isSelected: true,
+        title: ticket.title || ticket.id,
+        state: ticket.status || "ready",
+        rows: [],
+      }];
+    }
+  }
+
+  return [];
 }

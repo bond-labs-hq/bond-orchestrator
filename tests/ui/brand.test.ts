@@ -335,13 +335,21 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(selectedSections[0].rows[0].aheadLabel, '+1');
     assert.strictEqual(selectedSections[0].rows[0].filesLabel, '1');
 
-    // Without selected run: lists all live runs
+    // With another selected run: shows only that run
+    const run2Sections = agents.buildAgentsSections(runs, tickets, 'run-2', teamStatus);
+    assert.strictEqual(run2Sections.length, 1);
+    assert.strictEqual(run2Sections[0].title, 'Task 2');
+    assert.strictEqual(run2Sections[0].rows[0].question, 'Deploy now?');
+    assert.strictEqual(run2Sections[0].rows[0].style.icon, '⛔');
+
+    // With selected ticket: shows that ticket's run
+    const ticketSections = agents.buildAgentsSections(runs, tickets, null, teamStatus, 't-2');
+    assert.strictEqual(ticketSections.length, 1);
+    assert.strictEqual(ticketSections[0].title, 'Task 2');
+
+    // Without selected run or ticket: empty (panel prompts user to select a card)
     const allSections = agents.buildAgentsSections(runs, tickets, null, teamStatus);
-    assert.strictEqual(allSections.length, 2);
-    assert.strictEqual(allSections[0].title, 'Task 1');
-    assert.strictEqual(allSections[1].title, 'Task 2');
-    assert.strictEqual(allSections[1].rows[0].question, 'Deploy now?');
-    assert.strictEqual(allSections[1].rows[0].style.icon, '⛔');
+    assert.strictEqual(allSections.length, 0);
 
     // Null and missing fields are safely handled
     const nullRows = [
@@ -365,7 +373,7 @@ describe('brand.js and the P6 models', () => {
     const nullSections = agents.buildAgentsSections(
       [{ id: 'run-null', ticket_id: 't-null', state: 'waiting' }],
       [],
-      null,
+      'run-null',
       { 'run-null': nullRows }
     );
     assert.strictEqual(nullSections.length, 1);

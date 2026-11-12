@@ -53,6 +53,7 @@
             {
               "id": "console",
               "type": "column",
+              "hidden": true,
               "size": {
                 "weight": 3
               },
