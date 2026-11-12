@@ -454,6 +454,9 @@ export default class BondBoard extends View {
         } catch {}
       }
     }
+    try {
+      run("layout.show", { id: "main" });
+    } catch {}
     if (cx) cx.notify();
   }
 

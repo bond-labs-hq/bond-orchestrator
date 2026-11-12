@@ -55,7 +55,7 @@
                 "px": 30
               },
               "content": {
-                "mod": "tabs"
+                "mod": "bond-tabs"
               }
             },
             {

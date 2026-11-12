@@ -233,7 +233,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
   it('herdr-app check passes for every bond-* mod', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const mods = fs.readdirSync(modsDir).filter((n) => n.startsWith('bond-'));
-    assert.deepStrictEqual(mods.sort(), ['bond-agents', 'bond-board', 'bond-settings', 'bond-status', 'bond-titlebar']);
+    assert.deepStrictEqual(mods.sort(), ['bond-agents', 'bond-board', 'bond-settings', 'bond-status', 'bond-tabs', 'bond-titlebar']);
     for (const m of mods) {
       const out = check(path.join(modsDir, m));
       assert.match(out, /check passed/);
@@ -415,7 +415,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     for (const [f, mods] of [
       ['api.js', ['bond-agents', 'bond-board', 'bond-settings', 'bond-status']],
       ['config.js', ['bond-agents', 'bond-board', 'bond-settings', 'bond-status']],
-      ['brand.js', ['bond-agents', 'bond-board', 'bond-settings', 'bond-status', 'bond-titlebar']],
+      ['brand.js', ['bond-agents', 'bond-board', 'bond-settings', 'bond-status', 'bond-tabs', 'bond-titlebar']],
     ] as const) {
       const a = fs.readFileSync(path.join(modsDir, mods[0], f), 'utf8');
       for (const m of mods.slice(1)) {
@@ -437,5 +437,34 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const apiSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'api.js'), 'utf8');
     assert.match(apiSrc, /readTextFile\(path\)/);
     assert.match(apiSrc, /Authorization: `Bearer \$\{auth\}`/);
+  });
+
+  it('bond-tabs console header has no window buttons, hides main without killing run terminal, and guards run tabs', () => {
+    const layout = JSON.parse(fs.readFileSync(path.join(repoRoot, 'app', 'layouts', 'bond.json'), 'utf8'));
+    const find = (n: Record<string, unknown>, id: string): Record<string, unknown> | null => {
+      if (n.id === id) return n;
+      for (const c of (n.children as Array<Record<string, unknown>> | undefined) ?? []) {
+        const f = find(c, id);
+        if (f) return f;
+      }
+      return null;
+    };
+    const tabsBlock = find(layout, 'tabs');
+    assert.deepStrictEqual(tabsBlock?.content, { mod: 'bond-tabs' }, 'bond.json tabs block uses bond-tabs');
+
+    const tabsSrc = fs.readFileSync(path.join(modsDir, 'bond-tabs', 'main.js'), 'utf8');
+    // 1. Console area must not show window buttons (only bond-titlebar has them)
+    assert.strictEqual(tabsSrc.includes('window.close'), false, 'bond-tabs must never call window.close');
+    assert.strictEqual(tabsSrc.includes('window.minimize'), false, 'bond-tabs must never call window.minimize');
+    assert.strictEqual(tabsSrc.includes('window.maximize'), false, 'bond-tabs must never call window.maximize');
+    assert.strictEqual(tabsSrc.includes('close-window'), false, 'no window close button in bond-tabs');
+
+    // 2. Closes/hides only the console view ('main' block) without killing terminal
+    assert.match(tabsSrc, /layout\.(hide|show)/, 'toggles console block using layout.hide / layout.show');
+    assert.strictEqual(tabsSrc.includes('pane.close'), false, 'bond-tabs must never call pane.close');
+
+    // 3. Run space tabs are non-closable (no close-${c.id} rendered for run space)
+    assert.match(tabsSrc, /isRunSpace/, 'detects run spaces');
+    assert.match(tabsSrc, /!isRun/, 'protects run tabs from closing');
   });
 });
