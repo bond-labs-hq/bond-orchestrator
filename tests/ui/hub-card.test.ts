@@ -43,11 +43,11 @@ describe('P5 board: hub cards', () => {
     assert.strictEqual(card.canApprove, false);
   });
 
-  it('an analyzing run sits in Running and says so; a running hub run can be delivered', () => {
+  it('an analyzing run sits in Ready and says so; a running hub run can be delivered', () => {
     const [a] = model.buildCards([hubTicket], [run({ state: 'analyzing', failure_reason: null, hub_analysis: null })]);
     assert.strictEqual(a.agentState, 'analizando el hub…');
     const cols = model.groupByColumn([a]);
-    assert.strictEqual(cols.find((c: { id: string }) => c.id === 'running').cards.length, 1);
+    assert.strictEqual(cols.find((c: { id: string }) => c.id === 'ready').cards.length, 1);
     const [r] = model.buildCards([hubTicket], [run({ state: 'running', failure_reason: null, hc_terminal: 'bond-r1/t1' })]);
     assert.strictEqual(r.canDeliver, true);
     assert.strictEqual(r.canOpen, true);

@@ -169,7 +169,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     assert.strictEqual(started.state, 'analyzing');
     const done = await waitAnalysis(o, run.id);
     assert.strictEqual(done.hub_analysis?.status, 'ready', `analysis: ${JSON.stringify(done.hub_analysis)}`);
-    assert.strictEqual(done.state, 'running', `state ${done.state} (${done.failure_reason})`);
+    assert.strictEqual(done.state, 'running', `state ${done.state} (${done.failure_reason}): ${JSON.stringify(done.hub_analysis)}`);
     assert.deepStrictEqual(done.hub_analysis!.repos.map((r) => r.name).sort(), ['bond-app-sandbox-2', 'bond-app-sandbox-3']);
     assert.ok(done.hub_analysis!.agent_summary !== null, `the hub agent answered: ${JSON.stringify(done.hub_analysis!.warnings)}`);
 
@@ -381,6 +381,87 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     assert.strictEqual(done.state, 'running', `after approval: ${JSON.stringify(done.hub_analysis)}`);
     const team = await teamOf(o, done);
     assert.deepStrictEqual(team.map((w) => w.repo).sort(), ['repos/bond-app-sandbox', 'repos/bond-app-sandbox-2', 'repos/bond-app-sandbox-3']);
+  });
+
+  it('criterion 3 (P7): an agent waiting for user input moves the run to waiting and back to running when answered', async (t) => {
+    if (!piConfig()) return t.skip('no llamaswap provider in ~/.pi/agent/models.json');
+    const o = makeOrchestrator(tempDir, `${instanceId}-5`, { analysisCommand: 'off' }, token);
+    const ticket = o.ticketRepo.create({
+      id: `p7-c3-${Date.now()}`,
+      title: 'Añadir una sección «Uso» al README de bond-app-sandbox-2 y de bond-app-sandbox-3',
+      prompt: 'Solo esos dos repos, que ya están en el hub. No hace falta ningún otro repo. Pregunta confirmación antes de tocar ningún archivo.',
+      hub_url: `https://github.com/${HUB}.git`,
+      agent: 'pi',
+      repo_agents: { 'bond-app-sandbox-3': 'pi' },
+      model: MODEL,
+      timeout_minutes: 20,
+    });
+    const run = o.createRun(ticket.id);
+    runs.push({ o, id: run.id });
+    await o.startRun(run.id);
+    const done = await waitAnalysis(o, run.id);
+    assert.strictEqual(done.state, 'running', `state ${done.state} (${done.failure_reason}): ${JSON.stringify(done.hub_analysis)}`);
+
+    // The team is open in Herdr. Retrieve agents from herdr agent list inside the container.
+    const agentsRes = await inRun(o, done, ['herdr', 'agent', 'list']);
+    const agents = (JSON.parse(agentsRes.stdout).result?.agents ?? []) as Array<{
+      pane_id: string;
+      agent: string;
+      name?: string;
+    }>;
+    assert.ok(agents.length >= 2, `expected at least 2 agents: ${agentsRes.stdout}`);
+    const agentToBlock = agents[0];
+
+    // 1. Agent asks a question and is waiting for user response: pane reports blocked
+    await inRun(o, done, [
+      'herdr', 'pane', 'report-agent',
+      '--source', 'cli',
+      '--agent', agentToBlock.agent || 'pi',
+      '--state', 'blocked',
+      agentToBlock.pane_id,
+      '--message', '¿Deseas continuar?'
+    ]);
+
+    // Orchestrator periodic sweep detects the blocked agent and transitions run -> waiting
+    const waitingRuns = await o.checkAgentWaiting();
+    assert.ok(waitingRuns.includes(run.id), 'run transitioned to waiting');
+    const waitingRun = o.runRepo.get(run.id)!;
+    assert.strictEqual(waitingRun.state, 'waiting');
+    assert.match(waitingRun.failure_reason || '', /Esperando respuesta/);
+    assert.strictEqual(o.ticketRepo.get(ticket.id)!.status, 'waiting');
+
+    // 2. User answers the agent via nudgeRun
+    const nudgedRun = await o.nudgeRun(run.id, 'Sí, continúa');
+    assert.strictEqual(nudgedRun.state, 'running');
+    assert.strictEqual(nudgedRun.failure_reason, undefined);
+    assert.strictEqual(o.ticketRepo.get(ticket.id)!.status, 'running');
+
+    // 3. Alternatively, if agent pane was blocked and user answers in terminal (pane resumed)
+    await inRun(o, done, [
+      'herdr', 'pane', 'report-agent',
+      '--source', 'cli',
+      '--agent', agentToBlock.agent || 'pi',
+      '--state', 'blocked',
+      agentToBlock.pane_id,
+      '--message', '¿Deseas guardar?'
+    ]);
+    await o.checkAgentWaiting();
+    assert.strictEqual(o.runRepo.get(run.id)!.state, 'waiting');
+
+    // Agent resumes working after user types in the terminal
+    await inRun(o, done, [
+      'herdr', 'pane', 'report-agent',
+      '--source', 'cli',
+      '--agent', agentToBlock.agent || 'pi',
+      '--state', 'working',
+      agentToBlock.pane_id,
+    ]);
+    const resumedSweep = await o.checkAgentWaiting();
+    assert.ok(resumedSweep.includes(run.id), 'run transitioned back to running');
+    const backToRunning = o.runRepo.get(run.id)!;
+    assert.strictEqual(backToRunning.state, 'running');
+    assert.strictEqual(backToRunning.failure_reason, undefined);
+    assert.strictEqual(o.ticketRepo.get(ticket.id)!.status, 'running');
   });
 
   it('cancelling a hub run removes its machine, container and network', async () => {

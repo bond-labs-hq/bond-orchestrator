@@ -385,4 +385,112 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     );
     assert.strictEqual(gh.deletedBranches.length, 0, 'branch was protected from deletion');
   });
+
+  it('checkAgentWaiting (Criterion 3): single-repo run moves running <-> waiting based on hc status', async () => {
+    const { orchestrator, ticketRepo, runRepo, hc } = setup();
+    const ticket = ticketRepo.create({ title: 'Single repo agent', repo_url: 'https://github.com/o/r', agent: 'pi' });
+    const run = orchestrator.createRun(ticket.id);
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+
+    // 1. Terminal status becomes 'blocked': transitions running -> waiting
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'blocked', exit_code: null });
+    const waitingRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(waitingRuns, [run.id]);
+    const waitingRun = runRepo.get(run.id)!;
+    assert.strictEqual(waitingRun.state, 'waiting');
+    assert.strictEqual(waitingRun.failure_reason, 'Esperando respuesta: pi');
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'waiting');
+
+    // 2. Terminal status is no longer 'blocked': transitions waiting -> running
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'working', exit_code: null });
+    const resumedRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(resumedRuns, [run.id]);
+    const resumedRun = runRepo.get(run.id)!;
+    assert.strictEqual(resumedRun.state, 'running');
+    assert.strictEqual(resumedRun.failure_reason, undefined);
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'running');
+  });
+
+  it('checkAgentWaiting (Criterion 3): hub run moves running <-> waiting based on herdr agent list', async () => {
+    const { orchestrator, ticketRepo, runRepo, docker } = setup();
+    const ticket = ticketRepo.create({
+      title: 'Hub team waiting',
+      repos: [{ url: 'https://github.com/o/r1' }, { url: 'https://github.com/o/r2' }],
+      agent: 'pi',
+    });
+    assert.strictEqual(ticket.mode, 'hub');
+    const run = orchestrator.createRun(ticket.id);
+    runRepo.update(run.id, {
+      state: 'running',
+      container_name: 'bond-app-hub-test',
+      container_id: 'ctr-hub-test',
+    });
+    ticketRepo.updateStatus(ticket.id, 'running');
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+
+    // Mock docker exec to return a blocked agent from herdr agent list
+    let agentListResponse = {
+      id: 'cli:agent:list',
+      result: {
+        agents: [
+          { name: 'frontend', agent: 'pi', agent_status: 'blocked', pane_id: 'w1:p1' },
+          { name: 'backend', agent: 'pi', agent_status: 'working', pane_id: 'w1:p2' },
+        ],
+      },
+    };
+    docker.exec = async (_c: string, cmd: string[]) => {
+      if (cmd.join(' ') === 'herdr agent list') {
+        return { stdout: JSON.stringify(agentListResponse), stderr: '', exitCode: 0 };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+
+    // 1. Sweep transitions running -> waiting
+    const waitingRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(waitingRuns, [run.id]);
+    const waitingRun = runRepo.get(run.id)!;
+    assert.strictEqual(waitingRun.state, 'waiting');
+    assert.strictEqual(waitingRun.failure_reason, 'Esperando respuesta: frontend');
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'waiting');
+
+    // 2. Agents are no longer blocked: sweep transitions waiting -> running
+    agentListResponse = {
+      id: 'cli:agent:list',
+      result: {
+        agents: [
+          { name: 'frontend', agent: 'pi', agent_status: 'working', pane_id: 'w1:p1' },
+          { name: 'backend', agent: 'pi', agent_status: 'idle', pane_id: 'w1:p2' },
+        ],
+      },
+    };
+    const resumedRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(resumedRuns, [run.id]);
+    const resumedRun = runRepo.get(run.id)!;
+    assert.strictEqual(resumedRun.state, 'running');
+    assert.strictEqual(resumedRun.failure_reason, undefined);
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'running');
+  });
+
+  it('MEDIUM-3 & L-1: socket server recreation, reregistration of waiting/finished runs, and network preview name', async () => {
+    const { orchestrator, ticketRepo, runRepo, hc } = setup();
+    const ticket = ticketRepo.create({ title: 'Reconciliation ticket', repo_url: 'https://github.com/o/r' });
+    const run = orchestrator.createRun(ticket.id);
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
+    runRepo.update(run.id, { state: 'finished' });
+
+    // L-1: Delete preview reports bond-net-<runId>
+    const preview = await orchestrator.getDeletePreview(ticket.id);
+    assert.strictEqual(preview.network, `bond-net-${run.id}`);
+
+    // MEDIUM-3: reregisterLostMachines includes 'finished' and 'waiting' runs
+    const machine = runRepo.get(run.id)!.hc_machine!;
+    hc.machines.delete(machine);
+    const reregistered = await orchestrator.reregisterLostMachines();
+    assert.ok(reregistered.includes(run.id), 'finished run machine was reregistered in hc');
+
+    // MEDIUM-3: ensureRunSocketServer recreates unix socket
+    const socketDir = orchestrator.ensureRunSocketServer(run.id);
+    assert.ok(fs.existsSync(path.join(socketDir, 'bond-app.sock')));
+  });
 });
