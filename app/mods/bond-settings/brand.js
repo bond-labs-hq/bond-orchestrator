@@ -17,21 +17,31 @@ export const UI = {
   text: { title: 14, body: 12.5, small: 11, tiny: 10.5 },
   button: 26,
   folded: 34, // width of a folded (empty) board column
+  columnWidth: 270, // P7: fixed column width
 };
 
 /** Theme color of each board column / ticket state; herdr's name when the theme has no bond_*. */
 const STATE_FALLBACK = {
   ready: "idle",
   running: "working",
+  waiting: "blocked",
+  finished: "done",
+  error: "blocked",
   verifying: "accent",
   pr_ready: "done",
   blocked: "blocked",
   failed: "blocked",
 };
 
+const STATE_THEME_KEY = {
+  waiting: "bond_blocked",
+  finished: "bond_pr_ready",
+  error: "bond_failed",
+};
+
 /** The color of a board column or state (`ready`, `running`, ...) in theme `t`. */
 export function stateColor(t, id) {
-  return t[`bond_${id}`] ?? t[STATE_FALLBACK[id]] ?? t.accent;
+  return t[`bond_${id}`] ?? t[STATE_THEME_KEY[id]] ?? t[STATE_FALLBACK[id]] ?? t.accent;
 }
 
 /** Relative luminance of `#rrggbb[aa]` (WCAG), 0..1. */

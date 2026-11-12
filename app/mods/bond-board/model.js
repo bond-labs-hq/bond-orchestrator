@@ -1,18 +1,17 @@
 // bond-board: the board's data model. Pure JavaScript with no herdr or gpui imports, so
 // Node tests can import it (tests/ui). The view (main.js) only draws what this returns.
 
-/** Board columns, in order: label and the ticket statuses each one shows. */
+/** Board columns, in order: label and the ticket statuses each one shows (P7: 5 fixed columns). */
 export const COLUMNS = [
-  { id: "ready", label: "Ready", states: ["ready"] },
-  { id: "running", label: "Running", states: ["queued", "analyzing", "running"] },
-  { id: "verifying", label: "Verifying", states: ["verifying"] },
-  { id: "pr_ready", label: "PR Ready", states: ["pr_ready"] },
-  { id: "blocked", label: "Blocked", states: ["blocked"] },
-  { id: "failed", label: "Failed", states: ["failed"] },
+  { id: "ready", label: "Ready", states: ["ready", "queued"] },
+  { id: "running", label: "Running", states: ["running", "analyzing", "verifying"] },
+  { id: "waiting", label: "Waiting", states: ["waiting", "blocked"] },
+  { id: "finished", label: "Finished", states: ["finished", "pr_ready"] },
+  { id: "error", label: "Error", states: ["failed", "error"] },
 ];
 
 /** Run states that hold a container (and an hc session once running). */
-export const ACTIVE_STATES = ["queued", "analyzing", "running", "verifying", "blocked"];
+export const ACTIVE_STATES = ["queued", "analyzing", "running", "verifying", "waiting", "blocked", "finished"];
 
 /** How often the board polls the API (P3 criterion 2: at most 5 s). */
 export const POLL_MS = 3000;
@@ -95,6 +94,17 @@ export function latestRuns(runs) {
   return byTicket;
 }
 
+/** P7: Which of the 5 board columns a card belongs to: ready, running, waiting, finished, error. */
+export function cardColumn(status, run, hcInfo) {
+  if (status === "failed" || status === "error" || run?.state === "failed") return "error";
+  if (status === "finished" || status === "pr_ready" || run?.state === "finished" || run?.state === "pr_ready") return "finished";
+  if (status === "waiting" || status === "blocked" || run?.state === "waiting" || run?.state === "blocked") return "waiting";
+  const hcStatus = statusText(hcInfo?.status);
+  if (hcStatus === "blocked") return "waiting";
+  if (status === "running" || status === "verifying" || status === "analyzing" || run?.state === "running" || run?.state === "verifying" || run?.state === "analyzing") return "running";
+  return "ready";
+}
+
 /**
  * One card per ticket, with what the card shows and which actions it offers.
  * `agentStatus`: terminal address -> { state, status } from `hc get` (may be empty).
@@ -127,8 +137,10 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       // hub), and every agent it runs (the ticket's and each repo's).
       repoKeys: repoKeysOf(t),
       agents: [...new Set([t.agent || "pi", ...(t.repos ?? []).map((r) => r.agent).filter(Boolean)])],
-      // P6: the board column this card sits in (its color), e.g. queued -> running.
-      column: COLUMNS.find((c) => c.states.includes(status))?.id ?? null,
+      // P7: the 5 board columns (ready, running, waiting, finished, error)
+      column: cardColumn(status, run, hcInfo),
+      story: t.story ?? null,
+      issueUrl: t.issue_url ?? null,
       run,
       runState: run?.state ?? null,
       failureReason: run?.failure_reason ?? null,
@@ -138,15 +150,15 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       timeoutMinutes: Number(t.timeout_minutes || 0),
       terminal,
       agentState: agentStateLabel(run, hcInfo),
-      canLaunch: !active,
-      canCancel: active,
+      canLaunch: !run || run.state === "ready" || run.state === "failed",
+      canCancel: Boolean(run && ["queued", "analyzing", "running", "verifying", "waiting", "blocked"].includes(run.state)),
+      canDelete: true,
       canOpen: Boolean(terminal) && run.state !== "queued",
       // P4: delivery, blocked runs and the PR.
       verifyFailures: Number(run?.verify_failures || 0),
-      // P5: a hub run delivers repo by repo; «Desbloquear» on an incomplete hub sends
-      // instructions to the hub agent and analyses again (review M-2).
-      canDeliver: Boolean(run && run.state === "running"),
-      canNudge: Boolean(run && run.state === "blocked"),
+      // P5/P7: delivery can be requested on running or finished; nudge on blocked/waiting
+      canDeliver: Boolean(run && (run.state === "running" || run.state === "finished") && !run.pr_url),
+      canNudge: Boolean(run && (run.state === "blocked" || run.state === "waiting")),
       hubBlocked,
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
       prUrl: run?.pr_url ?? null,
@@ -187,9 +199,12 @@ export function agentStateLabel(run, hcInfo) {
   return `run: ${run.state}`;
 }
 
-/** Cards grouped into the board columns. */
+/** Cards grouped into the board columns (P7: 5 columns). */
 export function groupByColumn(cards) {
-  return COLUMNS.map((c) => ({ ...c, cards: cards.filter((card) => c.states.includes(card.status)) }));
+  return COLUMNS.map((c) => ({
+    ...c,
+    cards: (cards ?? []).filter((card) => card.column === c.id || (!card.column && c.states.includes(card.status))),
+  }));
 }
 
 /**
@@ -262,9 +277,14 @@ export function repoKeysOf(ticket) {
   return [...new Set(urls.map((u) => shortRepo(u)).filter((k) => k.includes("/")))];
 }
 
-/** Tickets per column, for the header: `{ ready: 2, running: 1, ... }`. */
+/** Tickets per column, for the header: `{ ready: 2, running: 1, ... }` (P7: 5 columns). */
 export function columnCounts(cards) {
-  return Object.fromEntries(COLUMNS.map((c) => [c.id, cards.filter((card) => c.states.includes(card.status)).length]));
+  const counts = Object.fromEntries(COLUMNS.map((c) => [c.id, 0]));
+  for (const card of cards ?? []) {
+    const col = card.column || COLUMNS.find((c) => c.states.includes(card.status))?.id;
+    if (col && counts[col] !== undefined) counts[col]++;
+  }
+  return counts;
 }
 
 /** The repos and agents the cards use, for the filter pickers (sorted, no repeats). */
@@ -389,10 +409,30 @@ export function validateNewTicket(form) {
   else if (verify.some((c) => c.length > 2000)) errors.verify = "Un comando es demasiado largo";
   else body.verify_commands = verify;
 
+  const issueUrl = String(f.issue_url ?? f.issue ?? "").trim();
+  if (issueUrl) {
+    if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*(?:[#?].*)?$/.test(issueUrl)) {
+      errors.issue = "URL de GitHub Issue no válida (https://github.com/org/repo/issues/123)";
+    } else {
+      body.issue_url = issueUrl;
+    }
+  }
+
   return { ok: Object.keys(errors).length === 0, errors, body };
 }
 
 /** Create the ticket (it lands in Ready; nothing starts it, D4). */
 export async function createTicket(api, body) {
   return api("/tickets", { method: "POST", body });
+}
+
+/** P7: Delete ticket and tear down all associated resources (container, network, machine, worktrees, branches). */
+export async function deleteTicket(api, ticketId, force = false) {
+  const query = force ? "?force=true" : "";
+  return api(`/tickets/${encodeURIComponent(ticketId)}${query}`, { method: "DELETE" });
+}
+
+/** P7: Preview resources to delete and remote branch merge status for the delete confirmation dialog. */
+export async function getDeletePreview(api, ticketId) {
+  return api(`/tickets/${encodeURIComponent(ticketId)}/delete_preview`);
 }

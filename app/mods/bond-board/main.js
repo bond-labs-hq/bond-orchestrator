@@ -23,7 +23,7 @@ import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared
 import { api, hcGet, apiUrl } from "./api.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
-  deliverRun, nudgeRun, approveHubFixes,
+  deliverRun, nudgeRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES,
 } from "./model.js";
 import { stateColor, UI } from "./brand.js";
@@ -54,6 +54,19 @@ export default class BondBoard extends View {
       });
       return;
     }
+    if (this.view === "delete") {
+      this.preview = null;
+      this.force = false;
+      cx.spawn(async (cx) => {
+        try {
+          this.preview = await getDeletePreview(api, p.ticketId);
+        } catch (e) {
+          this.error = String(e?.message ?? e);
+        }
+        cx.notify();
+      });
+      return;
+    }
     if (this.view === "cancel" || this.view === "deliver" || this.view === "approve") return;
     if (this.view === "nudge") {
       this.message = TextareaState.new({ placeholder: "qué le dices al agente (llega a su terminal)" });
@@ -66,6 +79,7 @@ export default class BondBoard extends View {
       this.errors = {};
       this.fields = {
         title: InputState.new({ placeholder: "título del ticket" }),
+        issue: InputState.new({ placeholder: "https://github.com/org/repo/issues/123" }),
         repo: InputState.new({ placeholder: "https://github.com/org/repo" }),
         repos: TextareaState.new({ placeholder: "un repo por línea: https://github.com/org/repo [agente]" }),
         hub: InputState.new({ placeholder: "https://github.com/org/hub" }),
@@ -232,7 +246,7 @@ export default class BondBoard extends View {
     const p = props();
     const v = (k) => this.fields[k].value();
     const check = validateNewTicket({
-      title: v("title"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
+      title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
       base: v("base"), agent: this.agent, budget: v("budget"), timeout: v("timeout"),
       description: v("description"), prompt: v("prompt"), verify: v("verify"),
     });
@@ -325,12 +339,55 @@ export default class BondBoard extends View {
     });
   }
 
-  openSession(card) {
-    if (!card.canOpen) {
-      notify({ title: card.title, body: "Este ticket no tiene una sesión de agente abierta", level: "warning" });
-      return;
+  openDelete(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 480,
+      props: { view: "delete", ticketId: card.id, title: card.title, status: card.status, column: card.column },
+    });
+  }
+
+  deleteTicketConfirmed(cx, force = false) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await deleteTicket(api, p.ticketId, force);
+        notify({ title: "Ticket borrado", body: p.title, level: "info" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        if (this.preview) {
+          this.preview.requires_force = true;
+          if (!this.preview.remote_branches || this.preview.remote_branches.length === 0) {
+            this.preview.remote_branches = [{ branch: p.branch || "remota", exists: true, merged: false }];
+          }
+        }
+        cx.notify();
+      }
+    });
+  }
+
+  selectCard(card, cx) {
+    this.selectedCardId = card.id;
+    if (card.terminal) {
+      try {
+        run("terminal.show", { terminal: card.terminal });
+      } catch {
+        try {
+          run("terminal.peek", { terminal: card.terminal });
+        } catch {}
+      }
     }
-    run("terminal.peek", { terminal: card.terminal });
+    if (cx) cx.notify();
+  }
+
+  openSession(card, cx) {
+    this.selectCard(card, cx);
   }
 
   ticketOf(card) {
@@ -360,6 +417,7 @@ export default class BondBoard extends View {
     const money = card.run ? `$${card.costUsd.toFixed(2)} / $${card.budgetUsd.toFixed(2)}` : `tope $${card.budgetUsd.toFixed(2)}`;
     const time = card.elapsed ? `⏱ ${card.elapsed}` : "";
     const color = stateColor(t, card.column);
+    const isSelected = this.selectedCardId === card.id;
     const body = v_flex().flex_1().min_w(0).p(8).gap(3)
       .child(div().text_size(13).font_medium().text_color(t.foreground).child(card.title))
       .child(dim(meta))
@@ -367,14 +425,16 @@ export default class BondBoard extends View {
       .child(h_flex().gap(8).text_size(11).text_color(t.muted)
         .child(div().child(money))
         .when(Boolean(time), (el) => el.child(div().child(time))))
-      .when(Boolean(card.failureReason) && (card.status === "failed" || card.status === "blocked"),
+      .when(Boolean(card.failureReason) && (card.status === "failed" || card.status === "blocked" || card.column === "error" || card.column === "waiting"),
         (el) => el.child(div().text_size(11).text_color(t.blocked).child(`motivo: ${card.failureReason}`)))
+      .when(Boolean(card.story), (el) => el.child(div().text_size(11).text_color(t.muted).truncate().child(`historia: ${card.story}`)))
+      .when(Boolean(card.issueUrl) && !card.story, (el) => el.child(dim(`issue: ${card.issueUrl.split("/").slice(-3).join("/")}`)))
       .when(Boolean(card.hub), (el) => el.child(dim(`repos: ${card.hub.repos.join(", ") || "?"}`)))
       .when(Boolean(card.analysis) && card.deliveries.length === 0, (el) => el.child(this.analysisBlock(card.analysis)))
       .children(card.deliveries.map((d) => div().text_size(11).truncate()
         .text_color(d.status === "failed" ? t.blocked : d.prUrl ? t.accent : t.dim)
         .child(`${d.name}: ${d.prUrl ? `PR #${d.prNumber} · ${d.prUrl}` : d.statusText}${d.error ? ` (${d.error})` : ""}`)))
-      .when(card.verifyFailures > 0 && card.status !== "pr_ready",
+      .when(card.verifyFailures > 0 && card.status !== "pr_ready" && card.status !== "finished",
         (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
       .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
       .child(h_flex().pt(4).gap(6).flex_wrap()
@@ -386,12 +446,14 @@ export default class BondBoard extends View {
       .children(card.deliveries.filter((d) => d.prUrl).map((d) =>
         this.button(`pr-${card.id}-${d.name}`, `PR ${d.name}`, "plain", () => this.openPr({ ...card, prUrl: d.prUrl, prNumber: d.prNumber }))))
         .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
-        .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", () => this.openSession(card)))));
+        .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", (cx) => this.selectCard(card, cx))))
+        .child(this.button(`delete-${card.id}`, "Borrar…", "danger", () => this.openDelete(card))));
     // A stripe in the state's color down the card's left edge.
-    return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radius).overflow_hidden().bg(t.surface)
-      .border_1().border_color(card.canOpen ? t.accent : t.border)
-      .when(card.canOpen, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
-      .on_click(() => this.openSession(card))
+    return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radius).overflow_hidden()
+      .bg(isSelected ? t.selected : t.surface)
+      .border_1().border_color(isSelected ? t.ring : (card.canOpen ? t.accent : t.border))
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.selectCard(card, cx))
       .child(div().w(3).flex_none().bg(color))
       .child(body);
   }
@@ -471,7 +533,7 @@ export default class BondBoard extends View {
   column(col) {
     const t = theme();
     const color = stateColor(t, col.id);
-    return v_flex().id(`col-${col.id}`).flex_1().min_w(170).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
+    return v_flex().id(`col-${col.id}`).flex_none().w(UI.columnWidth || 270).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
       .border_t(3).border_color(color)
       .overflow_y_scrollbar()
       .child(h_flex().items_center().gap(6)
@@ -491,8 +553,8 @@ export default class BondBoard extends View {
       .child(this.renderHeader(cards, shown))
       .when(Boolean(this.apiError), (el) => el.child(div().p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
         .text_size(12).text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
-      .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_stretch()
-        .children(columns.map((col) => (col.cards.length === 0 ? this.foldedColumn(col) : this.column(col)))));
+      .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_stretch().overflow_x_scrollbar()
+        .children(columns.map((col) => this.column(col))));
   }
 
   renderDialog(title, body, actions) {
@@ -539,6 +601,7 @@ export default class BondBoard extends View {
         : this.field("Hub existente", input("hub"), e.hub);
     return this.renderDialog("Nuevo ticket", [
       this.field("Título", input("title"), e.title),
+      this.field("Historia de usuario (URL de GitHub Issue, opcional)", input("issue"), e.issue),
       this.field("Dónde trabaja", h_flex().gap(6).flex_wrap()
         .children(TICKET_MODES.map((m) => this.choice(`mode-${m.id}`, m.label, this.mode === m.id, () => { this.mode = m.id; }))), null),
       where,
@@ -596,6 +659,53 @@ export default class BondBoard extends View {
         this.button("dlg-cancel", "Volver", "plain", () => closeOverlay(p.overlay)),
         ...(ready ? [this.button("dlg-launch", this.busy ? "Lanzando…" : "Lanzar run", "primary", (cx) => this.launch(cx))] : []),
       ]);
+    }
+    if (this.view === "delete") {
+      const prev = this.preview;
+      const isFinished = p.status === "finished" || p.column === "finished";
+      const unmergedBranches = (prev?.remote_branches ?? []).filter((b) => b.exists && !b.merged);
+      const hasUnmerged = isFinished && (unmergedBranches.length > 0 || Boolean(prev?.requires_force));
+      const isChecking = prev === null && !this.error;
+
+      const details = [];
+      details.push(div().text_size(12.5).text_color(t.muted).child("Se eliminará el ticket y todos sus recursos locales asociados."));
+      const ctrName = prev?.container_name || prev?.container;
+      if (ctrName) {
+        details.push(div().text_size(11.5).text_color(t.dim).child(`Contenedor: ${ctrName}`));
+      }
+      if (prev?.hc_machine) {
+        details.push(div().text_size(11.5).text_color(t.dim).child(`Máquina Herdr: ${prev.hc_machine}`));
+      }
+      if (prev?.worktrees?.length) {
+        details.push(div().text_size(11.5).text_color(t.dim).child(`Worktrees: ${prev.worktrees.join(", ")}`));
+      }
+      const localBranches = prev?.local_branches || (prev?.local_branch ? [prev.local_branch] : []);
+      if (localBranches.length) {
+        details.push(div().text_size(11.5).text_color(t.dim).child(`Ramas locales: ${localBranches.join(", ")}`));
+      }
+
+      if (isFinished) {
+        if (hasUnmerged) {
+          details.push(v_flex().p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked).gap(4)
+            .child(div().text_size(12).font_semibold().text_color(t.blocked).child("Aviso: la rama remota no está integrada"))
+            .child(div().text_size(11.5).text_color(t.foreground).child(
+              `Las siguientes ramas no están integradas en base: ${unmergedBranches.map((b) => b.branch).join(", ")}. Si las borras, se perderán en GitHub.`
+            )));
+        } else if (prev?.remote_branches?.length) {
+          details.push(div().text_size(11.5).text_color(t.accent).child("La rama remota está integrada en main y se borrará también en GitHub."));
+        }
+      }
+
+      const actions = [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        ...(isChecking
+          ? [this.button("dlg-checking", "Comprobando…", "plain", () => {})]
+          : hasUnmerged
+            ? [this.button("dlg-delete-force", this.busy ? "Borrando…" : "Borrar igualmente", "danger", (cx) => this.deleteTicketConfirmed(cx, true))]
+            : [this.button("dlg-delete", this.busy ? "Borrando…" : "Borrar", "danger", (cx) => this.deleteTicketConfirmed(cx, false))]),
+      ];
+
+      return this.renderDialog(`¿Borrar «${p.title ?? ""}»?`, details, actions);
     }
     if (this.view === "cancel") {
       return this.renderDialog(`¿Cancelar el run de «${p.title ?? ""}»?`, [
