@@ -166,16 +166,16 @@ describe('P4 delivery: push target guard (criterion 2)', () => {
 });
 
 describe('P4 delivery pipeline (criteria 1, 3, 4)', () => {
-  it('verifies, commits, pushes with the token on stdin only and opens the PR (pr_ready, run.pr_opened)', async () => {
+  it('verifies, commits, pushes with the token on stdin only and opens the PR (finished, run.pr_opened)', async () => {
     const { orchestrator, docker, ghCalls } = setup();
     const { runId } = await startedRun(orchestrator);
     const p = orchestrator.deliverRun(runId);
     assert.strictEqual(orchestrator.runRepo.get(runId)!.state, 'verifying', 'verifying as soon as delivery starts');
     const final = await p;
-    assert.strictEqual(final.state, 'pr_ready');
+    assert.strictEqual(final.state, 'finished');
     assert.strictEqual(final.pr_url, 'https://github.com/o/r/pull/7');
     assert.strictEqual(final.pr_number, 7);
-    assert.strictEqual(orchestrator.ticketRepo.get('tk1')!.status, 'pr_ready');
+    assert.strictEqual(orchestrator.ticketRepo.get('tk1')!.status, 'finished');
 
     const push = docker.stdinCalls.find((c) => c.command[3] === 'runner-push')!;
     assert.deepStrictEqual(push.command.slice(4), ['https://github.com/o/r.git', 'feat/tk1', '/tmp/bond-delivery.bundle', HEAD_SHA, 'main']);
@@ -226,7 +226,7 @@ describe('P4 delivery pipeline (criteria 1, 3, 4)', () => {
     assert.ok(events(orchestrator, runId).some((e) => e.type === 'agent.event' && e.payload.event === 'nudge'));
 
     docker.verifyExit = 0;
-    assert.strictEqual((await orchestrator.deliverRun(runId)).state, 'pr_ready');
+    assert.strictEqual((await orchestrator.deliverRun(runId)).state, 'finished');
   });
 
   it('a nudge to an agent that exited starts a new agent terminal with the message', async () => {
@@ -315,16 +315,20 @@ describe('P4 delivery pipeline (criteria 1, 3, 4)', () => {
   });
 });
 
-describe('P4 M-3 and M-1 in the periodic sweep (fakes)', () => {
-  it('an agent that exits with 0 starts the delivery; with another code the run fails with agent_exited', async () => {
+describe('P4/P7 M-3 and M-1 in the periodic sweep (fakes)', () => {
+  it('an agent that exits with 0 transitions to finished (no auto-delivery); with another code fails with agent_exited', async () => {
     const { orchestrator, hc } = setup();
     const { runId } = await startedRun(orchestrator);
     const t = orchestrator.runRepo.get(runId)!.hc_terminal!;
     hc.terminalStates.set(t, { state: 'finished', status: null, exit_code: 0 });
     await orchestrator.reconcile({ boot: false });
-    const delivery = orchestrator.deliveryOf(runId);
-    assert.ok(delivery, 'delivery started by the sweep');
-    assert.strictEqual((await delivery).state, 'pr_ready');
+    assert.strictEqual(orchestrator.deliveryOf(runId), undefined, 'delivery is not auto-started in P7');
+    assert.strictEqual(orchestrator.runRepo.get(runId)!.state, 'finished');
+    assert.ok(events(orchestrator, runId).some((e) => e.payload.event === 'agent.exited'));
+
+    // In finished, delivery can be requested
+    const delivery = orchestrator.deliverRun(runId);
+    assert.strictEqual((await delivery).state, 'finished');
     assert.ok(events(orchestrator, runId).some((e) => e.payload.event === 'agent.exited'));
 
     const b = setup();

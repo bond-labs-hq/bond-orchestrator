@@ -50,13 +50,13 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     model = await import(modelPath);
   });
 
-  it('puts tickets in their status columns, queued with running', () => {
+  it('puts tickets in their status columns, queued with ready (P7)', () => {
     const cols = model.groupByColumn(model.buildCards(tickets, runs, {}, NOW));
     const ids = Object.fromEntries(cols.map((c: { id: string; cards: Array<{ id: string }> }) => [c.id, c.cards.map((x) => x.id)]));
-    assert.deepStrictEqual(ids.ready, ['t-ready']);
-    assert.deepStrictEqual(ids.running, ['t-run', 't-q']);
-    assert.deepStrictEqual(ids.failed, ['t-fail']);
-    assert.deepStrictEqual(cols.map((c: { label: string }) => c.label), ['Ready', 'Running', 'Verifying', 'PR Ready', 'Blocked', 'Failed']);
+    assert.deepStrictEqual(ids.ready, ['t-ready', 't-q']);
+    assert.deepStrictEqual(ids.running, ['t-run']);
+    assert.deepStrictEqual(ids.error, ['t-fail']);
+    assert.deepStrictEqual(cols.map((c: { label: string }) => c.label), ['Ready', 'Running', 'Waiting', 'Finished', 'Error']);
   });
 
   it('shows ticket, repo, branch, time, cost and agent state on each card', () => {
@@ -121,8 +121,8 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.strictEqual(by('t-pr').prUrl, 'https://github.com/o/r/pull/3');
     assert.strictEqual(by('t-pr').canDeliver, false);
     const cols = model.groupByColumn(cards);
-    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'blocked').cards.map((c: { id: string }) => c.id), ['t-b']);
-    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'pr_ready').cards.map((c: { id: string }) => c.id), ['t-pr']);
+    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'waiting').cards.map((c: { id: string }) => c.id), ['t-b']);
+    assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'finished').cards.map((c: { id: string }) => c.id), ['t-pr']);
   });
 
   it('P4: «Entregar» and the nudge call their endpoints; an empty nudge is refused before any call', async () => {
@@ -272,6 +272,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         [['this.state = { api: null, github: null, runs: null };', 'this.state = { api: { ok: false, error: "x" }, github: null, runs: null }; return;']]],
       ['bond-board', { view: 'deliver', overlay: 'o1', runId: 'r-run', title: 'Running one', branch: 'feat/x', repo: 'org/api' }, 'deliver', []],
       ['bond-board', { view: 'nudge', overlay: 'o1', runId: 'r-b', title: 'Blocked', reason: 'verification_failed' }, 'nudge', []],
+      ['bond-board', { view: 'delete', overlay: 'o1', ticketId: 't-b', title: 'Blocked' }, 'delete', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
       ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
       ['bond-settings', {}, 'github-stored-and-session',

@@ -127,11 +127,11 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3, N7)
     const fileRes = await dockerClient.exec(containerName, ['cat', '/workspace/ORCH_TASK.md'], 'runner');
     assert.ok(fileRes.stdout.includes('orch ok'));
 
-    // Transition run to verifying -> pr_ready (awaiting async transitions)
+    // Transition run to verifying -> finished (awaiting async transitions)
     await orchestrator.transitionRun(run.id, 'verifying');
-    await orchestrator.transitionRun(run.id, 'pr_ready');
+    await orchestrator.transitionRun(run.id, 'finished');
 
     const finalRun = orchestrator.runRepo.get(run.id)!;
-    assert.strictEqual(finalRun.state, 'pr_ready');
+    assert.strictEqual(finalRun.state, 'finished');
   });
 });

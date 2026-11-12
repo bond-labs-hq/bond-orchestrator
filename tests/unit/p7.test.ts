@@ -1,0 +1,388 @@
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { initDatabase } from '../../src/db/database.ts';
+import { TicketRepository } from '../../src/db/ticket-repo.ts';
+import { RunRepository } from '../../src/db/run-repo.ts';
+import { SettingsRepository } from '../../src/db/settings-repo.ts';
+import { EventRepository } from '../../src/db/event-repo.ts';
+import { EventBus } from '../../src/sse/event-bus.ts';
+import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
+import { Orchestrator, UnmergedBranchError } from '../../src/core/orchestrator.ts';
+import { GitHubClient, type FetchLike } from '../../src/runner/github-client.ts';
+import { loadConfig } from '../../src/config.ts';
+import { FakeHcClient } from '../helpers/fake-hc.ts';
+import { validateGitHubIssueUrl, parseGitHubIssueUrl } from '../../src/types.ts';
+
+const TOKEN = 'gho_' + 'x'.repeat(36);
+const HEAD_SHA = 'd'.repeat(40);
+
+class P7Docker extends DockerClient {
+  execCalls: Array<{ command: string[]; user?: string }> = [];
+  stdinCalls: Array<{ command: string[]; input: string; user?: string }> = [];
+  filesWritten: Map<string, string> = new Map();
+  lastStartOptions?: ContainerStartOptions;
+
+  override async createNetwork(runId: string): Promise<string> {
+    return `bond-net-${runId}`;
+  }
+  override async createAndStartContainer(options: ContainerStartOptions) {
+    this.lastStartOptions = options;
+    return { containerId: `ctr-${options.runId}`, containerName: `bond-app-${options.runId}`, networkName: 'n' };
+  }
+  override async waitForHealthy(): Promise<boolean> {
+    return true;
+  }
+  override async listManagedContainers() {
+    return [];
+  }
+  override async listManagedNetworks() {
+    return [];
+  }
+  override async stopAndRemoveContainer() {
+    return 1;
+  }
+  override async removeNetwork() {}
+  async writeFile(_container: string, filePath: string, content: string | Buffer): Promise<void> {
+    this.filesWritten.set(filePath, content.toString());
+  }
+  override async exec(_c: string, command: string[], user?: string) {
+    this.execCalls.push({ command, user });
+    if (command[3] === 'bond-commit') return { stdout: `head=${HEAD_SHA}\n`, stderr: '', exitCode: 0 };
+    return { stdout: '', stderr: '', exitCode: 0 };
+  }
+  override async injectStdin(_c: string, command: string[], input: string, user?: string) {
+    this.stdinCalls.push({ command, input, user });
+    return { stdout: '', stderr: '', exitCode: 0 };
+  }
+}
+
+function fakeGitHubClient(options: {
+  issue?: { title: string; body: string } | null;
+  remoteExists?: boolean;
+  merged?: boolean;
+  prUrl?: string;
+  prNumber?: number;
+}): { client: GitHubClient; deletedBranches: string[]; openedPrs: string[] } {
+  const deletedBranches: string[] = [];
+  const openedPrs: string[] = [];
+
+  const f: FetchLike = async (url, init) => {
+    const method = init?.method || 'GET';
+    const parsedUrl = new URL(url);
+
+    // Issue get: /repos/:owner/:repo/issues/:num
+    if (parsedUrl.pathname.includes('/issues/')) {
+      if (options.issue) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            title: options.issue!.title,
+            body: options.issue!.body,
+            html_url: url,
+          }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '{"message":"Not Found"}' };
+    }
+
+    // Branch get: /repos/:owner/:repo/branches/:branch
+    if (method === 'GET' && parsedUrl.pathname.includes('/branches/')) {
+      if (options.remoteExists ?? true) {
+        return { ok: true, status: 200, text: async () => '{"name":"feat/tk"}' };
+      }
+      return { ok: false, status: 404, text: async () => '{"message":"Branch not found"}' };
+    }
+
+    // Compare: /repos/:owner/:repo/compare/:base...:head
+    if (method === 'GET' && parsedUrl.pathname.includes('/compare/')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          status: options.merged ? 'identical' : 'ahead',
+          ahead_by: options.merged ? 0 : 2,
+        }),
+      };
+    }
+
+    // Delete ref: DELETE /repos/:owner/:repo/git/refs/heads/:branch
+    if (method === 'DELETE' && parsedUrl.pathname.includes('/git/refs/heads/')) {
+      const branch = decodeURIComponent(parsedUrl.pathname.split('/git/refs/heads/')[1]);
+      deletedBranches.push(branch);
+      return { ok: true, status: 204, text: async () => '' };
+    }
+
+    // PR open: POST /repos/:owner/:repo/pulls
+    if (method === 'POST' && parsedUrl.pathname.endsWith('/pulls')) {
+      openedPrs.push(url);
+      return {
+        ok: true,
+        status: 201,
+        text: async () => JSON.stringify({
+          number: options.prNumber ?? 42,
+          html_url: options.prUrl ?? 'https://github.com/o/r/pull/42',
+        }),
+      };
+    }
+
+    return { ok: true, status: 200, text: async () => '{}' };
+  };
+
+  return {
+    client: new GitHubClient(f, 'https://api.example.test'),
+    deletedBranches,
+    openedPrs,
+  };
+}
+
+describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card deletion', () => {
+  let cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    for (const c of cleanups) {
+      try { c(); } catch {}
+    }
+    cleanups = [];
+  });
+
+  function setup(ghOptions: Parameters<typeof fakeGitHubClient>[0] = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-p7-test-'));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    const db = initDatabase(path.join(dir, 'test.db'));
+    const ticketRepo = new TicketRepository(db);
+    const runRepo = new RunRepository(db);
+    const settingsRepo = new SettingsRepository(db);
+    const eventRepo = new EventRepository(db);
+    const eventBus = new EventBus(eventRepo);
+    const docker = new P7Docker();
+    const hc = new FakeHcClient();
+    const config = loadConfig({ dbPath: path.join(dir, 'test.db'), dataDir: dir });
+    const gh = fakeGitHubClient(ghOptions);
+
+    settingsRepo.setGitHubCredential(TOKEN, 'user1');
+
+    const orchestrator = new Orchestrator(
+      ticketRepo,
+      runRepo,
+      settingsRepo,
+      eventBus,
+      docker,
+      config,
+      undefined,
+      hc,
+      gh.client
+    );
+
+    return { orchestrator, ticketRepo, runRepo, docker, hc, gh, dir };
+  }
+
+  it('validates and parses GitHub issue URLs correctly', () => {
+    assert.strictEqual(validateGitHubIssueUrl('https://github.com/org/repo/issues/123'), true);
+    assert.strictEqual(validateGitHubIssueUrl('https://github.com/org-team/my.repo/issues/1#issuecomment-99'), true);
+    assert.strictEqual(validateGitHubIssueUrl('http://github.com/org/repo/issues/1'), false);
+    assert.strictEqual(validateGitHubIssueUrl('https://gitlab.com/org/repo/issues/1'), false);
+    assert.strictEqual(validateGitHubIssueUrl('https://github.com/org/repo/pull/1'), false);
+    assert.strictEqual(validateGitHubIssueUrl('not a url'), false);
+
+    const parsed = parseGitHubIssueUrl('https://github.com/alice/project/issues/42#foo');
+    assert.deepStrictEqual(parsed, {
+      owner: 'alice',
+      repo: 'project',
+      issueNumber: 42,
+      repoUrl: 'https://github.com/alice/project.git',
+    });
+    assert.throws(() => parseGitHubIssueUrl('https://github.com/bad/url'));
+  });
+
+  it('registration: fetches GitHub issue story on startRun and injects into agent command', async () => {
+    const { orchestrator, ticketRepo, runRepo, docker } = setup({
+      issue: { title: 'User authentication bug', body: 'When logging in with oauth, session expires.' },
+    });
+
+    const ticket = ticketRepo.create({
+      title: 'Fix auth',
+      agent: 'pi',
+      repo_url: 'https://github.com/o/r',
+      issue_url: 'https://github.com/o/r/issues/10',
+    });
+    assert.strictEqual(ticket.issue_url, 'https://github.com/o/r/issues/10');
+    assert.strictEqual(ticket.story, null);
+
+    const run = orchestrator.createRun(ticket.id);
+    const started = await orchestrator.startRunForTest(run.id, { skipClone: true });
+
+    assert.strictEqual(started.state, 'running');
+    const updatedTicket = ticketRepo.get(ticket.id)!;
+    assert.strictEqual(updatedTicket.story, 'User authentication bug\n\nWhen logging in with oauth, session expires.');
+
+    // Check that bond-app socket was created and mounted in container
+    assert.ok(docker.lastStartOptions?.extraMounts?.some((b) => b.includes('/var/run/bond-app')));
+
+    // Check that /usr/local/bin/bond-app was written to container via injectStdin
+    const scriptCall = docker.stdinCalls.find((c) => c.command[2]?.includes('/usr/local/bin/bond-app'));
+    assert.ok(scriptCall);
+    assert.ok(scriptCall.input.includes('/var/run/bond-app/bond-app.sock'));
+    assert.ok(scriptCall.input.includes('bond-app pr takes no parameters'));
+
+    // Check that ticket.story is included in agent command
+    const agentCmd = orchestrator.agentCommandFor(updatedTicket).join(' ');
+    assert.ok(agentCmd.includes('User authentication bug'));
+    assert.ok(agentCmd.includes('When logging in with oauth'));
+  });
+
+  it('registration: invalid or inaccessible issue transitions run to blocked (Waiting)', async () => {
+    const { orchestrator, ticketRepo, runRepo } = setup({ issue: null }); // 404
+
+    const ticket = ticketRepo.create({
+      title: 'Fix issue',
+      repo_url: 'https://github.com/o/r',
+      issue_url: 'https://github.com/o/r/issues/999',
+    });
+
+    const run = orchestrator.createRun(ticket.id);
+    const started = await orchestrator.startRunForTest(run.id, { skipClone: true });
+
+    assert.strictEqual(started.state, 'blocked');
+    assert.ok(started.failure_reason?.startsWith('issue_inaccessible'));
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'blocked');
+  });
+
+  it('hub analysis agent failure fails closed to blocked (Criterion 2 bug fix from P5)', async () => {
+    const { orchestrator, ticketRepo, runRepo } = setup();
+
+    const ticket = ticketRepo.create({
+      title: 'Hub ticket',
+      repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git' }],
+    });
+
+    const run = orchestrator.createRun(ticket.id);
+    runRepo.update(run.id, { state: 'analyzing', container_name: 'test-ctr' });
+
+    // Mock hub session to return error when hub analysis agent runs
+    (orchestrator as unknown as Record<string, unknown>).hubSessionOf = () => ({
+      sync: async () => null,
+      check: async () => ({ failures: [], warnings: [] }),
+      readHubToml: async () => ({ name: 'hub', repos: [] }),
+      runner: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+      missingAgents: async () => [],
+      makePrivateDir: async () => {},
+      removeDir: async () => {},
+      runAgent: async () => ({ stdout: '', stderr: 'fatal error: crash', exitCode: 1 }),
+      close: async () => {},
+    });
+
+    const analysis = await orchestrator.analyzeHub(run.id);
+    assert.strictEqual(analysis.status, 'gaps');
+    assert.ok(analysis.gaps.some((g) => g.kind === 'agent_not_ready' && g.message.includes('falló')));
+  });
+
+  it('sweep transitions agent exit code 0 to finished without auto-delivery (Criterion 3)', async () => {
+    const { orchestrator, ticketRepo, runRepo, hc } = setup();
+
+    const ticket = ticketRepo.create({ title: 'Task', repo_url: 'https://github.com/o/r' });
+    const run = orchestrator.createRun(ticket.id);
+    const started = await orchestrator.startRunForTest(run.id, { skipClone: true });
+    assert.strictEqual(started.state, 'running');
+
+    // Simulate agent exiting with 0 in hc
+    hc.terminalStates.set(started.hc_terminal!, { state: 'finished', status: null, exit_code: 0 });
+    await orchestrator.reconcile({ boot: false });
+
+    // In P7, run transitions to finished, NO auto delivery
+    const finishedRun = runRepo.get(run.id)!;
+    assert.strictEqual(finishedRun.state, 'finished');
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'finished');
+    assert.strictEqual(orchestrator.deliveryOf(run.id), undefined, 'no delivery started automatically');
+  });
+
+  it('bond-app pr: delivers run from finished state, keeping container alive', async () => {
+    const { orchestrator, ticketRepo, runRepo, docker, gh } = setup({
+      prUrl: 'https://github.com/o/r/pull/101',
+      prNumber: 101,
+    });
+
+    const ticket = ticketRepo.create({ title: 'Deliver me', repo_url: 'https://github.com/o/r' });
+    const run = orchestrator.createRun(ticket.id);
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
+    runRepo.update(run.id, { state: 'finished' });
+
+    // In finished state, delivery can be requested
+    const delivered = await orchestrator.deliverRun(run.id);
+    assert.strictEqual(delivered.state, 'finished');
+    assert.strictEqual(delivered.pr_url, 'https://github.com/o/r/pull/101');
+    assert.strictEqual(delivered.pr_number, 101);
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'finished');
+    assert.strictEqual(gh.openedPrs.length, 1);
+  });
+
+  it('deleteTicket: deletes container, worktrees, branches and guards unmerged remote branches (Criterion 6)', async () => {
+    const { orchestrator, ticketRepo, runRepo, gh } = setup({
+      remoteExists: true,
+      merged: false, // unmerged!
+    });
+
+    const ticket = ticketRepo.create({ title: 'Ticket to delete', repo_url: 'https://github.com/o/r' });
+    const run = orchestrator.createRun(ticket.id);
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
+    runRepo.update(run.id, { state: 'finished' });
+
+    // 1. Delete preview shows unmerged remote branch
+    const preview = await orchestrator.getDeletePreview(ticket.id);
+    assert.strictEqual(preview.ticket_id, ticket.id);
+    assert.strictEqual(preview.remote_branches.length, 1);
+    assert.strictEqual(preview.remote_branches[0].merged, false);
+
+    // 2. deleteTicket with force: false throws UnmergedBranchError
+    await assert.rejects(
+      () => orchestrator.deleteTicket(ticket.id, { force: false }),
+      (err: unknown) => {
+        assert.ok(err instanceof UnmergedBranchError);
+        assert.strictEqual(err.branch, ticket.target_branch);
+        return true;
+      }
+    );
+    assert.strictEqual(ticketRepo.get(ticket.id) !== null, true, 'ticket still exists');
+    assert.strictEqual(gh.deletedBranches.length, 0, 'remote branch was NOT deleted');
+
+    // 3. deleteTicket with force: true succeeds and deletes remote branch
+    await orchestrator.deleteTicket(ticket.id, { force: true });
+    assert.strictEqual(ticketRepo.get(ticket.id), null, 'ticket was deleted');
+    assert.strictEqual(runRepo.get(run.id), null, 'run was deleted');
+    assert.strictEqual(gh.deletedBranches.length, 1, 'remote branch was deleted on GitHub');
+    assert.strictEqual(gh.deletedBranches[0], ticket.target_branch);
+  });
+
+  it('deleteTicket: fail-closed if GitHub API check throws during merge status check', async () => {
+    const { orchestrator, ticketRepo, runRepo, gh } = setup({
+      remoteExists: true,
+      merged: false,
+    });
+    // Make isBranchMerged throw an error (simulating network failure or 500)
+    gh.client.isBranchMerged = async () => { throw new Error('GitHub API network error'); };
+
+    const ticket = ticketRepo.create({ title: 'Fail-closed ticket', repo_url: 'https://github.com/o/r' });
+    const run = orchestrator.createRun(ticket.id);
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
+    runRepo.update(run.id, { state: 'finished' });
+
+    // Preview treats error as unmerged/requires_force
+    const preview = await orchestrator.getDeletePreview(ticket.id);
+    assert.strictEqual(preview.requires_force, true);
+
+    // deleteTicket fails closed: throws UnmergedBranchError instead of deleting
+    await assert.rejects(
+      () => orchestrator.deleteTicket(ticket.id, { force: false }),
+      (err: unknown) => {
+        assert.ok(err instanceof UnmergedBranchError);
+        return true;
+      }
+    );
+    assert.strictEqual(gh.deletedBranches.length, 0, 'branch was protected from deletion');
+  });
+});

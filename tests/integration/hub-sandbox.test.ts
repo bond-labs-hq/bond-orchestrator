@@ -308,12 +308,12 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     await o.deliverRun(done.id);
     await o.deliveryOf(done.id);
     const final = o.runRepo.get(done.id)!;
-    assert.strictEqual(final.state, 'pr_ready', `after the retry: ${final.failure_reason}`);
+    assert.strictEqual(final.state, 'finished', `after the retry: ${final.failure_reason}`);
     assert.strictEqual(final.repo_states!['bond-app-sandbox-2'].pr_number, pr2, 'sandbox-2 not delivered twice');
     assert.strictEqual(final.repo_states!['bond-app-sandbox-2'].sha, sha2);
     const s3 = final.repo_states!['bond-app-sandbox-3'];
     assert.ok(s3.status === 'pr_opened' || s3.status === 'no_changes', JSON.stringify(s3));
-    assert.strictEqual(o.ticketRepo.get(ticket.id)!.status, 'pr_ready');
+    assert.strictEqual(o.ticketRepo.get(ticket.id)!.status, 'finished');
     const prs = JSON.parse(await gh(['api', `repos/${OWNER}/bond-app-sandbox-2/pulls?head=${encodeURIComponent(`${OWNER}:${ticket.target_branch}`)}&state=open`])) as Array<{ number: number }>;
     assert.deepStrictEqual(prs.map((p) => p.number), [pr2], 'exactly one PR in sandbox-2');
     const hubPr = JSON.parse(await gh(['api', `repos/${HUB}/pulls/${final.repo_states!._hub_.pr_number}`])) as { base: { ref: string } };
@@ -386,7 +386,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
   it('cancelling a hub run removes its machine, container and network', async () => {
     for (const r of runs.splice(0)) {
       const { run } = await r.o.cancelRun(r.id);
-      assert.strictEqual(run.state === 'failed' || run.state === 'pr_ready', true);
+      assert.strictEqual(run.state === 'failed' || run.state === 'finished' || run.state === 'pr_ready', true);
       assert.ok(!(await sandboxMachines(hcSandbox!)).includes(`bond-${r.id}`.toLowerCase()));
       const ps = await execFileAsync('docker', ['ps', '-a', '--filter', `label=bond-app-run-id=${r.id}`, '-q']);
       assert.strictEqual(ps.stdout.trim(), '');

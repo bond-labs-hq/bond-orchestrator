@@ -34,6 +34,17 @@ describe('State Machine (Criterion 2)', () => {
     // P4: a verification failure under the limit hands the run back to the agent.
     assert.strictEqual(canTransition('verifying', 'running'), true);
     assert.strictEqual(canTransition('blocked', 'running'), true);
+    assert.strictEqual(canTransition('waiting', 'running'), true);
+  });
+
+  it('P7: allows progression running -> finished -> verifying -> finished', () => {
+    assert.strictEqual(canTransition('running', 'finished'), true);
+    assert.strictEqual(canTransition('finished', 'verifying'), true);
+    assert.strictEqual(canTransition('verifying', 'finished'), true);
+
+    assert.doesNotThrow(() => validateTransition('running', 'finished'));
+    assert.doesNotThrow(() => validateTransition('finished', 'verifying'));
+    assert.doesNotThrow(() => validateTransition('verifying', 'finished'));
   });
 
   it('rejects invalid jumps and backward transitions (criterion 2 negative)', () => {

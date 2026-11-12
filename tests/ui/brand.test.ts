@@ -174,8 +174,8 @@ describe('brand.js and the P6 models', () => {
 
   it('counts tickets per column and gives each card its column', () => {
     const cs = cards();
-    assert.deepStrictEqual(board.columnCounts(cs), { ready: 1, running: 1, verifying: 0, pr_ready: 0, blocked: 1, failed: 1 });
-    assert.deepStrictEqual(cs.map((c: { column: string }) => c.column), ['ready', 'running', 'failed', 'blocked']);
+    assert.deepStrictEqual(board.columnCounts(cs), { ready: 2, running: 0, waiting: 1, finished: 0, error: 1 });
+    assert.deepStrictEqual(cs.map((c: { column: string }) => c.column), ['ready', 'ready', 'error', 'waiting']);
   });
 
   it('filters by repo (hub repos too), agent and text; offers the repos and agents in use', () => {

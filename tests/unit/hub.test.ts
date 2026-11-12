@@ -515,11 +515,11 @@ describe('P5 second half', () => {
     bFails = false;
     pushes.length = 0;
     const second = await o.deliverRun(run.id);
-    assert.strictEqual(second.state, 'pr_ready');
+    assert.strictEqual(second.state, 'finished');
     assert.deepStrictEqual(pushes, ['https://github.com/o/b.git'], 'a and the hub are not pushed again');
     assert.deepStrictEqual(prs, ['https://github.com/o/a.git', 'https://github.com/o/b.git']);
     assert.strictEqual(second.repo_states!.b.pr_number, 2);
-    assert.strictEqual(o.ticketRepo.get(t.id)!.status, 'pr_ready');
+    assert.strictEqual(o.ticketRepo.get(t.id)!.status, 'finished');
   });
 
   it('delivery: PR Ready only when every repo with changes has its PR (a PR failure leaves it pushed and blocks)', async () => {
@@ -552,7 +552,7 @@ describe('P5 second half', () => {
     prFails = false;
     const before = pushCount;
     const second = await o.deliverRun(run.id);
-    assert.strictEqual(second.state, 'pr_ready');
+    assert.strictEqual(second.state, 'finished');
     assert.strictEqual(pushCount, before, 'b was already pushed: only its PR is opened');
   });
 });

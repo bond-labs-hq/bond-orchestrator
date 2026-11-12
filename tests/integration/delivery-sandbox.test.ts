@@ -169,7 +169,7 @@ describe('Integration: delivery to a private test repo (P4 criteria 1-4)', { ski
 
     // Criterion 1: delivery -> branch pushed, PR open with the ticket summary.
     const final = await orchestrator.deliverRun(run.id);
-    assert.strictEqual(final.state, 'pr_ready', `delivery: ${final.failure_reason}`);
+    assert.strictEqual(final.state, 'finished', `delivery: ${final.failure_reason}`);
     runId = null;
     assert.ok(final.pr_url && final.pr_number);
     const pr = JSON.parse(await gh(['api', `repos/${SANDBOX}/pulls/${final.pr_number}`])) as {
@@ -193,7 +193,12 @@ describe('Integration: delivery to a private test repo (P4 criteria 1-4)', { ski
     assert.ok(branches.includes(branch));
     assert.ok(!branches.includes(`${branch}-evil`), 'the agent push did not land');
 
-    // The run is over: no machine, no container.
+    // P7: In finished state, container and machine remain alive until card is deleted.
+    assert.strictEqual((await sandboxMachines(hcSandbox!)).includes(final.hc_machine ?? `bond-${run.id}`.toLowerCase()), true);
+    assert.ok(await docker.inspectContainer(ctr));
+
+    // Deleting the ticket cleans up container, machine, and deletes merged remote branch.
+    await orchestrator.deleteTicket(ticket.id, { force: true });
     assert.strictEqual((await sandboxMachines(hcSandbox!)).includes(final.hc_machine ?? `bond-${run.id}`.toLowerCase()), false);
     assert.strictEqual(await docker.inspectContainer(ctr), null);
   });
@@ -275,10 +280,12 @@ describe('Integration: a real pi agent (llamaswap, 0 USD) ends its run and deliv
     assert.strictEqual(keys.code, 0, keys.stderr);
     assert.ok(await waitFor(async () => (await orchestrator.hcClient.getTerminal(terminal)).state === 'finished', 20_000));
     await orchestrator.reconcile({ boot: false });
-    assert.notStrictEqual(orchestrator.runRepo.get(run.id)!.state, 'running', 'left running on the first sweep');
-    const final = await orchestrator.deliveryOf(run.id)!;
+    assert.strictEqual(orchestrator.runRepo.get(run.id)!.state, 'finished', 'transitioned to finished on the first sweep');
+    assert.strictEqual(orchestrator.deliveryOf(run.id), undefined, 'no auto delivery');
+    const final = await orchestrator.deliverRun(run.id);
     runId = null;
-    assert.strictEqual(final.state, 'pr_ready', `delivery: ${final.failure_reason}`);
+    assert.strictEqual(final.state, 'finished', `delivery: ${final.failure_reason}`);
+    await orchestrator.deleteTicket(ticket.id, { force: true });
     assert.ok(Date.now() - t0 < 120_000);
     const files = JSON.parse(await gh(['api', `repos/${SANDBOX}/pulls/${final.pr_number}/files`])) as Array<{ filename: string }>;
     assert.ok(files.some((f) => f.filename === 'PI_P4.md'), `PR files: ${files.map((f) => f.filename).join(', ')}`);

@@ -6,12 +6,15 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
 - **Backend:** el orquestador (`npm start`), solo en loopback, con la API local de D13
   (token por instalación en `~/.bond-app/token`, fichero 0600).
 - **Frontend:** herdr-app con el layout `bond` y sus mods. `bond-board` es el tablero de
-  tickets por columnas: lanzar y cancelar runs, abrir la sesión del agente, crear tickets,
-  contadores y filtros. `bond-settings` es el panel plegable de Ajustes (credenciales de
-  agentes, GitHub y «Rebuild»). `bond-titlebar` es la barra de título propia: logo de bond,
-  botones Agentes y Ajustes, arrastrable, con minimizar, maximizar y cerrar en Linux y
-  Windows. `bond-status` es la barra de estado: API, GitHub, versiones y runs activos. Todo
-  vive en `app/` y se instala con un comando.
+  tickets con 5 columnas de ancho fijo (`Ready`, `Running`, `Waiting`, `Finished`, `Error`):
+  lanzar y cancelar runs, selección de tarjeta para enfocar la consola inferior de herdr-app
+  con la sesión activa (`terminal.show`), crear tickets con historia enlazada (GitHub issue),
+  diálogo de borrado con comprobación de integración de rama remota, contadores y filtros.
+  `bond-settings` es el panel plegable de Ajustes (credenciales de agentes, GitHub y «Rebuild»).
+  `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Ajustes,
+  arrastrable, con minimizar, maximizar y cerrar en Linux y Windows. `bond-status` es la barra
+  de estado: API, GitHub, versiones y runs activos. Todo vive en `app/` y se instala con un
+  comando.
 - **Identidad visual (P6):** temas `bond-light` y `bond-dark` sacados de la guía de estilo
   de la web, y el logo rediseñado en SVG (`app/brand/`). El mapeo de tokens, las diferencias
   con la web y lo que no se puede cambiar están en [`app/brand/TOKENS.md`](app/brand/TOKENS.md).
@@ -29,21 +32,30 @@ hay credencial y su login). Lanzar un run no pide token: usa ese, que llega al c
 por stdin. Sin credencial, el lanzamiento se rechaza y el diálogo lo dice. Si gh no tiene
 sesión, «Iniciar sesión» abre una pestaña con `gh auth login --web`.
 
-**Fin del run y entrega (P4):** el run deja `running` cuando el agente sale (su terminal
-de hc termina; con código 0 empieza la entrega, con otro el run falla con
-`agent_exited`) o cuando se pulsa «Entregar…» en la tarjeta. La entrega:
+**Fin del run y entrega (P7):** el run pasa de `running` a **Finished** cuando el agente
+termina con código 0, o por entrega explícita. El contenedor Docker y la sesión de herdr
+permanecen vivos. La entrega (crear PR) ya no es automática: el usuario la solicita a través
+del agente (o con el botón «Entregar…» en la tarjeta). El agente corre `bond-app pr` dentro
+del contenedor (sin parámetros y sin token de GitHub), que pide la entrega al orquestador a
+través del socket local `/var/run/bond-app/bond-app.sock`. La entrega:
 
 1. **Verifica** con los `verify_commands` del ticket (array de comandos de shell que se
-   ejecutan como `runner` en el clon). Si uno falla, el run vuelve a `running` y el
-   agente recibe el comando y su salida; tras `BOND_APP_MAX_VERIFY_FAILURES` fallos
-   seguidos (3 por defecto) pasa a **Blocked** (`verification_failed`).
+   ejecutan como `runner` en el clon). Si uno falla, el run pasa a **Waiting**
+   (`verification_failed`) y el agente recibe el comando y su salida para reintentar.
 2. **Commit** de lo que dejó el agente en `feat/<ticket>` (sin hooks).
 3. **Push** solo de la rama del ticket al repo del ticket: lo hace el orquestador, no el
    agente. El token (D20) entra por stdin de un `docker exec` como root que empuja desde
    un repo limpio (sin hooks ni configuración que el agente pueda haber escrito); el
    agente nunca lo tiene. Cualquier otro repo o rama se rechaza antes de ejecutar nada.
 4. **PR** con la API REST de GitHub desde el host (token solo en la cabecera), con el
-   resumen del ticket; evento `run.pr_opened` y el ticket pasa a **PR Ready**.
+   resumen del ticket; evento `run.pr_opened`.
+
+**Borrado de tarjeta (P7):** cada tarjeta dispone de un botón «Borrar…» en todos sus estados.
+Al pulsarlo se abre un diálogo de confirmación que detiene y elimina el contenedor Docker,
+la red, la máquina en herdr-core y los worktrees locales. En estado **Finished**, antes de
+borrar la rama remota, el orquestador comprueba si dicha rama ya fue integrada (merged) en la
+rama base (`main`); si no está integrada, la UI advierte al usuario y requiere pulsar
+«Borrar igualmente» para forzar la eliminación remota.
 
 **Hub en cada run (P5):** un ticket trabaja sobre un solo repo (`repo_url`, el flujo de
 P4), sobre una lista de repos (`repos: [{url, base_branch?, agent?}]`; con dos o más, el
