@@ -556,32 +556,37 @@ export default class BondBoard extends View {
 
   // ---- drawing ----
 
-  button(id, text, kind, action) {
+  button(id, text, kind, action, compact = false) {
     const t = theme();
     const primary = kind === "primary";
     const danger = kind === "danger";
-    return h_flex().id(id).h(UI.button).px(10).items_center().rounded(UI.radius).border_1()
+    return h_flex().id(id).h(compact ? 22 : UI.button).px(compact ? 6 : 10).items_center().rounded(UI.radius).border_1()
       .border_color(primary ? t.solid : danger ? t.blocked : t.border)
       .bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground)
-      .text_size(UI.text.small).font_family("monospace").font_medium().cursor_pointer().hover((s) => s.opacity(0.85))
+      .text_size(compact ? UI.text.tiny : UI.text.small).font_family("JetBrains Mono").font_medium().cursor_pointer().hover((s) => s.opacity(0.85))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
-      .child(text);
+      .child(String(text));
   }
 
   card(card) {
     const t = theme();
-    const dim = (text) => div().text_size(UI.text.small).font_family("monospace").text_color(t.dim).truncate().child(text);
-    const money = card.run ? `$${card.costUsd.toFixed(2)}` : "$0.00";
-    const budget = `/$${card.budgetUsd.toFixed(2)}`;
+    const dim = (text) => div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.dim).truncate().child(String(text ?? ""));
+    const money = card.run ? `$${(card.costUsd || 0).toFixed(2)}` : "$0.00";
+    const budget = `/$${(card.budgetUsd || 0).toFixed(2)}`;
     const time = card.elapsed ? `⏱ ${card.elapsed}` : "";
     const color = stateColor(t, card.column);
     const isSelected = this.selectedCardId === card.id;
     const isWaiting = card.column === "waiting" || card.status === "waiting";
     const cardBorder = isSelected ? t.ring : (isWaiting ? (t.bond_waiting ?? t.blocked) : (card.canOpen ? t.accent : t.border));
 
-    const body = v_flex().flex_1().min_w(0).p(10).gap(5)
+    const hubLabel = card.hub ? String(card.hub.label || card.hub.url || (typeof card.hub === "string" ? card.hub : "hub")) : "";
+    const hubRepos = (card.hub && Array.isArray(card.hub.repos))
+      ? card.hub.repos.map((r) => String(typeof r === "object" ? (r?.name || r?.url || JSON.stringify(r)) : (r ?? "")))
+      : [];
+
+    const body = v_flex().flex_1().min_w(0).p(8).gap(4)
       // Top row: status chip + branch + open session link
       .child(
         h_flex().items_center().justify_between().gap(4)
@@ -590,37 +595,37 @@ export default class BondBoard extends View {
               .child(
                 h_flex().items_center().gap(3).px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(color)
                   .child(div().size(5).rounded(3).bg(color))
-                  .child(div().text_size(UI.text.tiny).font_family("monospace").font_semibold().text_color(color).child(String(card.column || card.status).toUpperCase()))
+                  .child(div().text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold().text_color(color).child(String(card.column || card.status || "").toUpperCase()))
               )
               .when(Boolean(card.branch), (el) =>
                 el.child(
                   div().px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-                    .text_size(UI.text.tiny).font_family("monospace").text_color(t.muted).truncate().child(card.branch)
+                    .text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.muted).truncate().child(String(card.branch))
                 )
               )
           )
           .when(Boolean(card.canOpen), (el) =>
             el.child(
-              div().text_size(UI.text.tiny).font_family("monospace").text_color(t.accent).child("Abrir sesión →")
+              div().text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.accent).child("Abrir sesión →")
             )
           )
       )
       // Ticket title
-      .child(div().text_size(UI.text.title).font_semibold().font_family("monospace").text_color(t.foreground).child(card.title))
+      .child(div().text_size(UI.text.title).font_semibold().font_family("JetBrains Mono").text_color(t.foreground).child(String(card.title || card.id || "")))
       // Hub and Repositories
       .when(Boolean(card.hub), (el) =>
         el.child(
-          v_flex().gap(2).font_family("monospace").text_size(UI.text.small)
+          v_flex().gap(2).font_family("JetBrains Mono").text_size(UI.text.small)
             .child(
               h_flex().gap(4).items_center().truncate()
                 .child(div().text_color(t.dim).child("hub:"))
-                .child(div().text_color(t.accent).truncate().child(card.hub.url || card.hub))
+                .child(div().text_color(t.accent).truncate().child(hubLabel))
             )
-            .when(Boolean(card.hub.repos && card.hub.repos.length > 0), (sub) =>
+            .when(hubRepos.length > 0, (sub) =>
               sub.child(
                 h_flex().gap(3).items_center().truncate()
                   .child(div().text_color(t.dim).child("repos:"))
-                  .children(card.hub.repos.map((r) =>
+                  .children(hubRepos.map((r) =>
                     div().px(4).py(0.5).rounded(4).bg(t.raised).border_1().border_color(t.border).text_color(t.muted).text_size(UI.text.tiny).child(r)
                   ))
               )
@@ -629,16 +634,16 @@ export default class BondBoard extends View {
       )
       .when(!card.hub && Boolean(card.repo), (el) =>
         el.child(
-          h_flex().gap(4).items_center().font_family("monospace").text_size(UI.text.small).truncate()
+          h_flex().gap(4).items_center().font_family("JetBrains Mono").text_size(UI.text.small).truncate()
             .child(div().text_color(t.dim).child("repo:"))
-            .child(div().text_color(t.muted).truncate().child(card.repo))
+            .child(div().text_color(t.muted).truncate().child(String(card.repo)))
         )
       )
       // Agent & state
-      .child(dim(`${card.agent} · ${card.agentState}`))
+      .child(dim(`${card.agent || "agente"} · ${card.agentState || "listo"}`))
       // Metrics bar: Cost + Time
       .child(
-        h_flex().items_center().justify_between().p(6).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("monospace").text_size(UI.text.small)
+        h_flex().items_center().justify_between().p(5).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("JetBrains Mono").text_size(UI.text.small)
           .child(
             h_flex().gap(3).items_center()
               .child(div().text_color(t.dim).child("Gasto:"))
@@ -647,38 +652,25 @@ export default class BondBoard extends View {
           )
           .when(Boolean(time), (el) =>
             el.child(
-              div().text_color(isWaiting ? (t.bond_waiting ?? t.blocked) : t.muted).child(time)
+              div().text_color(isWaiting ? (t.bond_waiting ?? t.blocked) : t.muted).child(String(time))
             )
           )
       )
-      // Diagnostic reason if waiting/blocked/failed
+      // Single line for waiting / failure reason
       .when(Boolean(card.failureReason) && (card.status === "failed" || card.status === "blocked" || card.column === "error" || card.column === "waiting"),
         (el) => el.child(
-          v_flex().p(6).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).gap(2).font_family("monospace").text_size(UI.text.small)
-            .child(
-              h_flex().gap(4).items_center()
-                .child(div().font_semibold().text_color(t.bond_waiting ?? t.blocked).child("motivo:"))
-                .child(div().text_color(t.foreground).truncate().child(card.failureReason))
-            )
-            .when(Boolean(card.analysis) && card.deliveries.length === 0, (sub) =>
-              sub.child(
-                h_flex().gap(4).items_center().text_size(UI.text.tiny).text_color(t.dim)
-                  .child(div().child("bond hub check:"))
-                  .child(div().font_semibold().text_color(card.analysis.status === "ready" ? t.working : t.blocked).child(
-                    card.analysis.status === "ready" ? "análisis: listo" : `${card.analysis.gaps.length} huecos`
-                  ))
-              )
-            )
+          h_flex().p(5).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).gap(4).items_center().font_family("JetBrains Mono").text_size(UI.text.small)
+            .child(div().font_semibold().text_color(t.bond_waiting ?? t.blocked).flex_none().child("motivo:"))
+            .child(div().text_color(t.foreground).truncate().child(String(card.failureReason)))
         ))
-      .when(Boolean(card.story), (el) => el.child(div().text_size(UI.text.small).font_family("monospace").text_color(t.muted).truncate().child(`historia: ${card.story}`)))
-      .when(Boolean(card.issueUrl) && !card.story, (el) => el.child(dim(`issue: ${card.issueUrl.split("/").slice(-3).join("/")}`)))
-      .when(Boolean(card.analysis) && card.deliveries.length === 0 && !card.failureReason, (el) => el.child(this.analysisBlock(card.analysis)))
-      .children(card.deliveries.map((d) => div().text_size(UI.text.small).font_family("monospace").truncate()
-        .text_color(d.status === "failed" ? t.blocked : d.prUrl ? t.accent : t.dim)
-        .child(`${d.name}: ${d.prUrl ? `PR #${d.prNumber} · ${d.prUrl}` : d.statusText}${d.error ? ` (${d.error})` : ""}`)))
+      .when(Boolean(card.story), (el) => el.child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted).truncate().child(`historia: ${String(card.story)}`)))
+      .when(Boolean(card.issueUrl) && !card.story, (el) => el.child(dim(`issue: ${String(card.issueUrl).split("/").slice(-3).join("/")}`)))
+      .children((card.deliveries || []).filter((d) => d.prUrl).map((d) => div().text_size(UI.text.small).font_family("JetBrains Mono").truncate()
+        .text_color(d.status === "failed" ? t.blocked : t.accent)
+        .child(String(`${d.name}: PR #${d.prNumber} · ${d.prUrl}`))))
       .when(card.verifyFailures > 0 && card.status !== "pr_ready" && card.status !== "finished",
         (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
-      .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(div().text_size(UI.text.small).font_family("monospace").text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
+      .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) => el.child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.accent).truncate().child(String(`PR #${card.prNumber} · ${card.prUrl}`))))
       // Copyable docker exec command (D23)
       .when(Boolean(card.containerCommand), (el) =>
         el.child(
@@ -697,15 +689,15 @@ export default class BondBoard extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => {
               cx.stop_propagation();
-              this.copyToClipboard(card.containerCommand, cx);
+              this.copyToClipboard(String(card.containerCommand), cx);
             })
             .child(
               div()
-                .font_family("monospace")
+                .font_family("JetBrains Mono")
                 .text_size(UI.text.tiny)
                 .text_color(t.muted)
                 .truncate()
-                .child(card.containerCommand)
+                .child(String(card.containerCommand))
             )
             .child(
               div()
@@ -716,20 +708,20 @@ export default class BondBoard extends View {
             )
         )
       )
-      // Action buttons
-      .child(h_flex().pt(2).gap(4).flex_wrap()
-        .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
-        .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card))))
-        .when(card.canNudge, (el) => el.child(this.button(`nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card))))
-        .when(card.canFinish, (el) => el.child(this.button(`finish-${card.id}`, "Terminado", "plain", (_e, cx) => this.finishCard(card, cx))))
-        .when(card.canApprove, (el) => el.child(this.button(`approve-${card.id}`, "Aprobar arreglos…", "primary", () => this.openApprove(card))))
-        .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(this.button(`pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card))))
-      .children(card.deliveries.filter((d) => d.prUrl).map((d) =>
-        this.button(`pr-${card.id}-${d.name}`, `PR ${d.name}`, "plain", () => this.openPr({ ...card, prUrl: d.prUrl, prNumber: d.prNumber }))))
-        .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
-        .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", (cx) => this.selectCard(card, cx))))
-        .when(Boolean(card.canShell), (el) => el.child(this.button(`shell-${card.id}`, "Shell del contenedor", "plain", (cx) => this.openContainerShell(card, cx))))
-        .child(this.button(`delete-${card.id}`, "Borrar…", "danger", () => this.openDelete(card))));
+      // Compact action buttons
+      .child(h_flex().pt(2).gap(3).flex_wrap()
+        .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card), true)))
+        .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card), true)))
+        .when(card.canNudge, (el) => el.child(this.button(`nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card), true)))
+        .when(card.canFinish, (el) => el.child(this.button(`finish-${card.id}`, "Terminado", "plain", (_e, cx) => this.finishCard(card, cx), true)))
+        .when(card.canApprove, (el) => el.child(this.button(`approve-${card.id}`, "Aprobar…", "primary", () => this.openApprove(card), true)))
+        .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) => el.child(this.button(`pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card), true)))
+        .children((card.deliveries || []).filter((d) => d.prUrl).map((d) =>
+          this.button(`pr-${card.id}-${d.name}`, `PR ${d.name}`, "plain", () => this.openPr({ ...card, prUrl: d.prUrl, prNumber: d.prNumber }), true)))
+        .when(Boolean(card.canShell), (el) => el.child(this.button(`shell-${card.id}`, "Shell del contenedor", "plain", (cx) => this.openContainerShell(card, cx), true)))
+        .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card), true)))
+        .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", (cx) => this.selectCard(card, cx), true)))
+        .child(this.button(`delete-${card.id}`, "Borrar…", "danger", () => this.openDelete(card), true)));
 
     return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radiusLg).overflow_hidden()
       .bg(isSelected ? t.selected : t.surface)
@@ -740,24 +732,11 @@ export default class BondBoard extends View {
       .child(body);
   }
 
-  analysisBlock(a) {
-    const t = theme();
-    const line = (text, color) => div().text_size(UI.text.small).font_family("monospace").text_color(color).child(text);
-    const head = a.status === "ready"
-      ? line("análisis del hub: listo", t.muted)
-      : line(`análisis del hub: ${a.gaps.length} ${a.gaps.length === 1 ? "hueco" : "huecos"} (${a.fixable} con arreglo)`, t.blocked);
-    return v_flex().gap(1)
-      .child(head)
-      .children(a.gaps.slice(0, 6).map((g) => line(`${g.fixable ? "◆" : "◇"} ${g.message}`, t.foreground)))
-      .when(Boolean(a.summary), (el) => el.child(line(`agente de hub: ${a.summary}`, t.dim)))
-      .children(a.warnings.slice(0, 3).map((w) => line(`! ${w}`, t.dim)));
-  }
-
   // A counter per state in the header: dot in the state's color, label, count.
   counter(col, count) {
     const t = theme();
     return h_flex().id(`count-${col.id}`).flex_none().gap(4).items_center().px(7).h(22).rounded(11)
-      .bg(t.raised).border_1().border_color(t.border).text_size(UI.text.small).font_family("monospace")
+      .bg(t.raised).border_1().border_color(t.border).text_size(UI.text.small).font_family("JetBrains Mono")
       .child(div().size(6).rounded(3).flex_none().bg(stateColor(t, col.id)))
       .child(div().text_color(t.muted).child(col.label))
       .child(div().font_semibold().text_color(count > 0 ? t.foreground : t.dim).child(String(count)));
@@ -768,7 +747,7 @@ export default class BondBoard extends View {
     const t = theme();
     return h_flex().id(id).flex_none().gap(4).items_center().px(8).h(UI.button).rounded(UI.radius).border_1()
       .border_color(value ? t.accent : t.border).bg(value ? t.selected : t.raised)
-      .text_size(UI.text.small).font_family("monospace").text_color(value ? t.foreground : t.muted).cursor_pointer()
+      .text_size(UI.text.small).font_family("JetBrains Mono").text_color(value ? t.foreground : t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click(() => onClick())
       .child(`${label}: ${value ?? "todos"} ▾`);
   }
@@ -792,10 +771,10 @@ export default class BondBoard extends View {
     return v_flex().gap(8).pb(4)
       .child(
         h_flex().items_center().gap(10)
-          .child(div().text_size(UI.text.title + 1).font_semibold().font_family("monospace").text_color(t.foreground).child("Tablero"))
+          .child(div().text_size(UI.text.title + 1).font_semibold().font_family("JetBrains Mono").text_color(t.foreground).child("Tablero"))
           // Global metrics banner matching design
           .child(
-            h_flex().items_center().gap(8).px(10).py(3).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("monospace").text_size(UI.text.small)
+            h_flex().items_center().gap(8).px(10).py(3).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("JetBrains Mono").text_size(UI.text.small)
               .child(
                 h_flex().gap(3).items_center()
                   .child(div().text_color(t.muted).child("Tablero:"))
@@ -827,7 +806,7 @@ export default class BondBoard extends View {
           .child(this.filterChip("f-repo", "Repo", filter.repo ?? null, () => this.openPick("repo", opts.repos)))
           .child(this.filterChip("f-agent", "Agente", filter.agent ?? null, () => this.openPick("agent", opts.agents)))
           .child(Input.new(this.search).w(200).h(UI.button).px(8).rounded(UI.radius).border_1().border_color(t.border)
-            .bg(t.raised).text_size(UI.text.small).font_family("monospace"))
+            .bg(t.raised).text_size(UI.text.small).font_family("JetBrains Mono"))
           .when(filtering, (el) => el.child(this.button("f-clear", "Quitar filtros", "plain", () => {
             this.search.set_value("");
             setShared(FILTER_KEY, {});
@@ -856,7 +835,7 @@ export default class BondBoard extends View {
       .border_1()
       .border_color(t.border)
       .text_size(UI.text.small)
-      .font_family("monospace")
+      .font_family("JetBrains Mono")
       .text_color(t.dim)
       .child(div().text_size(14).child("▫"))
       .child(div().child(msg));
@@ -867,8 +846,8 @@ export default class BondBoard extends View {
     const t = theme();
     return v_flex().id(`col-${col.id}`).flex_none().w(UI.folded).h_full().items_center().gap(6).py(8)
       .bg(t.chrome).rounded(UI.radiusLg).border_t(3).border_color(stateColor(t, col.id))
-      .child(div().text_size(UI.text.small).font_family("monospace").text_color(t.dim).child("0"))
-      .children([...col.label.toUpperCase()].map((ch) => div().text_size(UI.text.tiny).font_family("monospace").font_semibold()
+      .child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.dim).child("0"))
+      .children([...col.label.toUpperCase()].map((ch) => div().text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold()
         .text_color(t.muted).child(ch === " " ? "·" : ch)));
   }
 
@@ -884,11 +863,11 @@ export default class BondBoard extends View {
           .child(
             h_flex().items_center().gap(6)
               .child(div().size(8).rounded(4).flex_none().bg(color))
-              .child(div().text_size(UI.text.small).font_semibold().font_family("monospace").text_color(color).child(col.label.toUpperCase()))
+              .child(div().text_size(UI.text.small).font_semibold().font_family("JetBrains Mono").text_color(color).child(col.label.toUpperCase()))
           )
           .child(
             div().px(6).py(1).rounded(10).bg(t.raised).border_1().border_color(t.border)
-              .text_size(UI.text.tiny).font_family("monospace").font_semibold().text_color(count > 0 ? color : t.dim).child(String(count))
+              .text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold().text_color(count > 0 ? color : t.dim).child(String(count))
           )
       )
       .when(count === 0, (el) => el.child(this.emptyColumnPlaceholder(col.id)))
@@ -908,7 +887,7 @@ export default class BondBoard extends View {
       .border_b(1)
       .border_color(t.border)
       .text_color(t.foreground)
-      .font_family("monospace")
+      .font_family("JetBrains Mono")
       .child(
         h_flex()
           .id("btn-back-to-kanban")
@@ -921,7 +900,7 @@ export default class BondBoard extends View {
           .border_1()
           .border_color(t.border)
           .text_size(UI.text.small)
-          .font_family("monospace")
+          .font_family("JetBrains Mono")
           .font_semibold()
           .text_color(t.accent)
           .cursor_pointer()
@@ -939,7 +918,7 @@ export default class BondBoard extends View {
             div()
               .font_semibold()
               .text_size(UI.text.body)
-              .font_family("monospace")
+              .font_family("JetBrains Mono")
               .text_color(t.foreground)
               .truncate()
               .child(String(card.title || card.id))
@@ -955,7 +934,7 @@ export default class BondBoard extends View {
             .border_1()
             .border_color(t.border)
             .text_size(UI.text.tiny)
-            .font_family("monospace")
+            .font_family("JetBrains Mono")
             .text_color(t.muted)
             .truncate()
             .child(String(card.branch))
@@ -965,7 +944,7 @@ export default class BondBoard extends View {
         el.child(
           div()
             .text_size(UI.text.small)
-            .font_family("monospace")
+            .font_family("JetBrains Mono")
             .text_color(t.dim)
             .truncate()
             .child(`· repos: ${String(card.repo)}`)
@@ -988,7 +967,7 @@ export default class BondBoard extends View {
           .border_1()
           .border_color(colColor)
           .text_size(UI.text.tiny)
-          .font_family("monospace")
+          .font_family("JetBrains Mono")
           .font_semibold()
           .text_color(colColor)
           .child(String(card.state || card.column).toUpperCase())
@@ -1014,7 +993,7 @@ export default class BondBoard extends View {
     return v_flex().id("bond-board").size_full().p(10).gap(8).bg(t.canvas).text_color(t.foreground)
       .child(this.renderHeader(cards, shown))
       .when(Boolean(this.apiError), (el) => el.child(div().p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
-        .text_size(UI.text.small).font_family("monospace").text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
+        .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
       .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_stretch().overflow_x_scrollbar()
         .children(columns.map((col) => this.column(col))));
   }
@@ -1022,7 +1001,7 @@ export default class BondBoard extends View {
   renderDialog(title, body, actions) {
     const t = theme();
     return v_flex().id("bond-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("monospace")
+      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .children(body)

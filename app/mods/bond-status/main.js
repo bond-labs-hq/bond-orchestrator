@@ -50,7 +50,7 @@ export default class BondStatus extends View {
   item(id, dot, text, color, onClick) {
     const t = theme();
     return h_flex().id(id).flex_none().gap(6).items_center().px(6).h(20).rounded(UI.radius)
-      .font_family("monospace")
+      .font_family("JetBrains Mono")
       .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => onClick()))
       .when(Boolean(dot), (el) => el.child(div().size(6).rounded(3).flex_none().bg(dot)))
       .child(div().text_color(color ?? t.muted).child(text));
@@ -66,7 +66,7 @@ export default class BondStatus extends View {
       return this.item(`st-${name}`, null, `${name} ${have ?? "?"}${ok ? "" : ` (mín. ${min})`}`, ok ? t.dim : t.blocked);
     };
     return h_flex().id("bond-status").size_full().px(8).gap(4).items_center().bg(t.chrome)
-      .border_t(1).border_color(t.border).text_size(UI.text.small).font_family("monospace").text_color(t.muted)
+      .border_t(1).border_color(t.border).text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted)
       .child(this.item("st-api", tone[s.api.tone], s.api.text, null, () => this.openSettings()))
       .child(this.item("st-github", tone[s.github.tone], s.github.text, null, () => this.openSettings()))
       .child(this.item("st-runs", s.runs.active > 0 ? t.bond_running ?? t.working : t.dim, s.runs.text, null, null))

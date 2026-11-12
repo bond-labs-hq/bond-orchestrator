@@ -18,7 +18,7 @@ export const UI = {
   button: 26,
   folded: 34, // width of a folded (empty) board column
   columnWidth: 270, // fixed column width
-  fontFamily: "monospace",
+  fontFamily: "JetBrains Mono",
 };
 
 /** Theme color of each board column / ticket state; herdr's name when the theme has no bond_*. */

@@ -200,13 +200,13 @@ export default class BondSettings extends View {
     const t = theme();
     return h_flex().id(id).h(UI.button).px(10).items_center().rounded(UI.radius).border_1()
       .border_color(primary ? t.solid : t.border).bg(primary ? t.solid : t.raised)
-      .text_color(primary ? t.solid_foreground : t.foreground).text_size(UI.text.small).font_family("monospace").font_medium()
+      .text_color(primary ? t.solid_foreground : t.foreground).text_size(UI.text.small).font_family("JetBrains Mono").font_medium()
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
   }
 
   renderPanel() {
     const t = theme();
-    const row = (c) => h_flex().id(`cred-${c.agent}`).gap(8).items_center().py(4).font_family("monospace")
+    const row = (c) => h_flex().id(`cred-${c.agent}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
       .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(c.agent))
       .child(div().flex_1().text_size(UI.text.small).text_color(c.configured ? t.working : t.dim).truncate()
         .child(c.configured ? `credencial${c.provider ? ` · ${c.provider}` : ""}` : "sin credencial"))
@@ -214,7 +214,7 @@ export default class BondSettings extends View {
         mod: "bond-settings", kind: "dialog", modal: true, width: 480,
         props: { view: "credential", agent: c.agent, provider: c.provider ?? "" },
       })));
-    return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).font_family("monospace").overflow_y_scrollbar()
+    return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).font_family("JetBrains Mono").overflow_y_scrollbar()
       .child(h_flex().items_center()
         .child(div().flex_1().text_size(UI.text.title).font_semibold().child("Ajustes"))
         .child(div().id("settings-close").w(24).h(22).rounded(UI.radius).flex().items_center().justify_center()
@@ -236,7 +236,7 @@ export default class BondSettings extends View {
   renderDialog(title, body, actions) {
     const t = theme();
     return v_flex().id("bond-settings-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("monospace")
+      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .children(body)

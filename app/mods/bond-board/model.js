@@ -31,10 +31,20 @@ export function hubInfo(ticket, run) {
   const hubMode = Boolean(ticket?.hub_url) || (ticket?.repos ?? []).length >= 2 || ticket?.mode === "hub";
   if (!hubMode) return null;
   const repos = analysis?.repos?.length
-    ? analysis.repos.map((r) => r.name)
-    : (ticket.repos ?? []).map((r) => shortRepo(r.url).split("/").pop());
+    ? analysis.repos.map((r) => (typeof r === "object" ? (r?.name || r?.url || "") : String(r ?? ""))).filter(Boolean)
+    : (ticket?.repos ?? [])
+        .map((r) => {
+          if (!r) return "";
+          if (typeof r === "object") {
+            if (r.name) return String(r.name);
+            if (r.url) return shortRepo(r.url).split("/").pop() || "";
+            return "";
+          }
+          return shortRepo(r).split("/").pop() || "";
+        })
+        .filter(Boolean);
   return {
-    label: ticket.hub_url ? `hub ${shortRepo(ticket.hub_url)}` : "hub nuevo",
+    label: ticket?.hub_url ? `hub ${shortRepo(ticket.hub_url)}` : "hub nuevo",
     repos,
   };
 }
@@ -146,7 +156,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       // P6 filters: every repo the ticket touches as `org/name` (its repo, its list, its
       // hub), and every agent it runs (the ticket's and each repo's).
       repoKeys: repoKeysOf(t),
-      agents: [...new Set([t.agent || "pi", ...(t.repos ?? []).map((r) => r.agent).filter(Boolean)])],
+      agents: [...new Set([t?.agent || "pi", ...(t?.repos ?? []).map((r) => r?.agent).filter(Boolean)])],
       // P7: the 5 board columns (ready, running, waiting, finished, error)
       column: cardColumn(status, run, hcInfo),
       story: t.story ?? null,

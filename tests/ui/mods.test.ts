@@ -276,6 +276,59 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
          ['this.agentStatus = {};', 'this.agentStatus = { "bond-r-run/t1": { state: "live", status: "working" } };'],
          ['this.loaded = false;', 'this.loaded = true;'],
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      // Real-shaped hub runs (hub object without url, repos as objects, null fields)
+      ['bond-board', {}, 'board-with-hub-runs',
+        [['this.tickets = [];', `this.tickets = ${JSON.stringify([
+          {
+            id: 't-hub-1',
+            title: 'Hub Task Waiting',
+            mode: 'hub',
+            hub_url: null,
+            repos: [{ url: 'https://github.com/org/sandbox-1' }, { url: 'https://github.com/org/sandbox-2' }],
+            agent: 'pi',
+            budget_usd: 1,
+            timeout_minutes: 20,
+            status: 'waiting',
+          },
+          {
+            id: 't-hub-2',
+            title: 'Hub Task Blocked with Nulls',
+            mode: 'hub',
+            hub_url: 'https://github.com/org/sandbox-hub',
+            repos: [null, { url: null }, { name: 'sandbox-3' }],
+            agent: 'pi',
+            budget_usd: 1,
+            timeout_minutes: 20,
+            status: 'blocked',
+          },
+        ])};`],
+         ['this.runs = [];', `this.runs = ${JSON.stringify([
+          {
+            id: 'r-hub-1',
+            ticket_id: 't-hub-1',
+            state: 'waiting',
+            failure_reason: 'hub_incomplete',
+            hub_analysis: {
+              status: 'incomplete',
+              repos: [{ name: 'sandbox-1' }, { name: 'sandbox-2' }],
+              gaps: [{ id: 'gap-1', message: 'Falta submódulo sandbox-2', fix: true }],
+            },
+            created_at: '2026-11-12T10:00:00Z',
+          },
+          {
+            id: 'r-hub-2',
+            ticket_id: 't-hub-2',
+            state: 'blocked',
+            failure_reason: null,
+            hub_analysis: null,
+            created_at: null,
+            started_at: null,
+            finished_at: null,
+          },
+        ])};`],
+         ['this.agentStatus = {};', 'this.agentStatus = {};'],
+         ['this.loaded = false;', 'this.loaded = true;'],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       // P6: the new-ticket dialog (each mode, and with errors shown), the filter picker,
       // and the board filtered with folded columns.
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo', []],
@@ -403,7 +456,20 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       ['bond-agents', {}, 'agents-hub-leader',
         [['this.runs = [];', `this.runs = ${JSON.stringify([
-          { id: 'run-hl', ticket_id: 't-hl', state: 'waiting' },
+          {
+            id: 'run-hl',
+            ticket_id: 't-hl',
+            state: 'waiting',
+            failure_reason: 'hub_incomplete',
+            hub_analysis: {
+              status: 'incomplete',
+              gaps: [
+                { id: 'g1', message: 'Falta submódulo repo-b', fix: true },
+                { id: 'g2', message: 'Falta configuración hub.toml', fix: false },
+              ],
+              summary: 'análisis pendiente de confirmación',
+            },
+          },
         ])};`],
          ['this.tickets = [];', `this.tickets = ${JSON.stringify([
           { id: 't-hl', title: 'Hub Leader Waiting', mode: 'hub' },

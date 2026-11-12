@@ -50,7 +50,7 @@ export default class BondTitlebar extends View {
     const shown = Boolean(n) && !n.hidden;
     return own(
       h_flex().id(id).flex_none().h(24).px(8).gap(6).rounded(UI.radius).items_center().cursor_pointer()
-        .text_size(UI.text.small).font_family("monospace").font_medium()
+        .text_size(UI.text.small).font_family("JetBrains Mono").font_medium()
         .bg(shown ? t.selected : t.chrome)
         .text_color(shown ? t.foreground : t.muted)
         .when(shown, (el) => el.border_1().border_color(t.border))
@@ -68,13 +68,13 @@ export default class BondTitlebar extends View {
     const l = logo(t);
     const wordH = LOGO_H * 0.8;
     return h_flex().id("bond-titlebar").size_full().items_center().bg(t.chrome).px(10).gap(8)
-      .border_b(1).border_color(t.border).font_family("monospace")
+      .border_b(1).border_color(t.border).font_family("JetBrains Mono")
       .when(mac, (el) => el.pl(80))
       .child(h_flex().id("bond-logo").flex_none().items_center().gap(7).opacity(w.active ? 1 : 0.7)
         .child(image(l.isotype).w(LOGO_H * l.isotypeRatio).h(LOGO_H).flex_none())
         .child(image(l.wordmark).w(wordH * l.wordmarkRatio).h(wordH).flex_none())
         .child(div().px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-          .text_size(UI.text.tiny).font_family("monospace").font_medium().text_color(t.accent).child("v0.1.20")))
+          .text_size(UI.text.tiny).font_family("JetBrains Mono").font_medium().text_color(t.accent).child("v0.1.20")))
       .child(div().flex_1())
       .child(h_flex().flex_none().gap(4)
         .child(this.panelButton("bt-agents", "agents", "Agentes", "agents"))
