@@ -9,7 +9,7 @@ import { RunRepository } from '../../src/db/run-repo.ts';
 import { SettingsRepository } from '../../src/db/settings-repo.ts';
 import { EventRepository } from '../../src/db/event-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
-import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
+import { DockerClient, type ContainerStartOptions, type DockerContainerSummary } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig, parseAgentCommand, type AppConfig } from '../../src/config.ts';
 import {
@@ -37,7 +37,7 @@ class FakeDocker extends DockerClient {
   override async waitForHealthy(): Promise<boolean> {
     return true;
   }
-  override async listManagedContainers() {
+  override async listManagedContainers(): Promise<DockerContainerSummary[]> {
     return [];
   }
   override async listManagedNetworks() {
@@ -56,14 +56,17 @@ class FakeDocker extends DockerClient {
   }
 }
 
-function setup(overrides: Partial<AppConfig> = {}, hc: HcClient = new FakeHcClient()) {
+function setup(
+  overrides: Partial<AppConfig> = {},
+  hc: HcClient = new FakeHcClient(),
+  docker: FakeDocker = new FakeDocker()
+) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-hc-'));
   const db = initDatabase(':memory:');
   const ticketRepo = new TicketRepository(db);
   const runRepo = new RunRepository(db);
   const settingsRepo = new SettingsRepository(db);
   const eventBus = new EventBus(new EventRepository(db));
-  const docker = new FakeDocker();
   const config = loadConfig({ dataDir: tempDir, dbPath: ':memory:', reconcileIntervalMs: 0, ...overrides });
   const orchestrator = new Orchestrator(ticketRepo, runRepo, settingsRepo, eventBus, docker, config, undefined, hc);
   const cleanup = () => fs.rmSync(tempDir, { recursive: true, force: true });
@@ -276,6 +279,57 @@ describe('Orchestrator hc session (P3 criteria 3 and 4, unit level)', () => {
       hc.machines.add('bond-run-done');
       await orchestrator.reconcile({ boot: true });
       assert.strictEqual(hc.machines.has('bond-run-done'), false);
+    } finally {
+      await orchestrator.stop();
+      cleanup();
+    }
+  });
+
+  it('reconcile preserves hc machines for runs in waiting and finished states', async () => {
+    const hc = new FakeHcClient();
+    const { orchestrator, ticketRepo, runRepo, cleanup } = setup({}, hc);
+    try {
+      const t1 = ticketRepo.create({ title: 'waiting', repo_url: 'https://github.com/org/repo.git' });
+      const waiting = runRepo.create(t1.id, 'run-waiting');
+      runRepo.update(waiting.id, { state: 'waiting' });
+
+      const t2 = ticketRepo.create({ title: 'finished', repo_url: 'https://github.com/org/repo.git' });
+      const finished = runRepo.create(t2.id, 'run-finished');
+      runRepo.update(finished.id, { state: 'finished' });
+
+      hc.machines.add('bond-run-waiting');
+      hc.machines.add('bond-run-finished');
+
+      await orchestrator.reconcile({ boot: false });
+      assert.strictEqual(hc.machines.has('bond-run-waiting'), true, 'waiting machine must be preserved');
+      assert.strictEqual(hc.machines.has('bond-run-finished'), true, 'finished machine must be preserved');
+    } finally {
+      await orchestrator.stop();
+      cleanup();
+    }
+  });
+
+  it('sweepOrphanMachines leaves machines pointing to another instance container untouched', async () => {
+    class MultiInstanceDocker extends FakeDocker {
+      override async listManagedContainers() {
+        return [
+          {
+            id: 'c-other',
+            name: 'bond-app-run-other',
+            status: 'Up',
+            runId: 'run-other',
+            instanceId: 'different-instance-id',
+          },
+        ];
+      }
+    }
+    const hc = new FakeHcClient();
+    const docker = new MultiInstanceDocker();
+    const { orchestrator, cleanup } = setup({}, hc, docker);
+    try {
+      await hc.addMachine('bond-run-other', 'bond-app-run-other');
+      await orchestrator.reconcile({ boot: false });
+      assert.strictEqual(hc.machines.has('bond-run-other'), true, 'foreign instance machine must be kept');
     } finally {
       await orchestrator.stop();
       cleanup();

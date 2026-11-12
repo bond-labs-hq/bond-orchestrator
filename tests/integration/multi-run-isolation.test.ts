@@ -7,8 +7,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { loadConfig } from '../../src/config.ts';
+import { useHcSandbox } from '../helpers/hc-sandbox.ts';
 
 const execFileAsync = promisify(execFile);
+const hcSandbox = useHcSandbox();
 
 describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
   let dockerClient: DockerClient;
@@ -36,6 +38,7 @@ describe('Integration: Multi-Run Isolation (Criteria 1, 8, 11, H6, N7)', () => {
     } catch {
       // ignore
     }
+    await hcSandbox.cleanup();
   });
 
   it('runs 3 concurrent runs on dedicated per-run bridge networks with negative connectivity, peer positive control, and 0 shared volumes', async () => {

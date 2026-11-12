@@ -3,6 +3,7 @@ import { HcClient, viaCommandFor } from '../../src/runner/hc-client.ts';
 /** In-memory hc for unit tests: never runs the real `hc` (and never touches a core). */
 export class FakeHcClient extends HcClient {
   machines = new Set<string>();
+  machineTargets = new Map<string, string>();
   terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string }> = [];
   removed: string[] = [];
   added: string[] = [];
@@ -17,8 +18,9 @@ export class FakeHcClient extends HcClient {
   }
 
   override async addMachine(name: string, containerName: string): Promise<void> {
-    viaCommandFor(containerName); // same validation as the real client
+    const target = viaCommandFor(containerName); // same validation as the real client
     this.machines.add(name);
+    this.machineTargets.set(name, target);
     this.added.push(name);
   }
 
@@ -38,11 +40,19 @@ export class FakeHcClient extends HcClient {
 
   override async removeMachine(name: string): Promise<void> {
     this.machines.delete(name);
+    this.machineTargets.delete(name);
     this.removed.push(name);
   }
 
   override async listMachines(): Promise<string[]> {
     return [...this.machines];
+  }
+
+  override async listMachinesDetails() {
+    return [...this.machines].map((name) => ({
+      name,
+      target: this.machineTargets.get(name),
+    }));
   }
 
   override async assertTerminalAlive(_address: string, _settleMs?: number): Promise<void> {}

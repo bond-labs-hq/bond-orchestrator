@@ -36,9 +36,9 @@ const EXTRA = `https://github.com/${OWNER}/bond-app-sandbox.git`;
 const MODEL = 'llamaswap/flash-halogen';
 
 const ghEnv = { ...process.env };
-const hcSandbox = skip ? null : useHcSandbox();
+const hcSandbox = useHcSandbox();
 after(async () => {
-  await hcSandbox?.cleanup();
+  await hcSandbox.cleanup();
 });
 
 async function gh(args: string[]): Promise<string> {

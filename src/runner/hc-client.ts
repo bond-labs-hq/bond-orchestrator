@@ -53,6 +53,13 @@ export function viaCommandFor(containerName: string): string {
   return `docker exec -i -u runner -w /home/runner ${containerName} sh -c`;
 }
 
+export interface HcMachineInfo {
+  name: string;
+  target?: string;
+  host?: string;
+  state?: string;
+}
+
 export class HcClient {
   private bin: string;
   private exec: HcExec;
@@ -108,6 +115,20 @@ export class HcClient {
   async listMachines(): Promise<string[]> {
     const res = (await this.call(['machine', 'ls', '--json'])) as { machines?: Array<{ name?: string }> };
     return (res.machines ?? []).map((m) => String(m.name ?? '')).filter(Boolean);
+  }
+
+  async listMachinesDetails(): Promise<HcMachineInfo[]> {
+    const res = (await this.call(['machine', 'ls', '--json'])) as {
+      machines?: Array<{ name?: string; target?: string; host?: string; state?: string }>;
+    };
+    return (res.machines ?? [])
+      .map((m) => ({
+        name: String(m.name ?? ''),
+        target: m.target ? String(m.target) : undefined,
+        host: m.host ? String(m.host) : undefined,
+        state: m.state ? String(m.state) : undefined,
+      }))
+      .filter((m) => Boolean(m.name));
   }
 
   /**

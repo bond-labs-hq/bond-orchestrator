@@ -15,13 +15,14 @@ import { SettingsRepository } from '../../src/db/settings-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
-import { HcClient } from '../../src/runner/hc-client.ts';
+import { HcClient, machineNameForRun } from '../../src/runner/hc-client.ts';
 import { useHcSandbox, sandboxMachines, type HcSandbox } from '../helpers/hc-sandbox.ts';
 import { loadConfig } from '../../src/config.ts';
 
+const sandbox: HcSandbox = useHcSandbox();
+
 describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, N3, P3 hc machines)', () => {
   let dockerClient: DockerClient;
-  let sandbox: HcSandbox;
   let hcClient: HcClient;
   const instanceId = `test-rec-${Date.now()}`;
   const foreignInstanceId = `other-instance-${Date.now()}`;
@@ -38,7 +39,6 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, N3, P
       instanceId,
     });
     dockerClient = new DockerClient();
-    sandbox = useHcSandbox();
     hcClient = new HcClient();
   });
 
@@ -343,5 +343,141 @@ describe('Integration: Reconciliation on Restart (Criterion 6, H3, M6, M9, N3, P
     assert.strictEqual(inspectPendingCont, null, 'cleanup_pending container must be removed');
 
     await restartedOrchestrator.stop();
+  });
+
+  it('two orchestrator instances on the same hc session leave each other\'s machines and containers untouched', async () => {
+    const inst1 = `inst-1-${Date.now()}`;
+    const inst2 = `inst-2-${Date.now()}`;
+    const dir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-inst1-'));
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-inst2-'));
+    const cfg1 = loadConfig({ dataDir: dir1, dbPath: ':memory:', instanceId: inst1 });
+    const cfg2 = loadConfig({ dataDir: dir2, dbPath: ':memory:', instanceId: inst2 });
+
+    const db1 = initDatabase(':memory:');
+    const db2 = initDatabase(':memory:');
+    const tickets1 = new TicketRepository(db1);
+    const tickets2 = new TicketRepository(db2);
+    const runs1 = new RunRepository(db1);
+    const runs2 = new RunRepository(db2);
+    const events1 = new EventRepository(db1);
+    const events2 = new EventRepository(db2);
+    const settings1 = new SettingsRepository(db1);
+    const settings2 = new SettingsRepository(db2);
+    const bus1 = new EventBus(events1);
+    const bus2 = new EventBus(events2);
+
+    const orch1 = new Orchestrator(
+      tickets1,
+      runs1,
+      settings1,
+      bus1,
+      dockerClient,
+      cfg1,
+      undefined,
+      hcClient
+    );
+    const orch2 = new Orchestrator(
+      tickets2,
+      runs2,
+      settings2,
+      bus2,
+      dockerClient,
+      cfg2,
+      undefined,
+      hcClient
+    );
+
+    try {
+      // 1. Instance 1 creates a run in 'waiting' state with container and machine
+      const t1 = tickets1.create({ title: 'ticket-inst1', repo_url: 'https://github.com/org/repo.git' });
+      const r1 = orch1.createRun(t1.id);
+      const net1 = await dockerClient.createNetwork(r1.id, inst1);
+      cleanupNetworks.push(net1);
+      const ctr1 = await dockerClient.createAndStartContainer({
+        runId: r1.id,
+        ticketId: t1.id,
+        instanceId: inst1,
+        image: cfg1.runnerImage,
+        network: net1,
+      });
+      cleanupContainers.push(ctr1.containerName);
+      await dockerClient.waitForHealthy(ctr1.containerName);
+      const mach1 = machineNameForRun(r1.id);
+      await hcClient.addMachine(mach1, ctr1.containerName);
+      runs1.update(r1.id, {
+        state: 'waiting',
+        container_id: ctr1.containerId,
+        container_name: ctr1.containerName,
+        hc_machine: mach1,
+        started_at: new Date().toISOString(),
+      });
+
+      // 2. Instance 2 creates a run in 'running' state with container and machine
+      const t2 = tickets2.create({ title: 'ticket-inst2', repo_url: 'https://github.com/org/repo.git' });
+      const r2 = orch2.createRun(t2.id);
+      const net2 = await dockerClient.createNetwork(r2.id, inst2);
+      cleanupNetworks.push(net2);
+      const ctr2 = await dockerClient.createAndStartContainer({
+        runId: r2.id,
+        ticketId: t2.id,
+        instanceId: inst2,
+        image: cfg2.runnerImage,
+        network: net2,
+      });
+      cleanupContainers.push(ctr2.containerName);
+      await dockerClient.waitForHealthy(ctr2.containerName);
+      const mach2 = machineNameForRun(r2.id);
+      await hcClient.addMachine(mach2, ctr2.containerName);
+      runs2.update(r2.id, {
+        state: 'running',
+        container_id: ctr2.containerId,
+        container_name: ctr2.containerName,
+        hc_machine: mach2,
+        started_at: new Date().toISOString(),
+      });
+
+      // Verify both machines are present initially
+      const initialMachines = await sandboxMachines(sandbox);
+      assert.ok(initialMachines.includes(mach1), 'mach1 should be registered in hc');
+      assert.ok(initialMachines.includes(mach2), 'mach2 should be registered in hc');
+
+      // 3. Instance 1 executes reconcile (boot and periodic)
+      await orch1.reconcile({ boot: true });
+      await orch1.reconcile({ boot: false });
+
+      // Assert instance 2's container and machine are untouched
+      const machinesAfterOrch1 = await sandboxMachines(sandbox);
+      assert.ok(machinesAfterOrch1.includes(mach1), 'mach1 should still be present');
+      assert.ok(machinesAfterOrch1.includes(mach2), 'mach2 should still be present after orch1 reconcile');
+      const insp2 = await dockerClient.inspectContainer(ctr2.containerName);
+      assert.ok(insp2 && (insp2.State as { Running?: boolean })?.Running, 'ctr2 must still be running');
+
+      // 4. Instance 2 executes reconcile (boot and periodic)
+      await orch2.reconcile({ boot: true });
+      await orch2.reconcile({ boot: false });
+
+      // Assert instance 1's container and machine are untouched
+      const machinesAfterOrch2 = await sandboxMachines(sandbox);
+      assert.ok(machinesAfterOrch2.includes(mach1), 'mach1 should still be present after orch2 reconcile');
+      assert.ok(machinesAfterOrch2.includes(mach2), 'mach2 should still be present');
+      const insp1 = await dockerClient.inspectContainer(ctr1.containerName);
+      assert.ok(insp1 && (insp1.State as { Running?: boolean })?.Running, 'ctr1 must still be running');
+
+      // 5. Cancel run 1 and teardown in instance 1
+      runs1.update(r1.id, { state: 'failed' });
+      await orch1.reconcile({ boot: false });
+
+      // mach1 is swept as terminal orphan of instance 1, but mach2 and ctr2 MUST REMAIN
+      const machinesAfterSweep1 = await sandboxMachines(sandbox);
+      assert.strictEqual(machinesAfterSweep1.includes(mach1), false, 'mach1 should be swept when failed');
+      assert.ok(machinesAfterSweep1.includes(mach2), 'mach2 must still exist and never be swept by instance 1');
+      const insp2After = await dockerClient.inspectContainer(ctr2.containerName);
+      assert.ok(insp2After && (insp2After.State as { Running?: boolean })?.Running, 'ctr2 must still be running');
+    } finally {
+      await orch1.stop();
+      await orch2.stop();
+      try { fs.rmSync(dir1, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(dir2, { recursive: true, force: true }); } catch {}
+    }
   });
 });

@@ -32,9 +32,9 @@ const skip = !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(SANDBOX) && 'set BOND_AP
 // gh needs the user's own XDG config (its login); the hc sandbox below replaces those
 // variables for this process, so gh runs with the environment from before it.
 const ghEnv = { ...process.env };
-const hcSandbox = skip ? null : useHcSandbox();
+const hcSandbox = useHcSandbox();
 after(async () => {
-  await hcSandbox?.cleanup();
+  await hcSandbox.cleanup();
 });
 
 async function gh(args: string[]): Promise<string> {

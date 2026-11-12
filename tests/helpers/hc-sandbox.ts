@@ -33,7 +33,8 @@ export function useHcSandbox(): HcSandbox {
     fs.mkdirSync(dir, { mode: 0o700 });
     process.env[envName] = dir;
   }
-  process.env.HC_SESSION = 'bondtest';
+  const sessionId = 'bondtest-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+  process.env.HC_SESSION = sessionId;
   delete process.env.HC_TERMINAL_ID;
 
   const hc = async (args: string[]) => {
@@ -59,8 +60,18 @@ export function useHcSandbox(): HcSandbox {
       if (start.code !== 0) throw new Error(`hc server start failed: ${start.stderr}`);
     },
     async cleanup() {
-      await hc(['server', 'stop', '--json']);
-      fs.rmSync(root, { recursive: true, force: true });
+      try {
+        await hc(['server', 'stop', '--json']);
+      } catch {
+        // ignore
+      }
+      try {
+        fs.rmSync(root, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+      process.env.XDG_RUNTIME_DIR = '/tmp/nonexistent-hc-dir';
+      process.env.HC_SESSION = 'bondtest-cleaned';
     },
   };
 }

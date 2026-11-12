@@ -6,10 +6,10 @@ import { TicketRepository } from '../db/ticket-repo.ts';
 import { RunRepository } from '../db/run-repo.ts';
 import { SettingsRepository } from '../db/settings-repo.ts';
 import { EventBus } from '../sse/event-bus.ts';
-import { DockerClient } from '../runner/docker-client.ts';
+import { DockerClient, type DockerContainerSummary } from '../runner/docker-client.ts';
 import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
-import { HcClient, HcError, machineNameForRun } from '../runner/hc-client.ts';
+import { HcClient, HcError, machineNameForRun, type HcMachineInfo } from '../runner/hc-client.ts';
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
@@ -279,6 +279,13 @@ export class Orchestrator {
             try {
               await this.dockerClient.stopAndRemoveContainer(c.name);
               orphanedContainersRemoved.push(c.name);
+              if (c.runId) {
+                try {
+                  await this.hcClient.removeMachine(machineNameForRun(c.runId));
+                } catch {
+                  // ignore
+                }
+              }
             } catch {
               // Continue with next container (N3)
             }
@@ -430,6 +437,13 @@ export class Orchestrator {
               if (Date.now() - createdTime > gracePeriodMs) {
                 await this.dockerClient.stopAndRemoveContainer(c.name);
                 orphanedContainersRemoved.push(c.name);
+                if (c.runId) {
+                  try {
+                    await this.hcClient.removeMachine(machineNameForRun(c.runId));
+                  } catch {
+                    // ignore
+                  }
+                }
               }
             }
           } catch {
@@ -522,30 +536,78 @@ export class Orchestrator {
    */
   private async sweepOrphanMachines(): Promise<string[]> {
     const removed: string[] = [];
-    let machines: string[];
+    let machines: HcMachineInfo[];
     try {
-      machines = await this.hcClient.listMachines();
+      machines = await this.hcClient.listMachinesDetails();
     } catch {
       return removed;
     }
-    const bond = machines.filter((m) => m.startsWith('bond-'));
+    const bond = machines.filter((m) => m.name.startsWith('bond-'));
     if (bond.length === 0) return removed;
     const byMachine = new Map<string, Run>();
     for (const r of this.runRepo.list()) {
       try {
         byMachine.set(machineNameForRun(r.id), r);
+        if (r.hc_machine) {
+          byMachine.set(r.hc_machine.toLowerCase(), r);
+        }
       } catch {
         // run id that cannot name a machine: never had one
       }
     }
-    const active: RunState[] = ['ready', 'queued', 'analyzing', 'running', 'verifying', 'blocked'];
+    const active: RunState[] = ['ready', 'queued', 'analyzing', 'running', 'verifying', 'blocked', 'waiting', 'finished'];
+
+    let allContainers: DockerContainerSummary[] = [];
+    try {
+      allContainers = await this.dockerClient.listManagedContainers();
+    } catch {
+      // ignore
+    }
+    const containerByName = new Map<string, DockerContainerSummary>();
+    for (const c of allContainers) {
+      containerByName.set(c.name, c);
+    }
+
     for (const m of bond) {
-      const r = byMachine.get(m);
+      let targetContainerName: string | undefined;
+      if (m.target) {
+        const match = m.target.match(/docker exec .*?\s+([a-zA-Z0-9_.-]+)\s+sh -c/);
+        if (match) {
+          targetContainerName = match[1];
+        }
+      }
+
+      const r = byMachine.get(m.name);
+      if (!targetContainerName && r?.container_name) {
+        targetContainerName = r.container_name;
+      }
+
+      if (targetContainerName) {
+        const cSummary = containerByName.get(targetContainerName);
+        if (cSummary?.instanceId && cSummary.instanceId !== this.config.instanceId) {
+          // Machine belongs to a container of another instance: never touch!
+          continue;
+        }
+        if (!cSummary) {
+          try {
+            const insp = await this.dockerClient.inspectContainer(targetContainerName);
+            const instId = (insp?.Config as { Labels?: Record<string, string> } | undefined)?.Labels?.['bond-app-instance'];
+            if (instId && instId !== this.config.instanceId) {
+              // Machine belongs to a container of another instance: never touch!
+              continue;
+            }
+          } catch {
+            // Container doesn't exist
+          }
+        }
+      }
+
+      // If run is not in our database, it's not ours (another instance or user manual machine)
       if (!r || active.includes(r.state)) continue;
       if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id)) continue;
       try {
-        await this.hcClient.removeMachine(m);
-        removed.push(m);
+        await this.hcClient.removeMachine(m.name);
+        removed.push(m.name);
       } catch {
         // retried on the next sweep
       }
