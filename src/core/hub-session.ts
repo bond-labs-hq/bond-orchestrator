@@ -472,7 +472,7 @@ export class HubSession {
     repos: HubAnalysisRepo[],
     opts: { waitMs?: number; pollMs?: number; onTerminal?: (address: string) => void } = {}
   ): Promise<string> {
-    const waitMs = opts.waitMs ?? 120_000;
+    const waitMs = opts.waitMs ?? 180_000;
     const pollMs = opts.pollMs ?? 1000;
     const branch = ticket.target_branch;
     if (!validateBranchName(branch)) throw new HubMountError(`Invalid branch '${branch}'`);
@@ -489,9 +489,9 @@ export class HubSession {
     const terminal = await hc.startTerminal(machine, ['herdr'], HUB_DIR, 'team');
     // Review L-2: stored before the orchestrator runs, so a restart in between finds it.
     opts.onTerminal?.(terminal);
-    const deadline = Date.now() + waitMs;
+    const herdrDeadline = Date.now() + 30_000;
     let panes: string[] | null = null;
-    while (Date.now() < deadline) {
+    while (Date.now() < herdrDeadline) {
       panes = await this.herdrPanes();
       if (panes && panes.length > 0) break;
       await new Promise((r) => setTimeout(r, pollMs));
@@ -520,7 +520,7 @@ export class HubSession {
     const story = [ticket.title, ticket.story ?? '', ticket.description ?? '', ticket.prompt ?? '']
       .filter((s) => s.trim())
       .join('\n\n');
-    const repoList = repos.map((r) => r.name).join(' ');
+    const repoList = repos.map((r) => r.name).join(',');
     const teamCmd = `bond team ${shq(branch)} --repos ${repoList} --no-table`;
     const promptText = [
       `You are the hub orchestrator agent for this ticket. / Eres el agente orquestador del hub para este ticket.`,
@@ -553,8 +553,9 @@ export class HubSession {
     if (runRes.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(runRes.stderr || runRes.stdout)}`);
 
     // Wait for the team to be opened
+    const teamDeadline = Date.now() + waitMs;
     let opened = false;
-    while (Date.now() < deadline) {
+    while (Date.now() < teamDeadline) {
       if (await this.teamOpen(branch, repos.length)) {
         opened = true;
         break;
@@ -563,7 +564,7 @@ export class HubSession {
     }
     if (!opened) {
       // Fallback in case agent took longer or didn't run bond team
-      const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
+      const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 HERDR_ENV=1 HERDR_PANE_ID=${shq(pane)} bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
       await this.runner(['sh', '-c', fallbackCmd], 60_000);
     }
 
