@@ -93,7 +93,7 @@ describe('bond themes (P6 criteria 1 and 5)', () => {
       assert.strictEqual(table[name].light.toLowerCase(), light[name].toLowerCase(), `${name} (light)`);
       assert.strictEqual(table[name].dark.toLowerCase(), dark[name].toLowerCase(), `${name} (dark)`);
     }
-    for (const topic of ['#0369a1', '#8391a7', 'bond-light', 'herdr-app.desktop']) assert.ok(md.includes(topic), `the differences mention ${topic}`);
+    for (const topic of ['#0369a1', '#8da0ba', 'bond-light', 'herdr-app.desktop']) assert.ok(md.includes(topic), `the differences mention ${topic}`);
   });
 });
 

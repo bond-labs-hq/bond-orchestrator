@@ -106,7 +106,7 @@ export default class BondBoard extends View {
     }
 
     // The text filter is typed here; repo and agent come from the picker (FILTER_KEY).
-    this.search = InputState.new({ placeholder: "buscar…" });
+    this.search = InputState.new({ placeholder: "Buscar ticket o rama..." });
     this.search.on("change", (_e, cx) => cx.notify());
     this.tickets = [];
     this.runs = [];
@@ -561,10 +561,10 @@ export default class BondBoard extends View {
     const primary = kind === "primary";
     const danger = kind === "danger";
     return h_flex().id(id).h(UI.button).px(10).items_center().rounded(UI.radius).border_1()
-      .border_color(primary ? t.solid : danger ? t.blocked : t.input)
+      .border_color(primary ? t.solid : danger ? t.blocked : t.border)
       .bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : danger ? t.blocked : t.foreground)
-      .text_size(12).font_medium().cursor_pointer().hover((s) => s.opacity(0.85))
+      .text_size(UI.text.small).font_family("monospace").font_medium().cursor_pointer().hover((s) => s.opacity(0.85))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
       .child(text);
@@ -572,31 +572,114 @@ export default class BondBoard extends View {
 
   card(card) {
     const t = theme();
-    const dim = (text) => div().text_size(11).text_color(t.dim).truncate().child(text);
-    const meta = [card.repo, card.branch].join(" · ");
-    const money = card.run ? `$${card.costUsd.toFixed(2)} / $${card.budgetUsd.toFixed(2)}` : `tope $${card.budgetUsd.toFixed(2)}`;
+    const dim = (text) => div().text_size(UI.text.small).font_family("monospace").text_color(t.dim).truncate().child(text);
+    const money = card.run ? `$${card.costUsd.toFixed(2)}` : "$0.00";
+    const budget = `/$${card.budgetUsd.toFixed(2)}`;
     const time = card.elapsed ? `⏱ ${card.elapsed}` : "";
     const color = stateColor(t, card.column);
     const isSelected = this.selectedCardId === card.id;
-    const body = v_flex().flex_1().min_w(0).p(8).gap(3)
-      .child(div().text_size(13).font_medium().text_color(t.foreground).child(card.title))
-      .child(dim(meta))
+    const isWaiting = card.column === "waiting" || card.status === "waiting";
+    const cardBorder = isSelected ? t.ring : (isWaiting ? (t.bond_waiting ?? t.blocked) : (card.canOpen ? t.accent : t.border));
+
+    const body = v_flex().flex_1().min_w(0).p(10).gap(5)
+      // Top row: status chip + branch + open session link
+      .child(
+        h_flex().items_center().justify_between().gap(4)
+          .child(
+            h_flex().items_center().gap(4).flex_wrap()
+              .child(
+                h_flex().items_center().gap(3).px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(color)
+                  .child(div().size(5).rounded(3).bg(color))
+                  .child(div().text_size(UI.text.tiny).font_family("monospace").font_semibold().text_color(color).child(String(card.column || card.status).toUpperCase()))
+              )
+              .when(Boolean(card.branch), (el) =>
+                el.child(
+                  div().px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+                    .text_size(UI.text.tiny).font_family("monospace").text_color(t.muted).truncate().child(card.branch)
+                )
+              )
+          )
+          .when(Boolean(card.canOpen), (el) =>
+            el.child(
+              div().text_size(UI.text.tiny).font_family("monospace").text_color(t.accent).child("Abrir sesión →")
+            )
+          )
+      )
+      // Ticket title
+      .child(div().text_size(UI.text.title).font_semibold().font_family("monospace").text_color(t.foreground).child(card.title))
+      // Hub and Repositories
+      .when(Boolean(card.hub), (el) =>
+        el.child(
+          v_flex().gap(2).font_family("monospace").text_size(UI.text.small)
+            .child(
+              h_flex().gap(4).items_center().truncate()
+                .child(div().text_color(t.dim).child("hub:"))
+                .child(div().text_color(t.accent).truncate().child(card.hub.url || card.hub))
+            )
+            .when(Boolean(card.hub.repos && card.hub.repos.length > 0), (sub) =>
+              sub.child(
+                h_flex().gap(3).items_center().truncate()
+                  .child(div().text_color(t.dim).child("repos:"))
+                  .children(card.hub.repos.map((r) =>
+                    div().px(4).py(0.5).rounded(4).bg(t.raised).border_1().border_color(t.border).text_color(t.muted).text_size(UI.text.tiny).child(r)
+                  ))
+              )
+            )
+        )
+      )
+      .when(!card.hub && Boolean(card.repo), (el) =>
+        el.child(
+          h_flex().gap(4).items_center().font_family("monospace").text_size(UI.text.small).truncate()
+            .child(div().text_color(t.dim).child("repo:"))
+            .child(div().text_color(t.muted).truncate().child(card.repo))
+        )
+      )
+      // Agent & state
       .child(dim(`${card.agent} · ${card.agentState}`))
-      .child(h_flex().gap(8).text_size(11).text_color(t.muted)
-        .child(div().child(money))
-        .when(Boolean(time), (el) => el.child(div().child(time))))
+      // Metrics bar: Cost + Time
+      .child(
+        h_flex().items_center().justify_between().p(6).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("monospace").text_size(UI.text.small)
+          .child(
+            h_flex().gap(3).items_center()
+              .child(div().text_color(t.dim).child("Gasto:"))
+              .child(div().font_semibold().text_color(t.working).child(money))
+              .child(div().text_color(t.dim).text_size(UI.text.tiny).child(budget))
+          )
+          .when(Boolean(time), (el) =>
+            el.child(
+              div().text_color(isWaiting ? (t.bond_waiting ?? t.blocked) : t.muted).child(time)
+            )
+          )
+      )
+      // Diagnostic reason if waiting/blocked/failed
       .when(Boolean(card.failureReason) && (card.status === "failed" || card.status === "blocked" || card.column === "error" || card.column === "waiting"),
-        (el) => el.child(div().text_size(11).text_color(t.blocked).child(`motivo: ${card.failureReason}`)))
-      .when(Boolean(card.story), (el) => el.child(div().text_size(11).text_color(t.muted).truncate().child(`historia: ${card.story}`)))
+        (el) => el.child(
+          v_flex().p(6).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).gap(2).font_family("monospace").text_size(UI.text.small)
+            .child(
+              h_flex().gap(4).items_center()
+                .child(div().font_semibold().text_color(t.bond_waiting ?? t.blocked).child("motivo:"))
+                .child(div().text_color(t.foreground).truncate().child(card.failureReason))
+            )
+            .when(Boolean(card.analysis) && card.deliveries.length === 0, (sub) =>
+              sub.child(
+                h_flex().gap(4).items_center().text_size(UI.text.tiny).text_color(t.dim)
+                  .child(div().child("bond hub check:"))
+                  .child(div().font_semibold().text_color(card.analysis.status === "ready" ? t.working : t.blocked).child(
+                    card.analysis.status === "ready" ? "análisis: listo" : `${card.analysis.gaps.length} huecos`
+                  ))
+              )
+            )
+        ))
+      .when(Boolean(card.story), (el) => el.child(div().text_size(UI.text.small).font_family("monospace").text_color(t.muted).truncate().child(`historia: ${card.story}`)))
       .when(Boolean(card.issueUrl) && !card.story, (el) => el.child(dim(`issue: ${card.issueUrl.split("/").slice(-3).join("/")}`)))
-      .when(Boolean(card.hub), (el) => el.child(dim(`repos: ${card.hub.repos.join(", ") || "?"}`)))
-      .when(Boolean(card.analysis) && card.deliveries.length === 0, (el) => el.child(this.analysisBlock(card.analysis)))
-      .children(card.deliveries.map((d) => div().text_size(11).truncate()
+      .when(Boolean(card.analysis) && card.deliveries.length === 0 && !card.failureReason, (el) => el.child(this.analysisBlock(card.analysis)))
+      .children(card.deliveries.map((d) => div().text_size(UI.text.small).font_family("monospace").truncate()
         .text_color(d.status === "failed" ? t.blocked : d.prUrl ? t.accent : t.dim)
         .child(`${d.name}: ${d.prUrl ? `PR #${d.prNumber} · ${d.prUrl}` : d.statusText}${d.error ? ` (${d.error})` : ""}`)))
       .when(card.verifyFailures > 0 && card.status !== "pr_ready" && card.status !== "finished",
         (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
-      .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
+      .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(div().text_size(UI.text.small).font_family("monospace").text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
+      // Copyable docker exec command (D23)
       .when(Boolean(card.containerCommand), (el) =>
         el.child(
           h_flex()
@@ -605,7 +688,7 @@ export default class BondBoard extends View {
             .justify_between()
             .gap(6)
             .px(6)
-            .py(2)
+            .py(3)
             .rounded(UI.radius)
             .bg(t.raised)
             .border_1()
@@ -619,21 +702,22 @@ export default class BondBoard extends View {
             .child(
               div()
                 .font_family("monospace")
-                .text_size(9.5)
+                .text_size(UI.text.tiny)
                 .text_color(t.muted)
                 .truncate()
                 .child(card.containerCommand)
             )
             .child(
               div()
-                .text_size(10)
+                .text_size(UI.text.small)
                 .text_color(t.dim)
                 .flex_none()
                 .child("📋")
             )
         )
       )
-      .child(h_flex().pt(4).gap(6).flex_wrap()
+      // Action buttons
+      .child(h_flex().pt(2).gap(4).flex_wrap()
         .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
         .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card))))
         .when(card.canNudge, (el) => el.child(this.button(`nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card))))
@@ -646,10 +730,10 @@ export default class BondBoard extends View {
         .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", (cx) => this.selectCard(card, cx))))
         .when(Boolean(card.canShell), (el) => el.child(this.button(`shell-${card.id}`, "Shell del contenedor", "plain", (cx) => this.openContainerShell(card, cx))))
         .child(this.button(`delete-${card.id}`, "Borrar…", "danger", () => this.openDelete(card))));
-    // A stripe in the state's color down the card's left edge.
-    return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radius).overflow_hidden()
+
+    return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radiusLg).overflow_hidden()
       .bg(isSelected ? t.selected : t.surface)
-      .border_1().border_color(isSelected ? t.ring : (card.canOpen ? t.accent : t.border))
+      .border_1().border_color(cardBorder)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.selectCard(card, cx))
       .child(div().w(3).flex_none().bg(color))
@@ -658,7 +742,7 @@ export default class BondBoard extends View {
 
   analysisBlock(a) {
     const t = theme();
-    const line = (text, color) => div().text_size(11).text_color(color).child(text);
+    const line = (text, color) => div().text_size(UI.text.small).font_family("monospace").text_color(color).child(text);
     const head = a.status === "ready"
       ? line("análisis del hub: listo", t.muted)
       : line(`análisis del hub: ${a.gaps.length} ${a.gaps.length === 1 ? "hueco" : "huecos"} (${a.fixable} con arreglo)`, t.blocked);
@@ -672,9 +756,9 @@ export default class BondBoard extends View {
   // A counter per state in the header: dot in the state's color, label, count.
   counter(col, count) {
     const t = theme();
-    return h_flex().id(`count-${col.id}`).flex_none().gap(5).items_center().px(7).h(22).rounded(11)
-      .bg(t.raised).text_size(UI.text.small)
-      .child(div().size(7).rounded(4).flex_none().bg(stateColor(t, col.id)))
+    return h_flex().id(`count-${col.id}`).flex_none().gap(4).items_center().px(7).h(22).rounded(11)
+      .bg(t.raised).border_1().border_color(t.border).text_size(UI.text.small).font_family("monospace")
+      .child(div().size(6).rounded(3).flex_none().bg(stateColor(t, col.id)))
       .child(div().text_color(t.muted).child(col.label))
       .child(div().font_semibold().text_color(count > 0 ? t.foreground : t.dim).child(String(count)));
   }
@@ -683,39 +767,99 @@ export default class BondBoard extends View {
   filterChip(id, label, value, onClick) {
     const t = theme();
     return h_flex().id(id).flex_none().gap(4).items_center().px(8).h(UI.button).rounded(UI.radius).border_1()
-      .border_color(value ? t.accent : t.input).bg(value ? t.selected : t.surface)
-      .text_size(12).text_color(value ? t.foreground : t.muted).cursor_pointer()
+      .border_color(value ? t.accent : t.border).bg(value ? t.selected : t.raised)
+      .text_size(UI.text.small).font_family("monospace").text_color(value ? t.foreground : t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click(() => onClick())
       .child(`${label}: ${value ?? "todos"} ▾`);
   }
 
   renderHeader(cards, shown) {
     const t = theme();
-    // The counters count what the columns show (filtered), like the «N de M» note says.
     const counts = columnCounts(shown);
     const filter = shared(FILTER_KEY) ?? {};
     const opts = filterOptions(cards);
     const filtering = Boolean(filter.repo || filter.agent || this.search.value().trim());
-    const live = this.apiError ? "API caída: reintentando cada 3 s" : this.loaded
-      ? (filtering ? `${shown.length} de ${cards.length} tickets` : `en vivo · ${cards.length} tickets`)
-      : "cargando…";
+
+    // Calculate total cost and budget for shown tickets
+    let totalCost = 0;
+    let totalBudget = 0;
+    for (const c of shown) {
+      totalCost += c.costUsd || 0;
+      totalBudget += c.budgetUsd || 0;
+    }
+    const costText = `$${totalCost.toFixed(2)} / $${totalBudget.toFixed(2)}`;
+
     return v_flex().gap(8).pb(4)
-      .child(h_flex().items_center().gap(10)
-        .child(div().text_size(UI.text.title).font_semibold().text_color(t.foreground).child("Tablero"))
-        .child(div().text_size(UI.text.small).text_color(this.apiError ? t.blocked : t.dim).child(live))
-        .child(div().flex_1())
-        .child(this.button("new-ticket", "Nuevo ticket", "primary", () => this.openCreate())))
-      .child(h_flex().items_center().gap(6).flex_wrap()
-        .children(COLUMNS.map((c) => this.counter(c, counts[c.id] ?? 0)))
-        .child(div().flex_1().min_w(8))
-        .child(this.filterChip("f-repo", "Repo", filter.repo ?? null, () => this.openPick("repo", opts.repos)))
-        .child(this.filterChip("f-agent", "Agente", filter.agent ?? null, () => this.openPick("agent", opts.agents)))
-        .child(Input.new(this.search).w(170).h(UI.button).px(8).rounded(UI.radius).border_1().border_color(t.input)
-          .bg(t.surface).text_size(12))
-        .when(filtering, (el) => el.child(this.button("f-clear", "Quitar filtros", "plain", () => {
-          this.search.set_value("");
-          setShared(FILTER_KEY, {});
-        }))));
+      .child(
+        h_flex().items_center().gap(10)
+          .child(div().text_size(UI.text.title + 1).font_semibold().font_family("monospace").text_color(t.foreground).child("Tablero"))
+          // Global metrics banner matching design
+          .child(
+            h_flex().items_center().gap(8).px(10).py(3).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("monospace").text_size(UI.text.small)
+              .child(
+                h_flex().gap(3).items_center()
+                  .child(div().text_color(t.muted).child("Tablero:"))
+                  .child(div().font_semibold().text_color(t.foreground).child(`${shown.length} tickets`))
+              )
+              .child(div().text_color(t.border).child("|"))
+              .child(
+                h_flex().gap(6).items_center()
+                  .children(COLUMNS.map((c) =>
+                    h_flex().items_center().gap(2)
+                      .child(div().size(5).rounded(3).bg(stateColor(t, c.id)))
+                      .child(div().text_color(counts[c.id] > 0 ? stateColor(t, c.id) : t.dim).child(String(counts[c.id] ?? 0)))
+                  ))
+              )
+              .child(div().text_color(t.border).child("|"))
+              .child(
+                h_flex().gap(3).items_center()
+                  .child(div().text_color(t.muted).child("Gasto:"))
+                  .child(div().font_semibold().text_color(t.working).child(costText))
+              )
+          )
+          .child(div().flex_1())
+          .child(this.button("new-ticket", "+ Nuevo ticket", "primary", () => this.openCreate()))
+      )
+      .child(
+        h_flex().items_center().gap(6).flex_wrap()
+          .children(COLUMNS.map((c) => this.counter(c, counts[c.id] ?? 0)))
+          .child(div().flex_1().min_w(8))
+          .child(this.filterChip("f-repo", "Repo", filter.repo ?? null, () => this.openPick("repo", opts.repos)))
+          .child(this.filterChip("f-agent", "Agente", filter.agent ?? null, () => this.openPick("agent", opts.agents)))
+          .child(Input.new(this.search).w(200).h(UI.button).px(8).rounded(UI.radius).border_1().border_color(t.border)
+            .bg(t.raised).text_size(UI.text.small).font_family("monospace"))
+          .when(filtering, (el) => el.child(this.button("f-clear", "Quitar filtros", "plain", () => {
+            this.search.set_value("");
+            setShared(FILTER_KEY, {});
+          })))
+      );
+  }
+
+  // An empty column placeholder matching design
+  emptyColumnPlaceholder(colId) {
+    const t = theme();
+    const msgs = {
+      ready: "Sin tareas pendientes",
+      running: "Ningún run en proceso",
+      waiting: "Sin tareas en espera",
+      finished: "Ninguna tarea finalizada hoy",
+      error: "Sin errores reportados",
+    };
+    const msg = msgs[colId] ?? "Columna vacía";
+    return v_flex()
+      .w_full()
+      .p(16)
+      .gap(4)
+      .items_center()
+      .justify_center()
+      .rounded(UI.radius)
+      .border_1()
+      .border_color(t.border)
+      .text_size(UI.text.small)
+      .font_family("monospace")
+      .text_color(t.dim)
+      .child(div().text_size(14).child("▫"))
+      .child(div().child(msg));
   }
 
   // An empty column, folded to a strip: its color, its count and its label letter by letter.
@@ -723,21 +867,31 @@ export default class BondBoard extends View {
     const t = theme();
     return v_flex().id(`col-${col.id}`).flex_none().w(UI.folded).h_full().items_center().gap(6).py(8)
       .bg(t.chrome).rounded(UI.radiusLg).border_t(3).border_color(stateColor(t, col.id))
-      .child(div().text_size(UI.text.small).text_color(t.dim).child("0"))
-      .children([...col.label.toUpperCase()].map((ch) => div().text_size(UI.text.tiny).font_semibold()
+      .child(div().text_size(UI.text.small).font_family("monospace").text_color(t.dim).child("0"))
+      .children([...col.label.toUpperCase()].map((ch) => div().text_size(UI.text.tiny).font_family("monospace").font_semibold()
         .text_color(t.muted).child(ch === " " ? "·" : ch)));
   }
 
   column(col) {
     const t = theme();
     const color = stateColor(t, col.id);
+    const count = col.cards.length;
     return v_flex().id(`col-${col.id}`).flex_none().w(UI.columnWidth || 270).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
-      .border_t(3).border_color(color)
+      .border_1().border_color(t.border)
       .overflow_y_scrollbar()
-      .child(h_flex().items_center().gap(6)
-        .child(div().size(8).rounded(4).flex_none().bg(color))
-        .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.muted).child(col.label.toUpperCase()))
-        .child(div().text_size(UI.text.small).text_color(t.dim).child(String(col.cards.length))))
+      .child(
+        h_flex().items_center().justify_between().p(4).border_b(1).border_color(t.border)
+          .child(
+            h_flex().items_center().gap(6)
+              .child(div().size(8).rounded(4).flex_none().bg(color))
+              .child(div().text_size(UI.text.small).font_semibold().font_family("monospace").text_color(color).child(col.label.toUpperCase()))
+          )
+          .child(
+            div().px(6).py(1).rounded(10).bg(t.raised).border_1().border_color(t.border)
+              .text_size(UI.text.tiny).font_family("monospace").font_semibold().text_color(count > 0 ? color : t.dim).child(String(count))
+          )
+      )
+      .when(count === 0, (el) => el.child(this.emptyColumnPlaceholder(col.id)))
       .children(col.cards.map((c) => this.card(c)));
   }
 
@@ -754,10 +908,11 @@ export default class BondBoard extends View {
       .border_b(1)
       .border_color(t.border)
       .text_color(t.foreground)
+      .font_family("monospace")
       .child(
         h_flex()
           .id("btn-back-to-kanban")
-          .h(24)
+          .h(26)
           .px(8)
           .gap(4)
           .items_center()
@@ -765,33 +920,55 @@ export default class BondBoard extends View {
           .bg(t.raised)
           .border_1()
           .border_color(t.border)
-          .text_size(11.5)
+          .text_size(UI.text.small)
+          .font_family("monospace")
+          .font_semibold()
+          .text_color(t.accent)
           .cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => this.backToKanban(cx))
           .child("← Volver al kanban")
       )
+      .child(div().w(1).h(16).bg(t.border))
       .child(
         h_flex()
           .gap(6)
           .items_center()
-          .child(div().size(8).rounded(4).bg(colColor))
+          .child(div().size(7).rounded(4).bg(colColor))
           .child(
             div()
               .font_semibold()
-              .text_size(12.5)
+              .text_size(UI.text.body)
+              .font_family("monospace")
               .text_color(t.foreground)
               .truncate()
               .child(String(card.title || card.id))
           )
       )
+      .when(Boolean(card.branch), (el) =>
+        el.child(
+          div()
+            .px(5)
+            .py(1)
+            .rounded(UI.radius)
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .text_size(UI.text.tiny)
+            .font_family("monospace")
+            .text_color(t.muted)
+            .truncate()
+            .child(String(card.branch))
+        )
+      )
       .when(Boolean(card.repo), (el) =>
         el.child(
           div()
-            .text_size(11)
-            .text_color(t.muted)
+            .text_size(UI.text.small)
+            .font_family("monospace")
+            .text_color(t.dim)
             .truncate()
-            .child(String(card.repo))
+            .child(`· repos: ${String(card.repo)}`)
         )
       )
       .child(div().flex_1())
@@ -805,12 +982,16 @@ export default class BondBoard extends View {
       .child(
         div()
           .px(6)
-          .py(1)
+          .py(2)
           .rounded(UI.radius)
           .bg(t.raised)
-          .text_size(11)
+          .border_1()
+          .border_color(colColor)
+          .text_size(UI.text.tiny)
+          .font_family("monospace")
+          .font_semibold()
           .text_color(colColor)
-          .child(String(card.state || card.column))
+          .child(String(card.state || card.column).toUpperCase())
       );
   }
 
@@ -830,10 +1011,10 @@ export default class BondBoard extends View {
     const filter = shared(FILTER_KEY) ?? {};
     const shown = filterCards(cards, { repo: filter.repo, agent: filter.agent, text: this.search.value() });
     const columns = groupByColumn(shown);
-    return v_flex().id("bond-board").size_full().p(10).gap(6).bg(t.canvas).text_color(t.foreground)
+    return v_flex().id("bond-board").size_full().p(10).gap(8).bg(t.canvas).text_color(t.foreground)
       .child(this.renderHeader(cards, shown))
       .when(Boolean(this.apiError), (el) => el.child(div().p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
-        .text_size(12).text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
+        .text_size(UI.text.small).font_family("monospace").text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
       .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_stretch().overflow_x_scrollbar()
         .children(columns.map((col) => this.column(col))));
   }
@@ -841,11 +1022,11 @@ export default class BondBoard extends View {
   renderDialog(title, body, actions) {
     const t = theme();
     return v_flex().id("bond-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(title))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("monospace")
+      .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .children(body)
-      .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
+      .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
       .child(h_flex().pt(8).gap(8).justify_end().children(actions));
   }
 

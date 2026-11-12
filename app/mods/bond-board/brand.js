@@ -1,9 +1,9 @@
-// bond-* mods: bond's look (P6), in one place. The same file in every bond-* mod (mods
+// bond-* mods: bond's look, in one place. The same file in every bond-* mod (mods
 // cannot import from another mod's folder; a test keeps the copies identical). Pure
 // JavaScript with no herdr or gpui imports, so Node tests can import it.
 //
 // Colors never live here: they come from the theme (app/themes/bond-*.json, mapped from
-// the web style guide in app/brand/TOKENS.md). This file only says which theme color
+// the opendesign palette in app/brand/TOKENS.md). This file only says which theme color
 // each part uses, with a fallback to herdr's own names when the person picked another
 // theme. Sizes and radii are here so a visual tweak is one edit.
 
@@ -12,12 +12,13 @@ export const BRAND_DIR = "mods/bond-titlebar/brand";
 
 /** Sizes, in px at zoom 1. */
 export const UI = {
-  radius: 6,
-  radiusLg: 8,
-  text: { title: 14, body: 12.5, small: 11, tiny: 10.5 },
+  radius: 8,
+  radiusLg: 12,
+  text: { title: 13, body: 12, small: 11, tiny: 10 },
   button: 26,
   folded: 34, // width of a folded (empty) board column
-  columnWidth: 270, // P7: fixed column width
+  columnWidth: 270, // fixed column width
+  fontFamily: "monospace",
 };
 
 /** Theme color of each board column / ticket state; herdr's name when the theme has no bond_*. */
@@ -34,9 +35,9 @@ const STATE_FALLBACK = {
 };
 
 const STATE_THEME_KEY = {
-  waiting: "bond_blocked",
-  finished: "bond_pr_ready",
-  error: "bond_failed",
+  waiting: "bond_waiting",
+  finished: "bond_finished",
+  error: "bond_error",
 };
 
 /** The color of a board column or state (`ready`, `running`, ...) in theme `t`. */

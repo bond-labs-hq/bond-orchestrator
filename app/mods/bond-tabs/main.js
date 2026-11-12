@@ -200,6 +200,7 @@ export default class BondTabs extends View {
       .bg(t.chrome)
       .border_b(1)
       .border_color(t.border)
+      .font_family("monospace")
       .on_mouse_up("left", () => {
         this.pressed = null;
       })

@@ -8,7 +8,7 @@
     "dark": "bond-dark"
   },
   "font": "JetBrains Mono",
-  "ui_font": "Geist",
+  "ui_font": "JetBrains Mono",
   "children": [
     {
       "id": "titlebar",
