@@ -243,6 +243,41 @@ describe('brand.js and the P6 models', () => {
     assert.deepStrictEqual(calls, [{ path: '/tickets', method: 'POST' }]);
   });
 
+  it('D23: live run cards offer «Shell del contenedor» and display copyable docker command', () => {
+    const liveRuns = [
+      { id: 'r-run', ticket_id: 't-run', state: 'running', container_name: 'bond-app-r-run', hc_machine: 'bond-r-run' },
+      { id: 'r-wait', ticket_id: 't-wait', state: 'waiting', container_name: 'bond-app-r-wait', hc_machine: 'bond-r-wait' },
+      { id: 'r-fin', ticket_id: 't-fin', state: 'finished', container_name: 'bond-app-r-fin', hc_machine: 'bond-r-fin' },
+      { id: 'r-fail', ticket_id: 't-fail', state: 'failed', container_name: 'bond-app-r-fail' },
+    ];
+    const liveTickets = [
+      { id: 't-run', title: 'Running ticket', repo_url: 'https://github.com/o/r' },
+      { id: 't-wait', title: 'Waiting ticket', repo_url: 'https://github.com/o/r' },
+      { id: 't-fin', title: 'Finished ticket', repo_url: 'https://github.com/o/r' },
+      { id: 't-fail', title: 'Failed ticket', repo_url: 'https://github.com/o/r' },
+      { id: 't-ready', title: 'Ready ticket', repo_url: 'https://github.com/o/r' },
+    ];
+    const cs = board.buildCards(liveTickets, liveRuns);
+    const byId = (id: string) => cs.find((c: any) => c.id === id);
+
+    // Live runs in running, waiting, finished all offer canShell and containerCommand
+    assert.strictEqual(byId('t-run').canShell, true);
+    assert.strictEqual(byId('t-run').containerCommand, 'docker exec -it -u runner bond-app-r-run bash');
+
+    assert.strictEqual(byId('t-wait').canShell, true);
+    assert.strictEqual(byId('t-wait').containerCommand, 'docker exec -it -u runner bond-app-r-wait bash');
+
+    assert.strictEqual(byId('t-fin').canShell, true);
+    assert.strictEqual(byId('t-fin').containerCommand, 'docker exec -it -u runner bond-app-r-fin bash');
+
+    // Inactive runs or tickets without runs do not offer canShell
+    assert.strictEqual(byId('t-fail').canShell, false);
+    assert.strictEqual(byId('t-fail').containerCommand, null);
+
+    assert.strictEqual(byId('t-ready').canShell, false);
+    assert.strictEqual(byId('t-ready').containerCommand, null);
+  });
+
   it('the status bar says API, GitHub, versions and active runs', () => {
     let s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.15', core: '0.1.20' });
     assert.strictEqual(s.api.tone, 'unknown');

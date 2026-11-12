@@ -123,6 +123,16 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
     const hub = hubInfo(t, run);
     const analysis = analysisInfo(run);
     const hubBlocked = Boolean(run && run.state === "blocked" && run.failure_reason === "hub_incomplete");
+    // D23: every live run card offers «Shell del contenedor» and shows the docker exec command
+    const isLive = Boolean(run && (
+      ["analyzing", "running", "verifying", "waiting", "blocked", "finished", "pr_ready"].includes(run.state) ||
+      (run.state === "queued" && Boolean(run.container_name))
+    ));
+    const containerName = isLive
+      ? (run.container_name || (run.hc_machine ? run.hc_machine.replace(/^bond-/, "bond-app-") : (run.id ? `bond-app-${run.id}` : null)))
+      : null;
+    const containerCommand = containerName ? `docker exec -it -u runner ${containerName} bash` : null;
+    const canShell = isLive && Boolean(run?.hc_machine || containerName);
     return {
       id: t.id,
       title: t.title,
@@ -154,6 +164,11 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       canCancel: Boolean(run && ["queued", "analyzing", "running", "verifying", "waiting", "blocked"].includes(run.state)),
       canDelete: true,
       canOpen: Boolean(terminal) && run.state !== "queued",
+      // D23: live run container shell and command
+      isLive,
+      containerName,
+      containerCommand,
+      canShell,
       // P4: delivery, blocked runs and the PR.
       verifyFailures: Number(run?.verify_failures || 0),
       // P5/P7: delivery can be requested on running or finished; nudge on blocked runs (e.g. hub_incomplete)

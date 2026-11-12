@@ -128,6 +128,19 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.strictEqual(by('t-pr').prUrl, 'https://github.com/o/r/pull/3');
     assert.strictEqual(by('t-pr').canDeliver, false);
     assert.strictEqual(by('t-pr').canFinish, false);
+
+    // D23: every live run card (any column) offers «Shell del contenedor» and shows the docker exec command
+    assert.strictEqual(by('t-run').canShell, true);
+    assert.strictEqual(by('t-run').containerCommand, 'docker exec -it -u runner bond-app-r-run bash');
+    assert.strictEqual(by('t-b').canShell, true);
+    assert.strictEqual(by('t-b').containerCommand, 'docker exec -it -u runner bond-app-r-b bash');
+    assert.strictEqual(by('t-w').canShell, true);
+    assert.strictEqual(by('t-w').containerCommand, 'docker exec -it -u runner bond-app-r-w bash');
+    assert.strictEqual(by('t-pr').canShell, true);
+    assert.strictEqual(by('t-pr').containerCommand, 'docker exec -it -u runner bond-app-r-pr bash');
+    assert.strictEqual(by('t-ready').canShell, false);
+    assert.strictEqual(by('t-ready').containerCommand, null);
+
     const cols = model.groupByColumn(cards);
     assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'waiting').cards.map((c: { id: string }) => c.id), ['t-b', 't-w']);
     assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'finished').cards.map((c: { id: string }) => c.id), ['t-pr']);

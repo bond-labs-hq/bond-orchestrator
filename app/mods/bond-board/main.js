@@ -496,6 +496,60 @@ export default class BondBoard extends View {
     this.selectCard(card, cx);
   }
 
+  copyToClipboard(text, cx) {
+    if (!text) return;
+    try {
+      if (cx && typeof cx.write_to_clipboard === "function") {
+        cx.write_to_clipboard(text);
+        notify({ title: "Copiado al portapapeles", body: text, level: "info" });
+        return;
+      }
+    } catch {}
+    try {
+      exec("wl-copy", [text]).catch(() => {
+        exec("xclip", ["-selection", "clipboard"], { on: null }).catch(() => {});
+      });
+    } catch {}
+    notify({ title: "Copiado al portapapeles", body: text, level: "info" });
+  }
+
+  openContainerShell(card, cx) {
+    const machine = card?.run?.hc_machine;
+    if (!machine) {
+      if (card?.containerCommand) {
+        this.copyToClipboard(card.containerCommand, cx);
+      }
+      return;
+    }
+
+    this.selectCard(card, cx);
+
+    const folder = card.hub ? "/workspace/hub" : "/workspace";
+    const tabName = "shell";
+
+    try {
+      const sp = this.spaceForCard(card);
+      if (sp) {
+        run("tab.new", {
+          space: sp.id,
+          name: tabName,
+          folder,
+        });
+      } else {
+        run("space.new", {
+          machine,
+          name: card.title || card.id,
+          tab: tabName,
+          folder,
+        });
+      }
+    } catch {
+      try {
+        run("terminal.open", { name: tabName, place: "tab", folder });
+      } catch {}
+    }
+  }
+
   ticketOf(card) {
     return this.tickets.find((t) => t.id === card.id);
   }
@@ -543,6 +597,42 @@ export default class BondBoard extends View {
       .when(card.verifyFailures > 0 && card.status !== "pr_ready" && card.status !== "finished",
         (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
       .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().child(`PR #${card.prNumber} · ${card.prUrl}`)))
+      .when(Boolean(card.containerCommand), (el) =>
+        el.child(
+          h_flex()
+            .id(`docker-cmd-${card.id}`)
+            .items_center()
+            .justify_between()
+            .gap(6)
+            .px(6)
+            .py(2)
+            .rounded(UI.radius)
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.copyToClipboard(card.containerCommand, cx);
+            })
+            .child(
+              div()
+                .font_family("monospace")
+                .text_size(9.5)
+                .text_color(t.muted)
+                .truncate()
+                .child(card.containerCommand)
+            )
+            .child(
+              div()
+                .text_size(10)
+                .text_color(t.dim)
+                .flex_none()
+                .child("📋")
+            )
+        )
+      )
       .child(h_flex().pt(4).gap(6).flex_wrap()
         .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
         .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card))))
@@ -554,6 +644,7 @@ export default class BondBoard extends View {
         this.button(`pr-${card.id}-${d.name}`, `PR ${d.name}`, "plain", () => this.openPr({ ...card, prUrl: d.prUrl, prNumber: d.prNumber }))))
         .when(card.canCancel, (el) => el.child(this.button(`cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card))))
         .when(card.canOpen, (el) => el.child(this.button(`open-${card.id}`, "Abrir sesión", "plain", (cx) => this.selectCard(card, cx))))
+        .when(Boolean(card.canShell), (el) => el.child(this.button(`shell-${card.id}`, "Shell del contenedor", "plain", (cx) => this.openContainerShell(card, cx))))
         .child(this.button(`delete-${card.id}`, "Borrar…", "danger", () => this.openDelete(card))));
     // A stripe in the state's color down the card's left edge.
     return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radius).overflow_hidden()
@@ -704,6 +795,13 @@ export default class BondBoard extends View {
         )
       )
       .child(div().flex_1())
+      .when(Boolean(card.canShell), (el) =>
+        el.child(
+          this.button(`session-shell-${card.id}`, "Shell del contenedor", "plain", (cx) =>
+            this.openContainerShell(card, cx)
+          )
+        )
+      )
       .child(
         div()
           .px(6)
