@@ -126,13 +126,18 @@ export class HcClient {
   }
 
   /**
-   * `hc get <address>`: the terminal's state (`live`, `finished`), the agent's status and
-   * the exit code. hc 0.1.20 reports the status as `{app, state}` (state: idle, working,
-   * done, blocked, error); older cores as a bare string. Both become the state string.
+   * `hc get <address>`: the terminal's state (`live`, `finished`), the agent's status,
+   * the exit code and turn count. hc 0.1.20 reports the status as `{app, state}` (state: idle,
+   * working, done, blocked, error); older cores as a bare string. Both become the state string.
    */
-  async getTerminal(address: string): Promise<{ state: string | null; status: string | null; exit_code: number | null }> {
-    const res = (await this.call(['get', address, '--json'])) as { state?: string; status?: unknown; exit_code?: number };
-    return { state: res.state ?? null, status: agentStatusOf(res.status), exit_code: res.exit_code ?? null };
+  async getTerminal(address: string): Promise<{ state: string | null; status: string | null; exit_code: number | null; turn?: number }> {
+    const res = (await this.call(['get', address, '--json'])) as { state?: string; status?: unknown; exit_code?: number; turn?: number };
+    return {
+      state: res.state ?? null,
+      status: agentStatusOf(res.status),
+      exit_code: res.exit_code ?? null,
+      turn: typeof res.turn === 'number' ? res.turn : 0,
+    };
   }
 
   /**

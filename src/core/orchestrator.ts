@@ -681,9 +681,9 @@ export class Orchestrator {
   /**
    * P7 criterion 3 (HIGH-1): an agent waiting for the user moves the run to `waiting`
    * and back to `running` when answered.
-   * - single-repo runs: hc agent status of the run terminal (`blocked`).
+   * - single-repo runs: hc agent status of the run terminal (`blocked`, or `idle`/`done` with turn > 0).
    * - hub runs: `herdr agent list` inside the container as `runner`, checking for any agent
-   *   with `agent_status === 'blocked'`.
+   *   with `agent_status === 'blocked'` or `idle`/`done` with `completion_seq > 0`.
    */
   async checkAgentWaiting(): Promise<string[]> {
     const transitioned: string[] = [];
@@ -711,12 +711,17 @@ export class Orchestrator {
               name?: string;
               agent?: string;
               agent_status?: string;
+              completion_seq?: number;
               cwd?: string;
             }>;
-            const blocked = agents.find((a) => a.agent_status === 'blocked');
-            if (blocked) {
+            const waiting = agents.filter((a) => {
+              if (a.agent_status === 'blocked') return true;
+              const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
+              return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
+            });
+            if (waiting.length > 0) {
               isBlocked = true;
-              waitingAgentName = blocked.name || blocked.agent || 'agente';
+              waitingAgentName = waiting.map((a) => a.name || a.agent || 'agente').join(', ');
             }
           }
         } catch {
@@ -726,9 +731,12 @@ export class Orchestrator {
         if (!r.hc_terminal) continue;
         try {
           const t = await this.hcClient.getTerminal(r.hc_terminal);
-          if (t.state === 'live' && t.status === 'blocked') {
-            isBlocked = true;
-            waitingAgentName = ticket.agent || 'agente';
+          if (t.state === 'live') {
+            const isWaiting = t.status === 'blocked' || ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0);
+            if (isWaiting) {
+              isBlocked = true;
+              waitingAgentName = ticket.agent || 'agente';
+            }
           }
         } catch {
           continue;
@@ -739,16 +747,18 @@ export class Orchestrator {
       if (!latest || (latest.state !== 'running' && latest.state !== 'waiting')) continue;
 
       if (isBlocked) {
+        const reason = `Esperando respuesta: ${waitingAgentName}`;
         if (latest.state === 'running') {
-          const reason = `Esperando respuesta: ${waitingAgentName}`;
           if (this.setState(r.id, 'running', 'waiting', reason)) {
             this.ticketRepo.updateStatus(r.ticket_id, 'waiting');
             this.agentEvent(latest, 'agent.waiting', { agent: waitingAgentName, reason });
             transitioned.push(r.id);
           }
+        } else if (latest.state === 'waiting' && latest.failure_reason !== reason) {
+          this.runRepo.update(r.id, { failure_reason: reason });
         }
       } else if (latest.state === 'waiting') {
-        // Agent is no longer blocked (answered or resumed)
+        // Every agent is working again (answered or resumed)
         if (this.setState(r.id, 'waiting', 'running', null)) {
           this.ticketRepo.updateStatus(r.ticket_id, 'running');
           this.agentEvent(latest, 'agent.resumed', {});
@@ -999,6 +1009,29 @@ export class Orchestrator {
       this.ticketRepo.updateStatus(ticket.id, 'running');
     }
     return this.runRepo.get(runId)!;
+  }
+
+  /**
+   * P7: mark a running or waiting run as finished (keeping container and session alive).
+   * Called by the user via the card action «Terminado» or POST /api/v1/runs/:id/finish.
+   */
+  async finishRun(runId: string): Promise<Run> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new ValidationError(`Run '${runId}' not found`);
+    if (run.state !== 'running' && run.state !== 'waiting') {
+      throw new ValidationError(`Only a running or waiting run can be marked finished (this one is '${run.state}')`);
+    }
+    if (this.deliveries.has(runId)) {
+      throw new ValidationError('The run is being verified or delivered: wait for it to finish before marking finished');
+    }
+    const finishedAt = new Date().toISOString();
+    if (!this.setState(runId, run.state, 'finished', null, { finished_at: finishedAt })) {
+      throw new ValidationError(`Run state changed concurrently (now '${this.runRepo.get(runId)?.state}')`);
+    }
+    this.ticketRepo.updateStatus(run.ticket_id, 'finished');
+    const updated = this.runRepo.get(runId)!;
+    this.agentEvent(updated, 'agent.finished', { manual: true });
+    return updated;
   }
 
   /**
@@ -1514,19 +1547,31 @@ export class Orchestrator {
         const listRes = await this.dockerClient.exec(run.container_name, ['herdr', 'agent', 'list'], 'runner', 5000);
         if (listRes.exitCode === 0) {
           const data = JSON.parse(listRes.stdout);
-          const agents = (data.result?.agents || []) as Array<{ pane_id?: string; agent_status?: string; agent?: string }>;
-          const blocked = agents.find((a) => a.agent_status === 'blocked' && a.pane_id);
-          if (blocked && blocked.pane_id) {
-            await this.dockerClient.exec(run.container_name, ['herdr', 'pane', 'send-text', blocked.pane_id, `${text}\n`], 'runner', 5000);
-            try {
-              await this.dockerClient.exec(
-                run.container_name,
-                ['herdr', 'pane', 'report-agent', '--source', 'cli', '--agent', blocked.agent || 'pi', '--state', 'working', blocked.pane_id],
-                'runner',
-                5000
-              );
-            } catch {
-              // ignore
+          const agents = (data.result?.agents || []) as Array<{
+            pane_id?: string;
+            agent_status?: string;
+            agent?: string;
+            completion_seq?: number;
+          }>;
+          const waitingList = agents.filter((a) => {
+            if (!a.pane_id) return false;
+            if (a.agent_status === 'blocked') return true;
+            const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
+            return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
+          });
+          if (waitingList.length > 0) {
+            for (const waiting of waitingList) {
+              await this.dockerClient.exec(run.container_name, ['herdr', 'pane', 'send-text', waiting.pane_id!, `${text}\n`], 'runner', 5000);
+              try {
+                await this.dockerClient.exec(
+                  run.container_name,
+                  ['herdr', 'pane', 'report-agent', '--source', 'cli', '--agent', waiting.agent || 'pi', '--state', 'working', waiting.pane_id!],
+                  'runner',
+                  5000
+                );
+              } catch {
+                // ignore
+              }
             }
             deliveredToPane = true;
           }

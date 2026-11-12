@@ -159,6 +159,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       // P5/P7: delivery can be requested on running or finished; nudge on blocked/waiting
       canDeliver: Boolean(run && (run.state === "running" || run.state === "finished") && !run.pr_url),
       canNudge: Boolean(run && (run.state === "blocked" || run.state === "waiting")),
+      canFinish: Boolean(run && (run.state === "running" || run.state === "waiting")),
       hubBlocked,
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
       prUrl: run?.pr_url ?? null,
@@ -257,6 +258,11 @@ export async function nudgeRun(api, runId, message) {
   const text = String(message ?? "").trim();
   if (!text) throw new Error("Escribe qué le dices al agente");
   return api(`/runs/${encodeURIComponent(runId)}/nudge`, { method: "POST", body: { message: text } });
+}
+
+/** P7: mark a running or waiting run as finished (keeping container and session alive). */
+export async function finishRun(api, runId) {
+  return api(`/runs/${encodeURIComponent(runId)}/finish`, { method: "POST", body: {} });
 }
 
 /** P5 «Aprobar arreglos»: apply the analysis' fixes in the hub and analyse again. */

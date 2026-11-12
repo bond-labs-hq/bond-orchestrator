@@ -356,6 +356,27 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
+      // P7: «Terminado»: mark a running or waiting run as finished keeping container and session alive.
+      const runFinishMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/finish$/);
+      if (runFinishMatch && method === 'POST') {
+        const runId = runFinishMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        try {
+          const run = await orchestrator.finishRun(runId);
+          sendJson(200, run);
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       const runTransitionMatch =pathname.match(/^\/api\/v1\/runs\/([^/]+)\/transition$/);
       if (runTransitionMatch && method === 'POST') {
         const runId = runTransitionMatch[1];

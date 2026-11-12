@@ -13,6 +13,7 @@ import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
 import { Orchestrator, UnmergedBranchError } from '../../src/core/orchestrator.ts';
 import { GitHubClient, type FetchLike } from '../../src/runner/github-client.ts';
+import { createServer } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
 import { validateGitHubIssueUrl, parseGitHubIssueUrl } from '../../src/types.ts';
@@ -393,8 +394,14 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     await orchestrator.startRunForTest(run.id, { skipClone: true });
     assert.strictEqual(runRepo.get(run.id)!.state, 'running');
 
+    // 0. Agent is idle before receiving first prompt (turn 0): stays running
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'idle', exit_code: null, turn: 0 });
+    const initialRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(initialRuns, []);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+
     // 1. Terminal status becomes 'blocked': transitions running -> waiting
-    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'blocked', exit_code: null });
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'blocked', exit_code: null, turn: 0 });
     const waitingRuns = await orchestrator.checkAgentWaiting();
     assert.deepStrictEqual(waitingRuns, [run.id]);
     const waitingRun = runRepo.get(run.id)!;
@@ -403,13 +410,32 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'waiting');
 
     // 2. Terminal status is no longer 'blocked': transitions waiting -> running
-    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'working', exit_code: null });
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'working', exit_code: null, turn: 0 });
     const resumedRuns = await orchestrator.checkAgentWaiting();
     assert.deepStrictEqual(resumedRuns, [run.id]);
     const resumedRun = runRepo.get(run.id)!;
     assert.strictEqual(resumedRun.state, 'running');
     assert.strictEqual(resumedRun.failure_reason, undefined);
     assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'running');
+
+    // 3. Agent asks a question in text and completes first turn (turn 1, idle): transitions to waiting
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'idle', exit_code: null, turn: 1 });
+    const turnWaitingRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(turnWaitingRuns, [run.id]);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'waiting');
+    assert.strictEqual(runRepo.get(run.id)!.failure_reason, 'Esperando respuesta: pi');
+
+    // 4. User answers via nudge or typing: agent becomes working -> transitions back to running
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'working', exit_code: null, turn: 1 });
+    const turnResumedRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(turnResumedRuns, [run.id]);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+
+    // 5. Agent finishes turn and reports 'done' (turn 2, done): transitions to waiting
+    hc.terminalStates.set(runRepo.get(run.id)!.hc_terminal!, { state: 'live', status: 'done', exit_code: null, turn: 2 });
+    const doneWaitingRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(doneWaitingRuns, [run.id]);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'waiting');
   });
 
   it('checkAgentWaiting (Criterion 3): hub run moves running <-> waiting based on herdr agent list', async () => {
@@ -429,13 +455,13 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     ticketRepo.updateStatus(ticket.id, 'running');
     assert.strictEqual(runRepo.get(run.id)!.state, 'running');
 
-    // Mock docker exec to return a blocked agent from herdr agent list
-    let agentListResponse = {
+    // 0. Agents are idle before prompt (completion_seq: 0): stays running
+    let agentListResponse: any = {
       id: 'cli:agent:list',
       result: {
         agents: [
-          { name: 'frontend', agent: 'pi', agent_status: 'blocked', pane_id: 'w1:p1' },
-          { name: 'backend', agent: 'pi', agent_status: 'working', pane_id: 'w1:p2' },
+          { name: 'frontend', agent: 'pi', agent_status: 'idle', completion_seq: 0, pane_id: 'w1:p1' },
+          { name: 'backend', agent: 'pi', agent_status: 'idle', completion_seq: 0, pane_id: 'w1:p2' },
         ],
       },
     };
@@ -445,8 +471,20 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
       }
       return { stdout: '', stderr: '', exitCode: 0 };
     };
+    const initialRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(initialRuns, []);
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
 
-    // 1. Sweep transitions running -> waiting
+    // 1. An agent completes a turn and asks a question (completion_seq: 1, idle): transitions running -> waiting
+    agentListResponse = {
+      id: 'cli:agent:list',
+      result: {
+        agents: [
+          { name: 'frontend', agent: 'pi', agent_status: 'idle', completion_seq: 1, pane_id: 'w1:p1' },
+          { name: 'backend', agent: 'pi', agent_status: 'working', completion_seq: 0, pane_id: 'w1:p2' },
+        ],
+      },
+    };
     const waitingRuns = await orchestrator.checkAgentWaiting();
     assert.deepStrictEqual(waitingRuns, [run.id]);
     const waitingRun = runRepo.get(run.id)!;
@@ -454,13 +492,26 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     assert.strictEqual(waitingRun.failure_reason, 'Esperando respuesta: frontend');
     assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'waiting');
 
-    // 2. Agents are no longer blocked: sweep transitions waiting -> running
+    // 2. Both agents are now waiting: failure_reason updates to include both
     agentListResponse = {
       id: 'cli:agent:list',
       result: {
         agents: [
-          { name: 'frontend', agent: 'pi', agent_status: 'working', pane_id: 'w1:p1' },
-          { name: 'backend', agent: 'pi', agent_status: 'idle', pane_id: 'w1:p2' },
+          { name: 'frontend', agent: 'pi', agent_status: 'idle', completion_seq: 1, pane_id: 'w1:p1' },
+          { name: 'backend', agent: 'pi', agent_status: 'done', completion_seq: 1, pane_id: 'w1:p2' },
+        ],
+      },
+    };
+    await orchestrator.checkAgentWaiting();
+    assert.strictEqual(runRepo.get(run.id)!.failure_reason, 'Esperando respuesta: frontend, backend');
+
+    // 3. Every agent is working again: sweep transitions waiting -> running
+    agentListResponse = {
+      id: 'cli:agent:list',
+      result: {
+        agents: [
+          { name: 'frontend', agent: 'pi', agent_status: 'working', completion_seq: 1, pane_id: 'w1:p1' },
+          { name: 'backend', agent: 'pi', agent_status: 'working', completion_seq: 1, pane_id: 'w1:p2' },
         ],
       },
     };
@@ -470,6 +521,57 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     assert.strictEqual(resumedRun.state, 'running');
     assert.strictEqual(resumedRun.failure_reason, undefined);
     assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'running');
+  });
+
+  it('finishRun & POST /api/v1/runs/:id/finish: marks running or waiting run as finished', async () => {
+    const { orchestrator, ticketRepo, runRepo } = setup();
+    const server = createServer(orchestrator);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    cleanups.push(() => server.close());
+
+    const ticket = ticketRepo.create({ title: 'Finish test', repo_url: 'https://github.com/o/r' });
+    const run = orchestrator.createRun(ticket.id);
+    await orchestrator.startRunForTest(run.id, { skipClone: true });
+    assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+
+    // 1. finishRun on running run
+    const finished = await orchestrator.finishRun(run.id);
+    assert.strictEqual(finished.state, 'finished');
+    assert.ok(finished.finished_at);
+    assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'finished');
+
+    // 2. finishRun on waiting run
+    const ticket2 = ticketRepo.create({ title: 'Finish waiting test', repo_url: 'https://github.com/o/r' });
+    const run2 = orchestrator.createRun(ticket2.id);
+    await orchestrator.startRunForTest(run2.id, { skipClone: true });
+    runRepo.update(run2.id, { state: 'waiting' });
+    const finished2 = await orchestrator.finishRun(run2.id);
+    assert.strictEqual(finished2.state, 'finished');
+
+    // 3. finishRun on already finished run throws
+    await assert.rejects(() => orchestrator.finishRun(run2.id), /Only a running or waiting run/);
+
+    // 4. API endpoint POST /api/v1/runs/:id/finish
+    const ticket3 = ticketRepo.create({ title: 'Finish API test', repo_url: 'https://github.com/o/r' });
+    const run3 = orchestrator.createRun(ticket3.id);
+    await orchestrator.startRunForTest(run3.id, { skipClone: true });
+
+    const addr = server.address() as { port: number };
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/runs/${run3.id}/finish`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${orchestrator.config.authToken}` },
+    });
+    assert.strictEqual(res.status, 200);
+    const body = (await res.json()) as any;
+    assert.strictEqual(body.state, 'finished');
+    assert.strictEqual(runRepo.get(run3.id)!.state, 'finished');
+
+    // Unknown run returns 404
+    const res404 = await fetch(`http://127.0.0.1:${addr.port}/api/v1/runs/unknown-run/finish`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${orchestrator.config.authToken}` },
+    });
+    assert.strictEqual(res404.status, 404);
   });
 
   it('MEDIUM-3 & L-1: socket server recreation, reregistration of waiting/finished runs, and network preview name', async () => {

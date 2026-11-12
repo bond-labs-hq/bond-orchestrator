@@ -23,7 +23,7 @@ import { run, props, theme, openOverlay, closeOverlay, notify, shared, setShared
 import { api, hcGet, apiUrl } from "./api.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
-  deliverRun, nudgeRun, approveHubFixes, deleteTicket, getDeletePreview,
+  deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES,
 } from "./model.js";
 import { stateColor, UI } from "./brand.js";
@@ -316,6 +316,25 @@ export default class BondBoard extends View {
     });
   }
 
+  finishCard(card, cx) {
+    if (!card?.run?.id) return;
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await finishRun(api, card.run.id);
+        setShared(REFRESH_KEY, Date.now());
+        notify("Run marcado como terminado");
+        await this.refresh(cx);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      } finally {
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
   openApprove(card) {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 520,
@@ -441,6 +460,7 @@ export default class BondBoard extends View {
         .when(card.canLaunch, (el) => el.child(this.button(`launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card))))
         .when(card.canDeliver, (el) => el.child(this.button(`deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card))))
         .when(card.canNudge, (el) => el.child(this.button(`nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card))))
+        .when(card.canFinish, (el) => el.child(this.button(`finish-${card.id}`, "Terminado", "plain", (_e, cx) => this.finishCard(card, cx))))
         .when(card.canApprove, (el) => el.child(this.button(`approve-${card.id}`, "Aprobar arreglos…", "primary", () => this.openApprove(card))))
         .when(Boolean(card.prUrl) && card.deliveries.length === 0, (el) => el.child(this.button(`pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card))))
       .children(card.deliveries.filter((d) => d.prUrl).map((d) =>

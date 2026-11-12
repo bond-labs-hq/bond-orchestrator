@@ -24,7 +24,8 @@ const VALID_TRANSITIONS: Record<RunState, ReadonlySet<RunState>> = {
   verifying: new Set<RunState>(['finished', 'pr_ready', 'failed', 'blocked', 'waiting', 'running']),
   // P5: «Aprobar arreglos» takes a `hub_incomplete` run back to `analyzing`.
   blocked: new Set<RunState>(['running', 'analyzing', 'failed', 'queued']),
-  waiting: new Set<RunState>(['running', 'analyzing', 'failed', 'queued']),
+  // P7: waiting run goes to running when answered, or finished when user clicks «Terminado».
+  waiting: new Set<RunState>(['running', 'analyzing', 'failed', 'queued', 'finished']),
   // P7: in finished, user asks agent to run bond-app pr, which transitions to verifying.
   finished: new Set<RunState>(['verifying']),
   pr_ready: new Set<RunState>([]),

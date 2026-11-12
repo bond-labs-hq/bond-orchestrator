@@ -112,14 +112,17 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     const cards = model.buildCards([...tickets, ...p4Tickets], [...runs, ...p4Runs], {}, NOW);
     const by = (id: string) => cards.find((x: { id: string }) => x.id === id);
     assert.strictEqual(by('t-run').canDeliver, true);
+    assert.strictEqual(by('t-run').canFinish, true);
     assert.strictEqual(by('t-run').canNudge, false);
     assert.strictEqual(by('t-b').canNudge, true);
+    assert.strictEqual(by('t-b').canFinish, false);
     assert.strictEqual(by('t-b').canDeliver, false);
     assert.strictEqual(by('t-b').failureReason, 'verification_failed');
     assert.strictEqual(by('t-b').verifyFailures, 3);
     assert.strictEqual(by('t-b').canOpen, true, 'a blocked run keeps its session');
     assert.strictEqual(by('t-pr').prUrl, 'https://github.com/o/r/pull/3');
     assert.strictEqual(by('t-pr').canDeliver, false);
+    assert.strictEqual(by('t-pr').canFinish, false);
     const cols = model.groupByColumn(cards);
     assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'waiting').cards.map((c: { id: string }) => c.id), ['t-b']);
     assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'finished').cards.map((c: { id: string }) => c.id), ['t-pr']);
@@ -133,10 +136,12 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     };
     await model.deliverRun(api, 'r-run');
     await model.nudgeRun(api, 'r-b', '  mira los tests  ');
+    await model.finishRun(api, 'r-run');
     await assert.rejects(() => model.nudgeRun(api, 'r-b', '   '), /Escribe/);
     assert.deepStrictEqual(calls, [
       ['POST /runs/r-run/deliver', {}],
       ['POST /runs/r-b/nudge', { message: 'mira los tests' }],
+      ['POST /runs/r-run/finish', {}],
     ]);
   });
 

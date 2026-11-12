@@ -8,7 +8,7 @@ export class FakeHcClient extends HcClient {
   added: string[] = [];
   sent: Array<{ address: string; text: string }> = [];
   /** P4: what `hc get` says per terminal address (default: live, no status). */
-  terminalStates = new Map<string, { state: string | null; status: string | null; exit_code: number | null }>();
+  terminalStates = new Map<string, { state: string | null; status: string | null; exit_code: number | null; turn?: number }>();
 
   constructor() {
     super('hc-fake-never-run', async () => {
@@ -23,7 +23,13 @@ export class FakeHcClient extends HcClient {
   }
 
   override async getTerminal(address: string) {
-    return this.terminalStates.get(address) ?? { state: 'live', status: null, exit_code: null };
+    const s = this.terminalStates.get(address);
+    return {
+      state: s?.state ?? 'live',
+      status: s?.status ?? null,
+      exit_code: s?.exit_code ?? null,
+      turn: s?.turn ?? 0,
+    };
   }
 
   override async sendText(address: string, text: string): Promise<void> {
