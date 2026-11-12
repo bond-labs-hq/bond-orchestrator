@@ -195,6 +195,10 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     const agentsRes = await inRun(o, done, ['herdr', 'agent', 'list']);
     const agentPanes = (JSON.parse(agentsRes.stdout).result?.agents ?? []).map((a: { pane_id: string }) => a.pane_id) as string[];
     assert.ok(agentPanes.length >= 2, `agents in herdr: ${agentsRes.stdout}`);
+    // P7: launcher shell and live table panes closed; only agent panes remain
+    const panesRes = await inRun(o, done, ['herdr', 'pane', 'list']);
+    const allPanes = (JSON.parse(panesRes.stdout).result?.panes ?? []).map((p: { pane_id: string }) => p.pane_id) as string[];
+    assert.deepStrictEqual(allPanes.sort(), agentPanes.sort(), 'auxiliary launcher and table panes are closed');
     for (const pane of agentPanes) {
       await inRun(o, done, ['herdr', 'pane', 'send-text', pane, 'bond-app-typed-check']);
       const read = await inRun(o, done, ['herdr', 'pane', 'read', pane]);

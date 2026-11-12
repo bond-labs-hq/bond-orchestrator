@@ -13,6 +13,7 @@ import { loadConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
 import { canTransition } from '../../src/core/state-machine.ts';
 import { assertHubPushTarget, PushNotAllowedError } from '../../src/core/delivery.ts';
+import { HubSession } from '../../src/core/hub-session.ts';
 import {
   agentGaps,
   buildHubLocalToml,
@@ -605,5 +606,54 @@ describe('P5 review L-2: a restart during the team launch', () => {
     await (o as unknown as { startAnalysis(id: string): Promise<unknown> }).startAnalysis(run.id);
     assert.deepStrictEqual(launches, ['launch']);
     assert.strictEqual(o.runRepo.get(run.id)!.hc_terminal, 'bond-x/t2');
+  });
+
+  it('cleanupAuxiliaryPanes closes launcher and table panes and focuses first agent (P7)', async () => {
+    const executed: string[][] = [];
+    const session = new HubSession(new DockerClient(), 'test-ctr');
+    session.runner = async (cmd: string[]) => {
+      executed.push(cmd);
+      if (cmd[0] === 'herdr' && cmd[1] === 'agent' && cmd[2] === 'list') {
+        return {
+          stdout: JSON.stringify({
+            result: {
+              agents: [
+                { pane_id: 'w1:p2', agent: 'kevin' },
+                { pane_id: 'w1:p3', agent: 'stuart' },
+              ],
+            },
+          }),
+          stderr: '',
+          exitCode: 0,
+        };
+      }
+      if (cmd[0] === 'herdr' && cmd[1] === 'pane' && cmd[2] === 'list') {
+        return {
+          stdout: JSON.stringify({
+            result: {
+              panes: [
+                { pane_id: 'w1:p1' },
+                { pane_id: 'w1:p2' },
+                { pane_id: 'w1:p3' },
+                { pane_id: 'w1:p4' },
+              ],
+            },
+          }),
+          stderr: '',
+          exitCode: 0,
+        };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+
+    await session.cleanupAuxiliaryPanes(2);
+
+    const focusCalls = executed.filter((c) => c[0] === 'herdr' && c[1] === 'agent' && c[2] === 'focus');
+    assert.ok(focusCalls.length >= 1);
+    assert.strictEqual(focusCalls[0][3], 'w1:p2');
+
+    const closeCalls = executed.filter((c) => c[0] === 'herdr' && c[1] === 'pane' && c[2] === 'close');
+    const closedPanes = closeCalls.map((c) => c[3]);
+    assert.deepStrictEqual(closedPanes.sort(), ['w1:p1', 'w1:p4']);
   });
 });

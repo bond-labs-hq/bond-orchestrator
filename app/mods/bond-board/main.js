@@ -105,15 +105,14 @@ export default class BondBoard extends View {
     this.seenRefresh = shared(REFRESH_KEY) ?? null;
     this.refresh(cx);
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
-    // Once a second: redraw the elapsed times, and refresh at once after a dialog of this
-    // mod launched or cancelled a run (it bumps the shared marker).
+    // Redraw at the poll granularity (3 s). Check every second for an immediate refresh
+    // after a dialog of this mod launched, cancelled or deleted a run (it bumps the shared marker).
     cx.timer.every(1000, (cx) => {
       const marker = shared(REFRESH_KEY) ?? null;
       if (marker !== this.seenRefresh) {
         this.seenRefresh = marker;
         this.refresh(cx);
       }
-      cx.notify();
     });
   }
 
