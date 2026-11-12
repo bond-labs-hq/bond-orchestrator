@@ -516,7 +516,7 @@ export class HubSession {
     if (exit === null) throw new HubMountError('bond team did not finish opening the team');
     if (exit !== 0) throw new HubMountError(`bond team failed (exit ${exit}); open the run's session to see why`);
 
-    const story = [ticket.title, ticket.description ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
+    const story = [ticket.title, ticket.story ?? '', ticket.description ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
     // Review L3: bond team prompt has no end of options; the task never starts with '-'.
     const prompt = story.trim() ? `Ticket: ${story}` : '';
     if (prompt) {

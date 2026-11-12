@@ -98,4 +98,44 @@ export class GitHubClient {
     const res = await this.call(token, 'GET', `/repos/${owner}/${repo}`);
     return res.status === 200;
   }
+
+  /** P7: fetch a GitHub issue (title and body for user story registration). */
+  async getIssue(token: string, owner: string, repo: string, issueNumber: number): Promise<{ title: string; body: string; html_url: string }> {
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/issues/${issueNumber}`);
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`Failed to fetch GitHub issue ${owner}/${repo}#${issueNumber}: ${msg}`, res.status);
+    }
+    const data = res.data as { title?: string; body?: string; html_url?: string };
+    return {
+      title: data.title || '',
+      body: data.body || '',
+      html_url: data.html_url || '',
+    };
+  }
+
+  /** P7: check if a remote branch exists on GitHub. */
+  async remoteBranchExists(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`);
+    return res.status === 200;
+  }
+
+  /**
+   * P7: whether `branch` is merged into `base` in `owner/repo`.
+   * Checks compare endpoint: status 'identical' or 'behind' (ahead_by === 0) means all commits in branch are in base.
+   */
+  async isBranchMerged(token: string, owner: string, repo: string, branch: string, base: string): Promise<boolean> {
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(branch)}`);
+    if (res.status === 200) {
+      const data = res.data as { status?: string; ahead_by?: number };
+      return data.status === 'identical' || data.status === 'behind' || data.ahead_by === 0;
+    }
+    return false;
+  }
+
+  /** P7: delete a remote branch from GitHub. */
+  async deleteRemoteBranch(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
+    const res = await this.call(token, 'DELETE', `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`);
+    return res.status === 204 || res.status === 200;
+  }
 }

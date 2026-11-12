@@ -65,4 +65,9 @@ export class EventRepository {
       created_at: String(r.created_at),
     }));
   }
+
+  deleteByTicketId(ticketId: string): void {
+    const stmt = this.db.prepare('DELETE FROM events WHERE ticket_id = ?');
+    stmt.run(ticketId);
+  }
 }

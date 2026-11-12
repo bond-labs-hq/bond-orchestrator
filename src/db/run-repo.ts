@@ -170,6 +170,12 @@ export class RunRepository {
     };
   }
 
+  delete(id: string): boolean {
+    const stmt = this.db.prepare('DELETE FROM runs WHERE id = ?');
+    const result = stmt.run(id);
+    return result.changes > 0;
+  }
+
   private mapRow(row: Record<string, unknown>): Run {
     return {
       id: String(row.id),

@@ -25,7 +25,7 @@ interface TicketLayout {
   repos: TicketRepo[] | null;
 }
 
-type LayoutInput = Pick<CreateTicketInput, 'repo_url' | 'base_branch' | 'repos' | 'hub_url' | 'hub_base'>;
+type LayoutInput = Pick<CreateTicketInput, 'repo_url' | 'base_branch' | 'repos' | 'hub_url' | 'hub_base' | 'issue_url'>;
 
 const LAYOUT_KEYS = ['repo_url', 'base_branch', 'repos', 'hub_url', 'hub_base'] as const;
 
@@ -38,10 +38,18 @@ export function repoKey(url: string): string {
  * P5: a ticket is exactly one of: a single repo (`repo_url`), a list of repos (`repos`; two
  * or more make the run create a hub) or an existing hub (`hub_url`, optional `hub_base`).
  */
-export function normalizeLayout(input: LayoutInput): TicketLayout {
-  const hasHub = input.hub_url !== undefined && input.hub_url !== null && input.hub_url !== '';
-  const hasRepos = Array.isArray(input.repos);
-  const hasRepo = typeof input.repo_url === 'string' && input.repo_url !== '';
+export function normalizeLayout(rawInput: LayoutInput): TicketLayout {
+  const input = { ...rawInput };
+  let hasHub = input.hub_url !== undefined && input.hub_url !== null && input.hub_url !== '';
+  let hasRepos = Array.isArray(input.repos);
+  let hasRepo = typeof input.repo_url === 'string' && input.repo_url !== '';
+  if (!hasHub && !hasRepos && !hasRepo && input.issue_url) {
+    const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)(?:[#?].*)?$/.exec(String(input.issue_url).trim());
+    if (m) {
+      input.repo_url = `https://github.com/${m[1]}/${m[2]}.git`;
+      hasRepo = true;
+    }
+  }
   if ([hasHub, hasRepos, hasRepo].filter(Boolean).length !== 1) {
     throw new Error("A ticket needs exactly one of 'repo_url', 'repos' or 'hub_url'");
   }
@@ -194,8 +202,8 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, repo_agents, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        hub_url, hub_base, repos, repo_agents, issue_url, story, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
@@ -215,6 +223,8 @@ export class TicketRepository {
       layout.hub_base,
       layout.repos ? JSON.stringify(layout.repos) : null,
       Object.keys(repoAgents).length ? JSON.stringify(repoAgents) : null,
+      input.issue_url ? String(input.issue_url).trim() : null,
+      input.story || null,
       status,
       now,
       now
@@ -319,7 +329,8 @@ export class TicketRepository {
       UPDATE tickets SET
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
-        verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?, status = ?, updated_at = ?
+        verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
+        issue_url = ?, story = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
 
@@ -339,6 +350,8 @@ export class TicketRepository {
       layout.hub_base,
       layout.repos ? JSON.stringify(layout.repos) : null,
       Object.keys(repoAgents).length ? JSON.stringify(repoAgents) : null,
+      merged.issue_url ? String(merged.issue_url).trim() : null,
+      merged.story || null,
       merged.status,
       merged.updated_at,
       id
@@ -364,6 +377,8 @@ export class TicketRepository {
       id: String(row.id),
       title: String(row.title),
       description: row.description ? String(row.description) : undefined,
+      issue_url: row.issue_url ? String(row.issue_url) : null,
+      story: row.story ? String(row.story) : null,
       repo_url: repoUrl,
       base_branch: baseBranch,
       hub_url: hubUrl,

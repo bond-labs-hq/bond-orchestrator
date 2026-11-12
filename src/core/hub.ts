@@ -219,7 +219,7 @@ export function fixedGaps(probe: HubProbe): HubGap[] {
  */
 export function analysisPrompt(ticket: Ticket, hub: HubToml, instructions?: string): string {
   const repos = hub.repos.map((r) => `- ${r.name} (${r.path}): ${r.url ?? 'sin url'}`).join('\n') || '- (ninguno)';
-  const story = [ticket.title, ticket.description ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
+  const story = [ticket.title, ticket.story ?? '', ticket.description ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
   return [
     'Eres el agente de hub de bond-app. Antes de lanzar a un agente por repo, revisa si a este hub le falta algo para cubrir la historia de usuario.',
     'Lee AGENTS.md, hub.toml y docs/ del hub (solo lectura: no cambies nada ni ejecutes comandos que escriban).',

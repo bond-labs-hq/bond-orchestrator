@@ -42,6 +42,8 @@ export function initDatabase(dbPath: string): DatabaseSync {
       model TEXT,
       prompt TEXT,
       verify_commands TEXT,
+      issue_url TEXT,
+      story TEXT,
       hub_url TEXT,
       hub_base TEXT,
       repos TEXT,
@@ -147,7 +149,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
   }
   // P5: a ticket points at an existing hub or lists its repos. Old one-repo tickets keep
   // `repos` NULL and read as a list of one (repo_url, base_branch): nothing to rewrite.
-  for (const col of ['hub_url', 'hub_base', 'repos', 'repo_agents']) {
+  for (const col of ['hub_url', 'hub_base', 'repos', 'repo_agents', 'issue_url', 'story']) {
     if (!ticketCols.some((c) => c.name === col)) db.exec(`ALTER TABLE tickets ADD COLUMN ${col} TEXT;`);
   }
 

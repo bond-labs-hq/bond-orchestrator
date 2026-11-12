@@ -15,13 +15,18 @@ export class InvalidStateTransitionError extends Error {
 const VALID_TRANSITIONS: Record<RunState, ReadonlySet<RunState>> = {
   ready: new Set<RunState>(['queued', 'failed']),
   // P5: hub tickets go through `analyzing` (hub mounted, gaps checked) before `running`.
-  queued: new Set<RunState>(['running', 'analyzing', 'failed']),
-  analyzing: new Set<RunState>(['running', 'blocked', 'failed']),
-  running: new Set<RunState>(['verifying', 'failed', 'blocked']),
-  // P4: verifying -> running when a verification fails under the limit (the agent retries).
-  verifying: new Set<RunState>(['pr_ready', 'failed', 'blocked', 'running']),
+  // P7: registration with invalid/inaccessible issue url leaves run in blocked/waiting.
+  queued: new Set<RunState>(['running', 'analyzing', 'blocked', 'waiting', 'failed']),
+  analyzing: new Set<RunState>(['running', 'blocked', 'waiting', 'failed']),
+  // P7: when agent finishes, run goes to finished; when agent blocked/waiting, goes to blocked/waiting.
+  running: new Set<RunState>(['verifying', 'finished', 'failed', 'blocked', 'waiting']),
+  // P4/P7: verifying -> finished/pr_ready on delivery; -> running on verify fail under limit; -> blocked on limit.
+  verifying: new Set<RunState>(['finished', 'pr_ready', 'failed', 'blocked', 'waiting', 'running']),
   // P5: «Aprobar arreglos» takes a `hub_incomplete` run back to `analyzing`.
-  blocked: new Set<RunState>(['running', 'analyzing', 'failed']),
+  blocked: new Set<RunState>(['running', 'analyzing', 'failed', 'queued']),
+  waiting: new Set<RunState>(['running', 'analyzing', 'failed', 'queued']),
+  // P7: in finished, user asks agent to run bond-app pr, which transitions to verifying.
+  finished: new Set<RunState>(['verifying']),
   pr_ready: new Set<RunState>([]),
   failed: new Set<RunState>([]),
 };

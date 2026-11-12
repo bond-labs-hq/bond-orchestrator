@@ -5,9 +5,12 @@ export const RUN_STATES = [
   'analyzing',
   'running',
   'verifying',
+  // P7: finished work (user asks for PR via bond-app pr; no auto delivery).
+  'finished',
   'pr_ready',
   'failed',
   'blocked',
+  'waiting',
 ] as const;
 
 export type RunState = (typeof RUN_STATES)[number];
@@ -24,7 +27,11 @@ export type FailureReason =
   | 'delivery_failed'
   // P5: the hub misses something the ticket needs (the card shows the analysis).
   | 'hub_incomplete'
-  | 'hub_mount_failed';
+  | 'hub_mount_failed'
+  // P7: issue registration & analysis failure
+  | 'invalid_issue_url'
+  | 'issue_inaccessible'
+  | 'analysis_agent_failed';
 
 export const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'opencode', 'copilot', 'crush', 'agy'] as const;
 export type SupportedAgent = (typeof SUPPORTED_AGENTS)[number];
@@ -59,6 +66,10 @@ export interface Ticket {
   id: string;
   title: string;
   description?: string;
+  /** P7: linked GitHub issue URL for user story and registration. */
+  issue_url?: string | null;
+  /** P7: user story read from the linked issue (or given). */
+  story?: string | null;
   /** The single repo (mode `single`), or the first one of the session for display. */
   repo_url: string;
   base_branch: string;
@@ -87,6 +98,9 @@ export interface CreateTicketInput {
   id?: string;
   title: string;
   description?: string;
+  /** P7: linked GitHub issue URL. */
+  issue_url?: string;
+  story?: string;
   /** One of: repo_url (single repo), repos (list; two or more create a hub) or hub_url. */
   repo_url?: string;
   base_branch?: string;
@@ -114,6 +128,26 @@ export function validateVerifyCommands(value: unknown): value is string[] {
 export function validateGitHubUrl(url: string): boolean {
   if (!url || typeof url !== 'string') return false;
   return /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.git)?$/.test(url.trim());
+}
+
+/** P7: validate GitHub issue URL: https://github.com/<owner>/<repo>/issues/<number> */
+export function validateGitHubIssueUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const clean = url.trim().replace(/[#?].*$/, '');
+  return /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/issues\/[1-9][0-9]*$/.test(clean);
+}
+
+/** P7: parse GitHub issue URL into owner, repo and issue number. */
+export function parseGitHubIssueUrl(url: string): { owner: string; repo: string; issueNumber: number; repoUrl: string } {
+  const clean = url.trim().replace(/[#?].*$/, '');
+  const m = /^https:\/\/github\.com\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\/issues\/([1-9][0-9]*)$/.exec(clean);
+  if (!m) throw new Error(`Not a GitHub issue URL: '${url}'`);
+  return {
+    owner: m[1],
+    repo: m[2],
+    issueNumber: parseInt(m[3], 10),
+    repoUrl: `https://github.com/${m[1]}/${m[2]}.git`,
+  };
 }
 
 export interface Run {

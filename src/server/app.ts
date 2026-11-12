@@ -1,7 +1,7 @@
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { URL } from 'node:url';
 import crypto from 'node:crypto';
-import { Orchestrator, ValidationError, RebuildInProgressError, GitHubCredentialMissingError } from '../core/orchestrator.ts';
+import { Orchestrator, ValidationError, RebuildInProgressError, GitHubCredentialMissingError, UnmergedBranchError } from '../core/orchestrator.ts';
 import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
@@ -142,6 +142,19 @@ export function createServer(orchestrator: Orchestrator): Server {
         }
       }
 
+      const ticketPreviewMatch = pathname.match(/^\/api\/v1\/tickets\/([^/]+)\/delete_preview$/);
+      if (ticketPreviewMatch && method === 'GET') {
+        const ticketId = ticketPreviewMatch[1];
+        try {
+          const preview = await orchestrator.getDeletePreview(ticketId);
+          sendJson(200, preview);
+        } catch (err: unknown) {
+          const msg = (err as Error).message;
+          sendJson(msg.includes('not found') ? 404 : 500, { error: msg });
+        }
+        return;
+      }
+
       const ticketMatch = pathname.match(/^\/api\/v1\/tickets\/([^/]+)$/);
       if (ticketMatch) {
         const ticketId = ticketMatch[1];
@@ -177,8 +190,24 @@ export function createServer(orchestrator: Orchestrator): Server {
           return;
         }
         if (method === 'DELETE') {
-          const ok = orchestrator.ticketRepo.delete(ticketId);
-          sendJson(ok ? 200 : 404, { success: ok });
+          const force = parsedUrl.searchParams.get('force') === 'true';
+          try {
+            await orchestrator.deleteTicket(ticketId, { force });
+            sendJson(200, { success: true });
+          } catch (err: unknown) {
+            if (err instanceof UnmergedBranchError) {
+              sendJson(409, {
+                error: 'unmerged_branch',
+                message: err.message,
+                repo: err.repo,
+                branch: err.branch,
+                base: err.base,
+              });
+            } else {
+              const msg = (err as Error).message;
+              sendJson(msg.includes('not found') ? 404 : 500, { error: msg });
+            }
+          }
           return;
         }
       }
@@ -368,15 +397,43 @@ export function createServer(orchestrator: Orchestrator): Server {
       }
 
       const runGetMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)$/);
-      if (runGetMatch && method === 'GET') {
+      if (runGetMatch) {
         const runId = runGetMatch[1];
-        const run = orchestrator.runRepo.get(runId);
-        if (!run) {
-          sendJson(404, { error: 'Run not found' });
+        if (method === 'GET') {
+          const run = orchestrator.runRepo.get(runId);
+          if (!run) {
+            sendJson(404, { error: 'Run not found' });
+            return;
+          }
+          sendJson(200, run);
           return;
         }
-        sendJson(200, run);
-        return;
+        if (method === 'DELETE') {
+          const r = orchestrator.runRepo.get(runId);
+          if (!r) {
+            sendJson(404, { error: 'Run not found' });
+            return;
+          }
+          const force = parsedUrl.searchParams.get('force') === 'true';
+          try {
+            await orchestrator.deleteTicket(r.ticket_id, { force });
+            sendJson(200, { success: true });
+          } catch (err: unknown) {
+            if (err instanceof UnmergedBranchError) {
+              sendJson(409, {
+                error: 'unmerged_branch',
+                message: err.message,
+                repo: err.repo,
+                branch: err.branch,
+                base: err.base,
+              });
+            } else {
+              const msg = (err as Error).message;
+              sendJson(msg.includes('not found') ? 404 : 500, { error: msg });
+            }
+          }
+          return;
+        }
       }
 
       // 6. Settings / Agent Credentials (D13: returns summary only)

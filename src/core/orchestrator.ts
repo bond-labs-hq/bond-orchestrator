@@ -1,3 +1,7 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { TicketRepository } from '../db/ticket-repo.ts';
 import { RunRepository } from '../db/run-repo.ts';
 import { SettingsRepository } from '../db/settings-repo.ts';
@@ -8,7 +12,7 @@ import { CostTracker } from './cost-tracker.ts';
 import { HcClient, HcError, machineNameForRun } from '../runner/hc-client.ts';
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerVersions } from '../runner/image-builder.ts';
-import { GitHubClient } from '../runner/github-client.ts';
+import { GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
 import {
   assertHubPushTarget,
   assertPushTarget,
@@ -25,6 +29,8 @@ import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
 import { HUB_DIR, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
   validateGitHubUrl,
+  validateGitHubIssueUrl,
+  parseGitHubIssueUrl,
   isValidAgent,
   type HubAnalysis,
   type HubFix,
@@ -35,6 +41,20 @@ import {
   type FailureReason,
 } from '../types.ts';
 import type { AppConfig } from '../config.ts';
+
+export class UnmergedBranchError extends Error {
+  public readonly repo: string;
+  public readonly branch: string;
+  public readonly base: string;
+
+  constructor(repo: string, branch: string, base: string) {
+    super(`Remote branch '${branch}' in '${repo}' is not merged into '${base}'`);
+    this.name = 'UnmergedBranchError';
+    this.repo = repo;
+    this.branch = branch;
+    this.base = base;
+  }
+}
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -114,6 +134,8 @@ export class Orchestrator {
   private approving = new Set<string>();
   // P5 review M-2: a person's instructions for the hub agent («Desbloquear»), per run.
   private analysisNotes = new Map<string, string>();
+  // P7: per-run local socket server for 'bond-app pr' channel
+  private runServers = new Map<string, { server: http.Server; socketDir: string }>();
 
   constructor(
     ticketRepo: TicketRepository,
@@ -160,6 +182,11 @@ export class Orchestrator {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
+    for (const [, s] of this.runServers.entries()) {
+      try { s.server.close(); } catch {}
+      try { fs.rmSync(s.socketDir, { recursive: true, force: true }); } catch {}
+    }
+    this.runServers.clear();
   }
 
   /**
@@ -607,9 +634,11 @@ export class Orchestrator {
       ended.push(r.id);
       this.agentEvent(latest, 'agent.exited', { terminal: r.hc_terminal, exit_code: t.exit_code });
       if (t.exit_code === 0) {
-        this.deliverRun(r.id).catch(() => {
-          // runDelivery records its own failures on the run
-        });
+        // P7: End of automatic delivery!
+        // The run transitions to 'finished'. Container and session stay alive.
+        if (this.setState(r.id, 'running', 'finished', null, { finished_at: new Date().toISOString() })) {
+          this.ticketRepo.updateStatus(r.ticket_id, 'finished');
+        }
       } else {
         try {
           await this.terminateRun(r.id, 'failed', 'agent_exited');
@@ -647,10 +676,10 @@ export class Orchestrator {
     if (existing) return existing;
     const run = this.runRepo.get(runId);
     if (!run) throw new Error(`Run '${runId}' not found`);
-    if (run.state !== 'running' && run.state !== 'verifying') {
+    if (run.state !== 'running' && run.state !== 'verifying' && run.state !== 'finished') {
       throw new InvalidStateTransitionError(run.state, 'verifying');
     }
-    if (run.state === 'running' && !this.setState(runId, 'running', 'verifying', null)) {
+    if ((run.state === 'running' || run.state === 'finished') && !this.setState(runId, run.state, 'verifying', null)) {
       throw new InvalidStateTransitionError(this.runRepo.get(runId)?.state ?? run.state, 'verifying');
     }
     const p = this.runDelivery(runId).finally(() => this.deliveries.delete(runId));
@@ -750,7 +779,14 @@ export class Orchestrator {
         branch: ticket.target_branch,
         timestamp: Date.now(),
       });
-      return await this.terminateRun(runId, 'pr_ready', null);
+      this.runRepo.update(runId, {
+        pr_url: pr.url,
+        pr_number: pr.number,
+        finished_at: new Date().toISOString(),
+      });
+      this.setState(runId, 'verifying', 'finished', null);
+      this.ticketRepo.updateStatus(ticket.id, 'finished');
+      return current();
     } catch (err) {
       if (!stillVerifying()) return current();
       const message = String((err as Error).message || err).slice(0, 300);
@@ -1076,8 +1112,14 @@ export class Orchestrator {
         return await this.terminateRun(runId, 'failed', 'no_changes');
       }
       const firstPr = states[opened[0].key];
-      this.runRepo.update(runId, { pr_url: firstPr.pr_url, pr_number: firstPr.pr_number });
-      return await this.terminateRun(runId, 'pr_ready', null);
+      this.runRepo.update(runId, {
+        pr_url: firstPr.pr_url,
+        pr_number: firstPr.pr_number,
+        finished_at: new Date().toISOString(),
+      });
+      this.setState(runId, 'verifying', 'finished', null);
+      this.ticketRepo.updateStatus(ticket.id, 'finished');
+      return current();
     } catch (err) {
       if (!stillVerifying()) return current();
       const message = String((err as Error).message || err).slice(0, 300);
@@ -1201,7 +1243,14 @@ export class Orchestrator {
         gaps.push(...agentGaps(answer, hub, gaps.length));
       } else {
         const why = res.exitCode === 0 ? 'no dio una respuesta en JSON' : `salió con código ${res.exitCode}`;
-        warnings.push(`El agente de hub ${why}: solo cuentan las comprobaciones fijas`);
+        // P7 (Criterion 2, fixes P5 debt): hub analysis agent failure must fail closed (Waiting)
+        gaps.push({
+          id: `gap-analysis-agent-${gaps.length + 1}`,
+          kind: 'agent_not_ready',
+          message: `El agente de análisis de hub falló (${why})`,
+          fix: null,
+        });
+        warnings.push(`El agente de hub ${why}: el análisis requiere revisión`);
         agentSummary = null;
       }
     } else {
@@ -1453,7 +1502,7 @@ export class Orchestrator {
     if (!run) {
       throw new Error(`Run '${runId}' not found`);
     }
-    const ticket = this.ticketRepo.get(run.ticket_id);
+    let ticket = this.ticketRepo.get(run.ticket_id);
     if (!ticket) {
       throw new Error(`Ticket '${run.ticket_id}' not found`);
     }
@@ -1492,6 +1541,30 @@ export class Orchestrator {
 
     this.startingRuns.add(runId);
 
+    // P7: Registration with linked GitHub issue URL (read on host with gh session, never in container)
+    if (ticket.issue_url) {
+      if (!validateGitHubIssueUrl(ticket.issue_url)) {
+        this.setState(run.id, 'queued', 'blocked', 'invalid_issue_url');
+        this.startingRuns.delete(runId);
+        return this.runRepo.get(run.id)!;
+      }
+      const { owner, repo, issueNumber } = parseGitHubIssueUrl(ticket.issue_url);
+      const token = githubToken || this.settingsRepo.getGitHubToken() || '';
+      try {
+        const issue = await this.github.getIssue(token, owner, repo, issueNumber);
+        const updated = this.ticketRepo.update(ticket.id, {
+          story: issue.title + (issue.body ? '\n\n' + issue.body : ''),
+          title: ticket.title || issue.title,
+        });
+        if (updated) ticket = updated;
+      } catch (err) {
+        const msg = String((err as Error).message || err);
+        this.setState(run.id, 'queued', 'blocked', `issue_inaccessible: ${msg}`);
+        this.startingRuns.delete(runId);
+        return this.runRepo.get(run.id)!;
+      }
+    }
+
     const assertQueued = () => {
       const current = this.runRepo.get(runId);
       if (!current || current.state !== 'queued') {
@@ -1506,6 +1579,44 @@ export class Orchestrator {
 
     try {
       assertQueued();
+
+      // P7: Dedicated Unix socket server for 'bond-app pr' channel
+      const socketDir = path.join(os.tmpdir(), `bond-app-sock-${run.id}`);
+      fs.mkdirSync(socketDir, { recursive: true, mode: 0o777 });
+      const hostSocketPath = path.join(socketDir, 'bond-app.sock');
+      try { fs.rmSync(hostSocketPath, { force: true }); } catch {}
+
+      const socketServer = http.createServer(async (req, res) => {
+        if (req.method === 'POST' && req.url === '/pr') {
+          try {
+            const delivered = await this.deliverRun(run.id);
+            const isSuccess = delivered.state === 'finished' && Boolean(delivered.pr_url);
+            res.writeHead(isSuccess ? 200 : 500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+              ok: isSuccess,
+              state: delivered.state,
+              pr_url: delivered.pr_url,
+              pr_number: delivered.pr_number,
+              error: delivered.failure_reason,
+            }));
+          } catch (err) {
+            const msg = String((err as Error).message || err);
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: msg }));
+          }
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+      socketServer.on('error', () => {});
+      socketServer.listen(hostSocketPath, () => {
+        try { fs.chmodSync(hostSocketPath, 0o666); } catch {}
+      });
+      socketServer.unref();
+      this.runServers.set(run.id, { server: socketServer, socketDir });
+
+      const extraMounts = [...(options.extraMounts ?? []), `${socketDir}:/var/run/bond-app`];
 
       // 1. Create dedicated user-defined network per run
       const networkName = await this.dockerClient.createNetwork(run.id, this.config.instanceId);
@@ -1522,7 +1633,7 @@ export class Orchestrator {
         cpus: this.config.cpus,
         memory: this.config.memory,
         pidsLimit: this.config.pidsLimit,
-        extraMounts: options.extraMounts,
+        extraMounts,
       });
 
       containerName = containerInfo.containerName;
@@ -1540,6 +1651,57 @@ export class Orchestrator {
       }
 
       assertQueued();
+
+      // P7: install bond-app CLI inside the container
+      const bondAppScript = `#!/bin/sh
+set -e
+
+if [ "$1" != "pr" ]; then
+  echo "bond-app: unknown command '$1'. Available: pr" >&2
+  exit 1
+fi
+
+if [ "$#" -gt 1 ]; then
+  echo "Error: bond-app pr takes no parameters (repo or branch). It delivers only the current run." >&2
+  exit 1
+fi
+
+SOCK="/var/run/bond-app/bond-app.sock"
+if [ ! -S "$SOCK" ]; then
+  echo "Error: bond-app socket not available at $SOCK" >&2
+  exit 1
+fi
+
+if command -v curl >/dev/null 2>&1; then
+  RES=$(curl -s -S --max-time 600 --unix-socket "$SOCK" -X POST http://localhost/pr)
+else
+  RES=$(node -e "
+    const http = require('http');
+    const req = http.request({ socketPath: '$SOCK', path: '/pr', method: 'POST', timeout: 600000 }, (res) => {
+      let data = '';
+      res.on('data', (c) => data += c);
+      res.on('end', () => { process.stdout.write(data); process.exit(res.statusCode === 200 ? 0 : 1); });
+    });
+    req.on('timeout', () => { req.destroy(); console.error('timeout'); process.exit(1); });
+    req.on('error', (e) => { console.error(e.message); process.exit(1); });
+    req.end();
+  ")
+fi
+
+echo "$RES"
+if echo "$RES" | grep -q '"ok":true' && echo "$RES" | grep -q '"pr_url"'; then
+  exit 0
+else
+  exit 1
+fi
+`;
+
+      await this.dockerClient.injectStdin(
+        containerInfo.containerName,
+        ['sh', '-c', 'cat > /usr/local/bin/bond-app && chmod 0755 /usr/local/bin/bond-app'],
+        bondAppScript,
+        'root'
+      );
 
       // Offline git rewrites for tests (L5), before any clone.
       if (!options.skipClone && options.gitInsteadOf) {
@@ -1748,7 +1910,8 @@ export class Orchestrator {
     if (!isValidAgent(ticket.agent)) {
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
-    const prompt = (promptOverride ?? ticket.prompt ?? '').trim();
+    const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
+    const prompt = (promptOverride ?? story).trim();
     // P4: the ticket's model for pi (`--model provider/id`), e.g. llamaswap/flash-halogen.
     if (ticket.agent === 'pi' && ticket.model) {
       return prompt ? ['pi', '--model', ticket.model, prompt] : ['pi', '--model', ticket.model];
@@ -1763,6 +1926,13 @@ export class Orchestrator {
    * periodic sweep retries it.
    */
   async teardownRunResources(runId: string, containerName?: string | null): Promise<void> {
+    const s = this.runServers.get(runId);
+    if (s) {
+      try { s.server.close(); } catch {}
+      try { fs.rmSync(s.socketDir, { recursive: true, force: true }); } catch {}
+      this.runServers.delete(runId);
+    }
+
     const cName = containerName || `bond-app-${runId}`;
     const nName = `bond-net-${runId}`;
     const hcMachine = this.runRepo.get(runId)?.hc_machine || null;
@@ -1822,6 +1992,198 @@ export class Orchestrator {
   }
 
   /**
+   * P7 Criterion 5: delete a ticket and all its runs in any column.
+   * Cleans up Docker container, network, hc machine, worktrees, and local branch.
+   * In Finished: checks remote branch 'feat/<ticket>' on GitHub:
+   * - if merged into base: deletes remote branch from GitHub.
+   * - if not merged: throws UnmergedBranchError unless options.force is true (borrar igualmente).
+   */
+  async deleteTicket(ticketId: string, options: { force?: boolean } = {}): Promise<{ success: boolean }> {
+    const ticket = this.ticketRepo.get(ticketId);
+    if (!ticket) {
+      throw new Error(`Ticket '${ticketId}' not found`);
+    }
+
+    const runs = this.runRepo.list({ ticketId });
+    const isFinished = ticket.status === 'finished' || ticket.status === 'pr_ready' || runs.some((r) => r.state === 'finished' || r.state === 'pr_ready');
+
+    if (isFinished) {
+      const token = this.settingsRepo.getGitHubToken() || '';
+      const reposToCheck = new Set<string>();
+      if (ticket.mode === 'hub') {
+        const latestRun = runs[0];
+        if (latestRun?.repo_states) {
+          for (const st of Object.values(latestRun.repo_states)) {
+            if (st.status === 'pushed' || st.status === 'pr_opened') reposToCheck.add(st.url);
+          }
+        }
+        if (reposToCheck.size === 0) {
+          for (const r of ticket.repos) reposToCheck.add(r.url);
+          if (ticket.hub_url) reposToCheck.add(ticket.hub_url);
+        }
+      } else {
+        reposToCheck.add(ticket.repo_url);
+      }
+
+      const branch = ticket.target_branch;
+      const base = ticket.base_branch || 'main';
+
+      if (token) {
+        const unmerged: string[] = [];
+        const toDelete: Array<{ owner: string; repo: string }> = [];
+
+        for (const repoUrl of reposToCheck) {
+          let owner: string;
+          let repo: string;
+          try {
+            const parsed = parseGitHubRepo(repoUrl);
+            owner = parsed.owner;
+            repo = parsed.repo;
+          } catch {
+            continue;
+          }
+
+          let exists = false;
+          try {
+            exists = await this.github.remoteBranchExists(token, owner, repo, branch);
+          } catch {
+            continue;
+          }
+
+          if (exists) {
+            let merged = false;
+            try {
+              merged = await this.github.isBranchMerged(token, owner, repo, branch, base);
+            } catch {
+              // Fail closed: if check fails or throws, treat as unmerged so user work is protected
+              merged = false;
+            }
+
+            if (!merged) {
+              unmerged.push(`${owner}/${repo}`);
+            }
+            toDelete.push({ owner, repo });
+          }
+        }
+
+        if (unmerged.length > 0 && !options.force) {
+          throw new UnmergedBranchError(unmerged.join(', '), branch, base);
+        }
+
+        for (const { owner, repo } of toDelete) {
+          try {
+            await this.github.deleteRemoteBranch(token, owner, repo, branch);
+          } catch {
+            // ignore API errors
+          }
+        }
+      }
+    }
+
+    for (const r of runs) {
+      try {
+        await this.teardownRunResources(r.id, r.container_name);
+      } catch {}
+      this.runRepo.delete(r.id);
+    }
+
+    try {
+      this.eventBus.eventRepo.deleteByTicketId(ticketId);
+    } catch {}
+
+    this.ticketRepo.delete(ticketId);
+    return { success: true };
+  }
+
+  /**
+   * P7: preview what will be deleted and check remote branches merge status.
+   */
+  async getDeletePreview(ticketId: string): Promise<{
+    ticket_id: string;
+    ticket_title: string;
+    container: string | null;
+    container_name: string | null;
+    network: string | null;
+    hc_machine: string | null;
+    local_branch: string;
+    local_branches: string[];
+    worktrees: string[];
+    remote_branches: Array<{ repo: string; branch: string; base: string; exists: boolean; merged: boolean }>;
+    requires_force: boolean;
+  }> {
+    const ticket = this.ticketRepo.get(ticketId);
+    if (!ticket) throw new Error(`Ticket '${ticketId}' not found`);
+
+    const runs = this.runRepo.list({ ticketId });
+    const latestRun = runs[0] ?? null;
+    const isFinished = ticket.status === 'finished' || ticket.status === 'pr_ready' || runs.some((r) => r.state === 'finished' || r.state === 'pr_ready');
+
+    const remoteBranches: Array<{ repo: string; branch: string; base: string; exists: boolean; merged: boolean }> = [];
+    let requiresForce = false;
+
+    if (isFinished) {
+      const token = this.settingsRepo.getGitHubToken() || '';
+      const reposToCheck = new Set<string>();
+      if (ticket.mode === 'hub') {
+        if (latestRun?.repo_states) {
+          for (const st of Object.values(latestRun.repo_states)) {
+            if (st.status === 'pushed' || st.status === 'pr_opened') reposToCheck.add(st.url);
+          }
+        }
+        if (reposToCheck.size === 0) {
+          for (const r of ticket.repos) reposToCheck.add(r.url);
+          if (ticket.hub_url) reposToCheck.add(ticket.hub_url);
+        }
+      } else {
+        reposToCheck.add(ticket.repo_url);
+      }
+
+      const branch = ticket.target_branch;
+      const base = ticket.base_branch || 'main';
+
+      if (token) {
+        for (const repoUrl of reposToCheck) {
+          try {
+            const { owner, repo } = parseGitHubRepo(repoUrl);
+            let exists = false;
+            try {
+              exists = await this.github.remoteBranchExists(token, owner, repo, branch);
+            } catch {
+              exists = true;
+            }
+            let merged = false;
+            if (exists) {
+              try {
+                merged = await this.github.isBranchMerged(token, owner, repo, branch, base);
+              } catch {
+                merged = false;
+              }
+              if (!merged) requiresForce = true;
+            }
+            remoteBranches.push({ repo: `${owner}/${repo}`, branch, base, exists, merged });
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    return {
+      ticket_id: ticketId,
+      ticket_title: ticket.title,
+      container: latestRun?.container_name ?? null,
+      container_name: latestRun?.container_name ?? null,
+      network: latestRun?.id ? `bond-app-net-${latestRun.id}` : null,
+      hc_machine: latestRun?.hc_machine ?? null,
+      local_branch: ticket.target_branch,
+      local_branches: [ticket.target_branch],
+      worktrees: ticket.mode === 'hub' ? (ticket.repos ?? []).map((r) => r.url) : [ticket.repo_url],
+      remote_branches: remoteBranches,
+      requires_force: requiresForce,
+    };
+  }
+
+  /**
    * N2, L2: Shared atomic termination path used by watchdog, cancelRun, and transitionRun.
    * Features:
    * - In-flight termination lock per run (returns settled terminal state).
@@ -1831,7 +2193,7 @@ export class Orchestrator {
    */
   async terminateRun(
     runId: string,
-    targetState: 'failed' | 'pr_ready',
+    targetState: 'failed' | 'pr_ready' | 'finished',
     reason?: FailureReason | string | null
   ): Promise<Run> {
     if (this.inFlightTerminations.has(runId)) {
@@ -1852,7 +2214,7 @@ export class Orchestrator {
         throw new Error(`Run '${runId}' not found`);
       }
 
-      if (run.state === 'failed' || run.state === 'pr_ready') {
+      if (run.state === 'failed' || run.state === 'pr_ready' || run.state === 'finished') {
         await this.teardownRunResources(runId, run.container_name);
         return run;
       }
@@ -1869,7 +2231,7 @@ export class Orchestrator {
 
       // Re-read run state after async teardown
       const latest = this.runRepo.get(runId);
-      if (!latest || latest.state === 'failed' || latest.state === 'pr_ready') {
+      if (!latest || latest.state === 'failed' || latest.state === 'pr_ready' || latest.state === 'finished') {
         return latest || run;
       }
 
