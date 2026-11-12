@@ -524,6 +524,36 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     assert.strictEqual(resumedRun.state, 'running');
     assert.strictEqual(resumedRun.failure_reason, undefined);
     assert.strictEqual(ticketRepo.get(ticket.id)!.status, 'running');
+
+    // 4. Hub leader waiting in hub root: names "hub leader" in Waiting reason
+    agentListResponse = {
+      id: 'cli:agent:list',
+      result: {
+        agents: [
+          { agent: 'pi', agent_status: 'idle', completion_seq: 1, pane_id: 'w1:p1', cwd: '/workspace/hub' },
+        ],
+      },
+    };
+    const leaderWaitingRuns = await orchestrator.checkAgentWaiting();
+    assert.deepStrictEqual(leaderWaitingRuns, [run.id]);
+    const leaderRun = runRepo.get(run.id)!;
+    assert.strictEqual(leaderRun.state, 'waiting');
+    assert.strictEqual(leaderRun.failure_reason, 'Esperando respuesta: hub leader');
+
+    // 5. Hub leader and repo agent both waiting: names both
+    agentListResponse = {
+      id: 'cli:agent:list',
+      result: {
+        agents: [
+          { agent: 'pi', agent_status: 'idle', completion_seq: 1, pane_id: 'w1:p1', cwd: '/workspace/hub' },
+          { name: 'backend', agent: 'pi', agent_status: 'done', completion_seq: 1, pane_id: 'w1:p2', cwd: '/workspace/hub/repos/backend' },
+        ],
+      },
+    };
+    await orchestrator.checkAgentWaiting();
+    const bothWaitingRun = runRepo.get(run.id)!;
+    assert.strictEqual(bothWaitingRun.state, 'waiting');
+    assert.strictEqual(bothWaitingRun.failure_reason, 'Esperando respuesta: hub leader, backend');
   });
 
   it('finishRun & POST /api/v1/runs/:id/finish: marks running or waiting run as finished', async () => {
@@ -665,5 +695,58 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
       headers: { Authorization: `Bearer ${orchestrator.config.authToken}` },
     });
     assert.strictEqual(res404.status, 404);
+
+    // 4. Hub ticket includes hub leader first with status and question
+    docker.execHandler = async (_ctr, cmd) => {
+      const fullCmd = Array.isArray(cmd) ? cmd.join(' ') : String(cmd);
+      if (fullCmd.includes('bond team status --json')) {
+        return { stdout: JSON.stringify(fakeRows), stderr: '', exitCode: 0 };
+      }
+      if (fullCmd.includes('herdr agent list')) {
+        return {
+          stdout: JSON.stringify({
+            result: {
+              agents: [
+                {
+                  pane_id: 'w1:p1',
+                  cwd: '/workspace/hub',
+                  agent: 'pi',
+                  agent_status: 'idle',
+                  completion_seq: 1,
+                  question: { text: '¿Proceder con la tarea vertical?' },
+                },
+              ],
+            },
+          }),
+          stderr: '',
+          exitCode: 0,
+        };
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+
+    const hubTicket = ticketRepo.create({
+      title: 'Hub Ticket with Leader',
+      repos: [{ url: 'https://github.com/o/ra' }, { url: 'https://github.com/o/rb' }],
+      agent: 'pi',
+    });
+    const hubRun = orchestrator.createRun(hubTicket.id);
+    runRepo.update(hubRun.id, {
+      state: 'running',
+      container_name: 'bond-app-hub-leader-test',
+      container_id: 'ctr-hub-leader-test',
+    });
+    ticketRepo.updateStatus(hubTicket.id, 'running');
+
+    const hubStatus = await orchestrator.getRunTeamStatus(hubRun.id);
+    assert.strictEqual(hubStatus.length, 3);
+    assert.strictEqual(hubStatus[0].agent?.name, 'hub leader');
+    assert.strictEqual(hubStatus[0].repo, 'orquestador');
+    assert.strictEqual(hubStatus[0].state, 'bloqueado');
+    assert.strictEqual(hubStatus[0].agent?.status, 'idle-waiting');
+    assert.strictEqual(hubStatus[0].agent?.question, '¿Proceder con la tarea vertical?');
+    assert.strictEqual(hubStatus[0].agent?.pane, 'w1:p1');
+    assert.strictEqual(hubStatus[1].repo, 'repo-a');
+    assert.strictEqual(hubStatus[2].repo, 'repo-b');
   });
 });

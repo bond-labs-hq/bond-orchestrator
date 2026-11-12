@@ -388,6 +388,52 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
           ],
         })};`],
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      ['bond-agents', {}, 'agents-hub-leader',
+        [['this.runs = [];', `this.runs = ${JSON.stringify([
+          { id: 'run-hl', ticket_id: 't-hl', state: 'waiting' },
+        ])};`],
+         ['this.tickets = [];', `this.tickets = ${JSON.stringify([
+          { id: 't-hl', title: 'Hub Leader Waiting', mode: 'hub' },
+        ])};`],
+         ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "run-hl";'],
+         ['this.teamStatusByRun = {};', `this.teamStatusByRun = ${JSON.stringify({
+          'run-hl': [
+            {
+              branch: 'feat/hub',
+              path: '/workspace/hub',
+              repo: 'orquestador',
+              state: 'bloqueado',
+              ahead: 0,
+              files: [],
+              dirty: 0,
+              integrated: false,
+              agent: {
+                name: 'hub leader',
+                kind: 'pi',
+                status: 'idle-waiting',
+                question: '¿Confirmar migración del hub?',
+                pane: 'w1:p1',
+              },
+            },
+            {
+              branch: 'feat/hub',
+              path: '/workspace/hub/repos/repo-a',
+              repo: 'repo-a',
+              state: 'trabajando',
+              ahead: 1,
+              files: ['index.js'],
+              dirty: 0,
+              integrated: false,
+              agent: {
+                name: 'backend',
+                kind: 'pi',
+                status: 'working',
+                pane: 'w1:p2',
+              },
+            },
+          ],
+        })};`],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       ['bond-agents', {}, 'agents-unselected', []],
     ];
     for (const [mod, props, name, replacements] of views) {

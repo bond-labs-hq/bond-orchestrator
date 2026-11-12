@@ -384,5 +384,58 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(nullSections[0].rows[0].repoLabel, '-');
     assert.strictEqual(nullSections[0].rows[1].agentName, 'agente');
     assert.strictEqual(nullSections[0].rows[1].question, null);
+
+    // Hub leader agent formatting:
+    const hubLeaderRows = [
+      {
+        branch: 'plan/hub-test',
+        path: '/workspace/hub',
+        repo: 'orquestador',
+        state: 'bloqueado',
+        ahead: 0,
+        files: [],
+        dirty: 0,
+        integrated: false,
+        agent: {
+          name: 'hub leader',
+          kind: 'pi',
+          status: 'idle-waiting',
+          question: '¿Proceder con la refactorización?',
+          pane: 'w1:p1',
+        },
+      },
+      {
+        branch: 'plan/hub-test',
+        path: '/workspace/hub/repos/frontend',
+        repo: 'frontend',
+        state: 'trabajando',
+        ahead: 1,
+        files: ['app.ts'],
+        dirty: 0,
+        integrated: false,
+        agent: {
+          name: 'pi',
+          kind: 'pi',
+          status: 'working',
+          pane: 'w1:p2',
+        },
+      },
+    ];
+    const hubLeaderSections = agents.buildAgentsSections(
+      [{ id: 'run-hub', ticket_id: 't-hub', state: 'waiting' }],
+      [{ id: 't-hub', title: 'Hub task', mode: 'hub' }],
+      'run-hub',
+      { 'run-hub': hubLeaderRows }
+    );
+    assert.strictEqual(hubLeaderSections.length, 1);
+    assert.strictEqual(hubLeaderSections[0].rows[0].agentName, 'hub leader');
+    assert.strictEqual(hubLeaderSections[0].rows[0].repoLabel, 'orquestador');
+    assert.strictEqual(hubLeaderSections[0].rows[0].agentStatus, 'idle-waiting');
+    assert.strictEqual(hubLeaderSections[0].rows[0].question, '¿Proceder con la refactorización?');
+    assert.strictEqual(hubLeaderSections[0].rows[0].style.icon, '⏳');
+    assert.strictEqual(hubLeaderSections[0].rows[0].style.label, 'En espera');
+    assert.strictEqual(hubLeaderSections[0].rows[1].agentName, 'pi');
+    assert.strictEqual(hubLeaderSections[0].rows[1].repoLabel, 'frontend');
+    assert.strictEqual(hubLeaderSections[0].rows[1].style.icon, '🔄');
   });
 });

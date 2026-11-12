@@ -790,7 +790,18 @@ export class Orchestrator {
               // P7 criterion 9: with any agent working, the run is Running; if all agents wait, Waiting.
               if (waiting.length > 0 && agents.every(isWaiting)) {
                 isBlocked = true;
-                waitingAgentName = waiting.map((a) => a.name || a.agent || 'agente').join(', ');
+                const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
+                  if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+                    return true;
+                  }
+                  const cleanCwd = a.cwd?.replace(/\/+$/, '');
+                  if (cleanCwd === '/workspace/hub') return true;
+                  if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+                  return false;
+                };
+                waitingAgentName = waiting
+                  .map((a) => (isLeader(a) ? 'hub leader' : (a.name || a.agent || 'agente')))
+                  .join(', ');
               }
             }
           }
@@ -1105,23 +1116,143 @@ export class Orchestrator {
   }
 
   /**
-   * P7 (criterion 8): get the team status for a run from `bond team status --json`
-   * executed inside the container in the hub workspace.
+   * P7 (criterion 8 & Ampliación): get the team status for a run.
+   * For hub runs, includes the hub orchestrator agent (pi in hub root) at the top,
+   * labelled as «hub leader» (orquestador), merged with repo agents from `bond team status --json`.
    */
   async getRunTeamStatus(runId: string): Promise<TeamStatusRow[]> {
     const run = this.runRepo.get(runId);
     if (!run) throw new ValidationError(`Run '${runId}' not found`);
     if (!run.container_name) return [];
+
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    const isHub = ticket?.mode === 'hub';
+
     try {
-      const res = await this.dockerClient.exec(
-        run.container_name,
-        ['sh', '-c', 'cd /workspace/hub && exec bond team status --json </dev/null'],
-        'runner',
-        15_000
-      );
-      if (res.exitCode !== 0) return [];
-      const data = JSON.parse(res.stdout);
-      return Array.isArray(data) ? (data as TeamStatusRow[]) : [];
+      const teamStatusPromise = this.dockerClient
+        .exec(
+          run.container_name,
+          ['sh', '-c', 'cd /workspace/hub && exec bond team status --json </dev/null'],
+          'runner',
+          15_000
+        )
+        .catch(() => ({ stdout: '[]', stderr: '', exitCode: 1 }));
+
+      const agentListPromise = isHub
+        ? this.dockerClient
+            .exec(run.container_name, ['herdr', 'agent', 'list'], 'runner', 15_000)
+            .catch(() => ({ stdout: '{}', stderr: '', exitCode: 1 }))
+        : Promise.resolve(null);
+
+      const [teamRes, agentRes] = await Promise.all([teamStatusPromise, agentListPromise]);
+
+      let rows: TeamStatusRow[] = [];
+      if (teamRes.exitCode === 0) {
+        try {
+          const parsed = JSON.parse(teamRes.stdout);
+          if (Array.isArray(parsed)) rows = parsed as TeamStatusRow[];
+        } catch {}
+      }
+
+      if (isHub) {
+        const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
+          if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+            return true;
+          }
+          const cleanCwd = a.cwd?.replace(/\/+$/, '');
+          if (cleanCwd === '/workspace/hub') return true;
+          if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+          return false;
+        };
+
+        let leaderAgent: any = null;
+        if (agentRes && agentRes.exitCode === 0) {
+          try {
+            const data = JSON.parse(agentRes.stdout);
+            const agents = (data.result?.agents || []) as any[];
+            leaderAgent = agents.find(isLeader) || null;
+
+            // Enrich any repo agents with pending questions from herdr agent list if missing
+            for (const row of rows) {
+              if (row.agent && !row.agent.question) {
+                const match = agents.find(
+                  (a) =>
+                    (a.name && a.name === row.agent?.name) ||
+                    (a.pane_id && a.pane_id === row.agent?.pane)
+                );
+                if (match?.question) {
+                  row.agent.question =
+                    typeof match.question === 'object' && match.question !== null
+                      ? match.question.text || JSON.stringify(match.question)
+                      : String(match.question);
+                }
+              }
+            }
+          } catch {}
+        }
+
+        let leaderState = 'trabajando';
+        let leaderStatus = 'working';
+        let question: string | undefined = undefined;
+
+        if (leaderAgent) {
+          if (leaderAgent.question) {
+            question =
+              typeof leaderAgent.question === 'object' && leaderAgent.question !== null
+                ? leaderAgent.question.text || JSON.stringify(leaderAgent.question)
+                : String(leaderAgent.question);
+          }
+
+          const seq =
+            typeof leaderAgent.completion_seq === 'number'
+              ? leaderAgent.completion_seq
+              : Number(leaderAgent.completion_seq || 0);
+
+          if (leaderAgent.agent_status === 'blocked') {
+            leaderState = 'bloqueado';
+            leaderStatus = 'blocked';
+          } else if ((leaderAgent.agent_status === 'idle' || leaderAgent.agent_status === 'done') && seq > 0) {
+            leaderState = 'bloqueado';
+            leaderStatus = 'idle-waiting';
+          } else if (leaderAgent.agent_status === 'working') {
+            leaderState = 'trabajando';
+            leaderStatus = 'working';
+          } else {
+            leaderState = 'trabajando';
+            leaderStatus = leaderAgent.agent_status || 'working';
+          }
+        }
+
+        const leaderRow: TeamStatusRow = {
+          branch: ticket?.target_branch || '',
+          path: '/workspace/hub',
+          repo: 'orquestador',
+          state: leaderState,
+          ahead: 0,
+          files: [],
+          dirty: 0,
+          integrated: false,
+          agent: {
+            name: 'hub leader',
+            kind: leaderAgent?.agent || ticket?.agent || 'pi',
+            status: leaderStatus,
+            question,
+            pane: leaderAgent?.pane_id || 'w1:p1',
+          },
+        };
+
+        rows = [
+          leaderRow,
+          ...rows.filter(
+            (r) =>
+              r.path !== '/workspace/hub' &&
+              r.repo !== 'orquestador' &&
+              r.agent?.name !== 'hub leader'
+          ),
+        ];
+      }
+
+      return rows;
     } catch {
       return [];
     }

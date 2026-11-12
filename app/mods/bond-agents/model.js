@@ -17,6 +17,11 @@ export const STATE_STYLES = {
   lista: { icon: "📦", label: "Lista", tone: "ok" },
   integrada: { icon: "✅", label: "Integrada", tone: "dim" },
   "sin commits": { icon: "—", label: "Sin commits", tone: "dim" },
+  "en espera": { icon: "⏳", label: "En espera", tone: "blocked" },
+  waiting: { icon: "⏳", label: "En espera", tone: "blocked" },
+  "idle-waiting": { icon: "⏳", label: "En espera", tone: "blocked" },
+  working: { icon: "🔄", label: "Trabajando", tone: "working" },
+  blocked: { icon: "⛔", label: "Bloqueado", tone: "blocked" },
 };
 
 export function stateInfo(state) {
@@ -34,6 +39,9 @@ export function formatFiles(files) {
 }
 
 export function repoDisplayName(row, ticket) {
+  if (row?.agent?.name === "hub leader" || row?.path === "/workspace/hub") {
+    return row?.repo || "orquestador";
+  }
   if (row?.repo && row.repo !== ".") return String(row.repo);
   if (ticket?.title) return String(ticket.title);
   return "-";
@@ -76,6 +84,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
       state: targetRun.state,
       rows: rows.map((r) => {
         const agent = r?.agent || {};
+        const stateKey = agent.status === "idle-waiting" ? "idle-waiting" : (r?.state || "desconocido");
         return {
           ...r,
           agentName: agent.name || agent.kind || "agente",
@@ -85,7 +94,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
           aheadLabel: formatAhead(r?.ahead),
           filesLabel: formatFiles(r?.files),
           repoLabel: repoDisplayName(r, ticket),
-          style: stateInfo(r?.state),
+          style: stateInfo(stateKey),
         };
       }),
     }];
