@@ -8,13 +8,13 @@
     "dark": "bond-dark"
   },
   "font": "JetBrains Mono",
-  "ui_font": "JetBrains Mono",
+  "ui_font": "Geist",
   "children": [
     {
       "id": "titlebar",
       "type": "block",
       "size": {
-        "px": 38
+        "px": 44
       },
       "window_drag": true,
       "content": {

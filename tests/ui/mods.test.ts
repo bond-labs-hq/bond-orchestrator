@@ -356,6 +356,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'deliver', overlay: 'o1', runId: 'r-run', title: 'Running one', branch: 'feat/x', repo: 'org/api' }, 'deliver', []],
       ['bond-board', { view: 'nudge', overlay: 'o1', runId: 'r-b', title: 'Blocked', reason: 'verification_failed' }, 'nudge', []],
       ['bond-board', { view: 'delete', overlay: 'o1', ticketId: 't-b', title: 'Blocked' }, 'delete', []],
+      ['bond-board', { view: 'card-menu', overlay: 'o1', cardId: 't-run', card: { id: 't-run', title: 'Running one', canOpen: true, canShell: true, canDeliver: true, canCancel: true, canFinish: true, containerCommand: 'docker exec -it -u runner c bash' } }, 'card-menu', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
       ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
       ['bond-settings', {}, 'github-stored-and-session',
