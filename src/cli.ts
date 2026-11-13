@@ -1,0 +1,476 @@
+/**
+ * bond-app CLI: binary commands for running and integrating bond-app.
+ * Subcommands:
+ *   - start: start orchestrator in the foreground (default data dir ~/.bond-app).
+ *   - install: install layout, mods and themes into herdr-app (~/.config/herdr-app).
+ *   - open: open herdr-app and switch to the bond layout.
+ *   - status: check health of orchestrator and integration status.
+ *   - --version, --help.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { bootstrap } from './index.ts';
+import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
+import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+export const VERSION = pkgJson.version as string;
+
+export function findExecutable(name: string, customPath?: string): string | null {
+  const pathEnv = customPath ?? process.env.PATH ?? '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const full = path.join(dir, name);
+    try {
+      fs.accessSync(full, fs.constants.X_OK);
+      const st = fs.statSync(full);
+      if (st.isFile()) return full;
+    } catch {
+      // not executable or does not exist
+    }
+  }
+  return null;
+}
+
+export function checkHttpHealth(
+  host: string,
+  port: number,
+  timeoutMs = 1500
+): Promise<{ ok: boolean; statusCode?: number; data?: any }> {
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        host,
+        port,
+        path: '/health',
+        headers: { Host: `${host}:${port}` },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode === 200) {
+            try {
+              resolve({ ok: true, statusCode: 200, data: JSON.parse(body) });
+            } catch {
+              resolve({ ok: true, statusCode: 200 });
+            }
+          } else {
+            resolve({ ok: false, statusCode: res.statusCode });
+          }
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ ok: false });
+    });
+    req.on('error', () => {
+      resolve({ ok: false });
+    });
+  });
+}
+
+export interface OpenOptions {
+  home?: string | null;
+  timeoutMs?: number;
+  herdrAppBin?: string | null;
+}
+
+export async function openHerdrApp(opts: OpenOptions = {}): Promise<void> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (opts.home) {
+    env.HERDR_APP_HOME = opts.home;
+  }
+  const herdrApp = opts.herdrAppBin || findExecutable('herdr-app');
+  if (!herdrApp) {
+    throw new Error('herdr-app not found on PATH');
+  }
+
+  const isRunning = () => {
+    try {
+      execFileSync(herdrApp, ['status'], { env, stdio: 'ignore', timeout: 5000 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (!isRunning()) {
+    const child = spawn(herdrApp, [], {
+      env,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+
+    const start = Date.now();
+    const timeout = opts.timeoutMs ?? 10_000;
+    let up = false;
+    while (Date.now() - start < timeout) {
+      await new Promise((r) => setTimeout(r, 200));
+      if (isRunning()) {
+        up = true;
+        break;
+      }
+    }
+    if (!up) {
+      throw new Error('Timed out waiting for herdr-app window to start');
+    }
+  }
+
+  try {
+    execFileSync(herdrApp, ['do', 'layout.switch', '--name', 'bond'], {
+      env,
+      stdio: 'pipe',
+      timeout: 10_000,
+    });
+  } catch (err: any) {
+    const msg = err?.stderr?.toString()?.trim() || err?.message || String(err);
+    throw new Error(`Failed to switch layout to bond: ${msg}`);
+  }
+}
+
+export interface StatusOptions {
+  port: number;
+  host: string;
+  dataDir: string;
+  home: string;
+  timeoutMs?: number;
+  herdrAppBin?: string | null;
+}
+
+export interface StatusResult {
+  running: boolean;
+  url: string;
+  dataDir: string;
+  herdrAppHome: string;
+  layoutInstalled: boolean;
+  modsInstalled: boolean;
+  themesInstalled: boolean;
+  herdrAppOpen: boolean;
+  health?: any;
+}
+
+export async function queryStatus(opts: StatusOptions): Promise<StatusResult> {
+  const url = `http://${opts.host}:${opts.port}`;
+  let running = false;
+  let health: any = undefined;
+
+  try {
+    const res = await checkHttpHealth(opts.host, opts.port, opts.timeoutMs ?? 1500);
+    if (res.ok) {
+      running = true;
+      health = res.data;
+    }
+  } catch {
+    running = false;
+  }
+
+  const layoutInstalled = fs.existsSync(path.join(opts.home, 'layouts', 'bond.json'));
+  const modsInstalled = fs.existsSync(path.join(opts.home, 'mods', 'bond-board', '.bond-app'));
+  const themesInstalled = fs.existsSync(path.join(opts.home, 'themes', 'bond-dark.json'));
+
+  let herdrAppOpen = false;
+  const herdrApp = opts.herdrAppBin || findExecutable('herdr-app');
+  if (herdrApp) {
+    try {
+      execFileSync(herdrApp, ['status'], {
+        env: { ...process.env, HERDR_APP_HOME: opts.home },
+        stdio: 'ignore',
+        timeout: 2000,
+      });
+      herdrAppOpen = true;
+    } catch {
+      herdrAppOpen = false;
+    }
+  }
+
+  return {
+    running,
+    url,
+    dataDir: opts.dataDir,
+    herdrAppHome: opts.home,
+    layoutInstalled,
+    modsInstalled,
+    themesInstalled,
+    herdrAppOpen,
+    health,
+  };
+}
+
+export async function handleStart(args: string[]): Promise<number> {
+  const overrides: Record<string, any> = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--port requires a value');
+      overrides.port = parseInt(v, 10);
+    } else if (arg === '--host') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--host requires a value');
+      overrides.host = v;
+    } else if (arg === '--data-dir') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--data-dir requires a value');
+      overrides.dataDir = path.resolve(v);
+    } else if (arg === '-h' || arg === '--help') {
+      printStartHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for start`);
+    }
+  }
+
+  const { server, orchestrator } = await bootstrap(overrides);
+
+  return new Promise<number>((resolve) => {
+    let shuttingDown = false;
+    const shutdown = async (sig: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`\n[bond-app] Received ${sig}, stopping orchestrator...`);
+      server.close();
+      await orchestrator.stop();
+      console.log('[bond-app] Orchestrator stopped cleanly.');
+      resolve(0);
+    };
+
+    process.once('SIGINT', () => shutdown('SIGINT'));
+    process.once('SIGTERM', () => shutdown('SIGTERM'));
+  });
+}
+
+export async function handleInstall(args: string[]): Promise<number> {
+  if (args.includes('-h') || args.includes('--help')) {
+    printInstallHelp();
+    return 0;
+  }
+
+  if (args.includes('--remove-launcher')) {
+    const dataHome =
+      process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
+        ? process.env.XDG_DATA_HOME
+        : path.join(os.homedir(), '.local', 'share');
+    const { removed, kept } = removeLauncher(dataHome);
+    console.log(
+      removed.length
+        ? `bond-app: launcher removed:\n  ${removed.join('\n  ')}`
+        : 'bond-app: no bond launcher to remove'
+    );
+    if (kept.length) console.log(`  kept (edited, or not bond-app's):\n  ${kept.join('\n  ')}`);
+    return 0;
+  }
+
+  const opts = parseInstallArgs(args);
+  const res = install(opts);
+  console.log(`bond-app: installed in ${res.home}`);
+  console.log(`  layout: ${res.layout}`);
+  console.log(`  mods: ${res.mods.join(', ')}`);
+  console.log(`  themes: ${res.themes.join(', ')}`);
+  if (res.launcher) {
+    console.log(`  launcher «bond»: ${res.launcher.desktop}`);
+  }
+  console.log(
+    `  herdr-app ${res.versions.herdrApp ?? '?'} (min ${MIN_HERDR_APP_VERSION}), hc ${res.versions.hc ?? '?'} (min ${MIN_HC_VERSION})`
+  );
+  if (res.checked.length) console.log(`  herdr-app check passed: ${res.checked.join(', ')}`);
+  console.log('  Switch to it in herdr-app with ctrl-shift-l, or: herdr-app do layout.switch --name bond');
+  return 0;
+}
+
+export async function handleOpen(args: string[]): Promise<number> {
+  let home: string | null = null;
+  let timeoutMs = 10_000;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--home') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--home requires a value');
+      home = path.resolve(v);
+    } else if (arg === '--timeout') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--timeout requires a value');
+      timeoutMs = parseInt(v, 10);
+    } else if (arg === '-h' || arg === '--help') {
+      printOpenHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for open`);
+    }
+  }
+
+  await openHerdrApp({ home, timeoutMs });
+  console.log('bond-app: opened herdr-app with layout bond');
+  return 0;
+}
+
+export async function handleStatus(args: string[]): Promise<number> {
+  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let host = process.env.BOND_APP_HOST || '127.0.0.1';
+  let dataDir = process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
+  let home = process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
+  let json = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--port requires a value');
+      port = parseInt(v, 10);
+    } else if (arg === '--host') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--host requires a value');
+      host = v;
+    } else if (arg === '--data-dir') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--data-dir requires a value');
+      dataDir = path.resolve(v);
+    } else if (arg === '--home') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--home requires a value');
+      home = path.resolve(v);
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '-h' || arg === '--help') {
+      printStatusHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for status`);
+    }
+  }
+
+  const res = await queryStatus({ port, host, dataDir, home });
+
+  if (json) {
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+
+  if (res.running) {
+    console.log(`bond-app: running (${res.url})`);
+  } else {
+    console.log('bond-app: stopped');
+  }
+  console.log(`  data dir: ${res.dataDir}`);
+  console.log(`  herdr-app home: ${res.herdrAppHome}`);
+  console.log(`  layout: ${res.layoutInstalled ? 'installed' : 'not installed'}`);
+  console.log(`  mods: ${res.modsInstalled ? 'installed' : 'not installed'}`);
+  console.log(`  themes: ${res.themesInstalled ? 'installed' : 'not installed'}`);
+  console.log(`  herdr-app window: ${res.herdrAppOpen ? 'open' : 'not open'}`);
+
+  return res.running ? 0 : 1;
+}
+
+export function printHelp(): void {
+  console.log(`Usage: bond-app <command> [options]
+
+Commands:
+  start     Run the orchestrator in the foreground (default data dir: ~/.bond-app)
+  install   Install bond layout, mods and themes into herdr-app
+  open      Open herdr-app and switch to the bond layout
+  status    Check the status of the orchestrator and herdr-app integration
+
+Options:
+  -v, --version  Show version number
+  -h, --help     Show help
+`);
+}
+
+function printStartHelp(): void {
+  console.log(`Usage: bond-app start [options]
+
+Run the local orchestrator in the foreground.
+
+Options:
+  --port <port>      HTTP port to listen on (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Loopback interface to bind to (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory for database and token (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  -h, --help         Show this help
+`);
+}
+
+function printInstallHelp(): void {
+  console.log(`Usage: bond-app install [options]
+
+Install bond layout, mods and themes into herdr-app.
+
+Options:
+  --home <dir>          Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --api <url>           Orchestrator API URL (default: http://127.0.0.1:3000/api/v1)
+  --token-file <path>   Path to the 0600 token file (default: <data-dir>/token)
+  --check               Run herdr-app check on each installed mod
+  --skip-version-check  Skip herdr-app and hc minimum version verification
+  --force               Overwrite existing layout or themes even if modified
+  --launcher            Install desktop launcher (.desktop file and icons in XDG data dir)
+  --remove-launcher     Remove desktop launcher installed by bond-app
+  -h, --help            Show this help
+`);
+}
+
+function printOpenHelp(): void {
+  console.log(`Usage: bond-app open [options]
+
+Open herdr-app (if not running) and switch to the bond layout.
+
+Options:
+  --home <dir>      Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --timeout <ms>    Timeout in milliseconds waiting for herdr-app to open (default: 10000)
+  -h, --help        Show this help
+`);
+}
+
+function printStatusHelp(): void {
+  console.log(`Usage: bond-app status [options]
+
+Check the status of the orchestrator and herdr-app integration.
+Exits 0 if running (or if --json is used), 1 if stopped or on error.
+
+Options:
+  --port <port>      Orchestrator port to query (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Orchestrator host to query (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --json             Output status in JSON format (always exits 0 if query succeeds)
+  -h, --help         Show this help
+`);
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+    printHelp();
+    return 0;
+  }
+  if (cmd === '-v' || cmd === '--version' || cmd === 'version') {
+    console.log(VERSION);
+    return 0;
+  }
+
+  switch (cmd) {
+    case 'start':
+      return await handleStart(rest);
+    case 'install':
+      return await handleInstall(rest);
+    case 'open':
+      return await handleOpen(rest);
+    case 'status':
+      return await handleStatus(rest);
+    default:
+      console.error(`bond-app: unknown command '${cmd}'\n`);
+      printHelp();
+      return 1;
+  }
+}

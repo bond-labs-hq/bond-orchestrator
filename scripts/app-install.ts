@@ -66,7 +66,7 @@ export interface LauncherPaths {
   script: string;
 }
 
-function parseArgs(argv: string[]): InstallOptions {
+export function parseInstallArgs(argv: string[]): InstallOptions {
   const get = (name: string): string | null => {
     const i = argv.indexOf(name);
     if (i === -1) return null;
@@ -430,7 +430,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       if (kept.length) console.log(`  kept (edited, or not bond-app's):\n  ${kept.join('\n  ')}`);
       process.exit(0);
     }
-    const res = install(parseArgs(argv));
+    const res = install(parseInstallArgs(argv));
     console.log(`bond-app: installed in ${res.home}`);
     console.log(`  layout: ${res.layout}`);
     console.log(`  mods: ${res.mods.join(', ')}`);

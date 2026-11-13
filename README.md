@@ -144,14 +144,44 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
   `{"herdr": "v<versión>", "herdr_sha256": "<sha256>"}`; versión y checksum van juntos.
 - herdr-app y hc están en 0.1.x: tras cada actualización, `npm run app:install -- --check`.
 
-## Arrancar
+## Arrancar y CLI bond-app
+
+`bond-app` se distribuye como paquete npm con el binario `bond-app` (P8, D21). Se puede ejecutar directamente desde el repo o instalándolo globalmente con npm (`npm pack` e `npm install -g bond-app-<versión>.tgz`).
+
+### Comandos del binario `bond-app`
+
+- `bond-app start [opciones]` — Arranca el orquestador en primer plano.
+  - Directorio de datos por defecto: `~/.bond-app` (o `$BOND_APP_DATA_DIR`).
+  - Opciones: `--port <puerto>` (defecto 3000), `--host <ip>` (defecto 127.0.0.1, solo loopback por D13), `--data-dir <directorio>`.
+  - Parada limpia: al recibir `SIGINT` (Ctrl+C) o `SIGTERM`, cierra el servidor HTTP, detiene temporizadores y elimina sockets de runs activos saliendo con código 0.
+- `bond-app install [opciones]` — Instala el layout `bond`, los mods y los temas en herdr-app (`~/.config/herdr-app`).
+  - Opciones: `--home <dir>` (`$HERDR_APP_HOME`), `--api <url>`, `--token-file <ruta>`, `--check`, `--skip-version-check`, `--force`, `--launcher`, `--remove-launcher`.
+- `bond-app open [opciones]` — Abre herdr-app (si no está arrancado) y cambia al layout `bond` (`herdr-app do layout.switch --name bond`).
+  - Opciones: `--home <dir>` (`$HERDR_APP_HOME`), `--timeout <ms>` (defecto 10000).
+- `bond-app status [opciones]` — Consulta el estado del orquestador y la integración con herdr-app.
+  - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--json`.
+  - Código de salida: 0 si el orquestador está corriendo (o si se invoca con `--json`), 1 si está parado.
+- `bond-app --version` (`-v`, `version`) — Muestra la versión (`0.1.0`).
+- `bond-app --help` (`-h`, `help`) — Muestra la ayuda de uso.
+
+### Arranque desde bond (`bond app`)
+
+Al ejecutar `bond app` (o `bond` sin subcomando cuando `default_command = "app"`, D21):
+1. Comprueba si `bond-app` está en el `PATH` (si no, explica cómo instalarlo).
+2. Ejecuta `bond-app install` para asegurar que el layout, los mods y los temas están al día.
+3. Ejecuta `bond-app open` para abrir herdr-app con el layout `bond`.
+4. Ejecuta `bond-app start` en primer plano en la terminal (Ctrl+C para limpiamente el orquestador).
+
+### Uso directo desde el repositorio
 
 ```sh
 npm ci --ignore-scripts
 DOCKER_BUILDKIT=0 docker build -t bond-app-runner:p5 runner/   # o «Rebuild» desde ajustes
-npm start                                                       # orquestador en 127.0.0.1:3000
-npm run app:install -- --check                                  # layout, mods y temas en ~/.config/herdr-app
-npm run app:install -- --check --launcher                       # además, el lanzador «bond» (opcional)
+npm start                                                       # orquestador en 127.0.0.1:3000 (node bin/bond-app.js start)
+node bin/bond-app.js install -- --check                         # layout, mods y temas en ~/.config/herdr-app
+node bin/bond-app.js install -- --check --launcher              # además, el lanzador «bond» (opcional)
+node bin/bond-app.js open                                       # abre herdr-app con el layout bond
+node bin/bond-app.js status                                     # estado del orquestador
 ```
 
 Después, en herdr-app: `ctrl-shift-l` hasta el layout «bond» (o

@@ -4,13 +4,24 @@
   "private": true,
   "description": "Local orchestrator and hub-container runner for multi-agent tickets",
   "type": "module",
+  "bin": {
+    "bond-app": "./bin/bond-app.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "app",
+    "runner",
+    "scripts",
+    "README.md"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test 'tests/unit/**/*.test.ts'",
     "test:integration": "node --test --test-concurrency=1 'tests/integration/**/*.test.ts'",
     "test:ui": "node --test 'tests/ui/**/*.test.ts'",
     "test:all": "npm test && npm run test:integration && npm run test:ui",
-    "start": "node src/index.ts",
+    "start": "node bin/bond-app.js start",
     "app:install": "node scripts/app-install.ts"
   },
   "devDependencies": {
