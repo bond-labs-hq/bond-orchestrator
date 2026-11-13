@@ -1798,18 +1798,28 @@ export class Orchestrator {
             return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
           });
           if (waitingList.length > 0) {
-            for (const waiting of waitingList) {
-              await this.dockerClient.exec(run.container_name, ['herdr', 'pane', 'send-text', waiting.pane_id!, `${text}\n`], 'runner', 5000);
-              try {
-                await this.dockerClient.exec(
-                  run.container_name,
-                  ['herdr', 'pane', 'report-agent', '--source', 'cli', '--agent', waiting.agent || 'pi', '--state', 'working', waiting.pane_id!],
-                  'runner',
-                  5000
-                );
-              } catch {
-                // ignore
+            const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
+              if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+                return true;
               }
+              const cleanCwd = a.cwd?.replace(/\/+$/, '');
+              if (cleanCwd === '/workspace/hub') return true;
+              if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+              return false;
+            };
+
+            // M-4: deliver only to the single agent that is waiting (leader first if multiple)
+            const target = waitingList.find(isLeader) || waitingList[0];
+            await this.dockerClient.exec(run.container_name, ['herdr', 'pane', 'send-text', target.pane_id!, `${text}\n`], 'runner', 5000);
+            try {
+              await this.dockerClient.exec(
+                run.container_name,
+                ['herdr', 'pane', 'report-agent', '--source', 'cli', '--agent', target.agent || 'pi', '--state', 'working', target.pane_id!],
+                'runner',
+                5000
+              );
+            } catch {
+              // ignore
             }
             deliveredToPane = true;
           }

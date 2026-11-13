@@ -534,12 +534,18 @@ export class HubSession {
       `3. Coordinate repo agents via 'bond team status' and 'bond team collect', and report progress to the user here.`,
     ].join('\n\n');
 
-    // Write prompt file outside the hub repo so the git worktree stays clean
+    // Write prompt file outside the hub repo so the git worktree stays clean (M-2: literal via stdin, never heredoc)
     const promptPath = '/home/runner/.bond/orchestrator-prompt.txt';
-    await this.runner([
-      'sh', '-c',
-      `mkdir -p /home/runner/.bond && cat > ${promptPath} << 'EOF'\n${promptText}\nEOF`
-    ], 15_000);
+    const writeRes = await this.docker.injectStdin(
+      this.ctr,
+      ['sh', '-c', 'mkdir -p /home/runner/.bond && exec cat > /home/runner/.bond/orchestrator-prompt.txt'],
+      promptText,
+      'runner',
+      15_000
+    );
+    if (writeRes.exitCode !== 0) {
+      throw new HubMountError(`Failed to write orchestrator prompt file: ${writeRes.stderr || writeRes.stdout}`);
+    }
 
     // Start pi orchestrator agent in the top pane (replacing the launcher shell)
     const agentCmd = ticket.agent === 'pi' || !ticket.agent ? 'pi' : ticket.agent;
@@ -599,9 +605,12 @@ export class HubSession {
       await new Promise((r) => setTimeout(r, pollMs));
     }
     if (!opened) {
-      // Fallback in case agent took longer or didn't run bond team
-      const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 HERDR_ENV=1 HERDR_PANE_ID=${shq(pane)} bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
-      await this.runner(['sh', '-c', fallbackCmd], 60_000);
+      // Re-check teamOpen immediately before running fallback to prevent race (M-3)
+      if (!(await this.teamOpen(branch, repos.length))) {
+        // Fallback in case agent took longer or didn't run bond team
+        const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 HERDR_ENV=1 HERDR_PANE_ID=${shq(pane)} bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
+        await this.runner(['sh', '-c', fallbackCmd], 60_000);
+      }
     }
 
     for (const r of agents.keys()) await this.restoreDefaultAgent(r.path);

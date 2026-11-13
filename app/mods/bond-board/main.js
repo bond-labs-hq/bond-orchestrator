@@ -116,7 +116,7 @@ export default class BondBoard extends View {
       });
       return;
     }
-    if (this.view === "cancel" || this.view === "deliver" || this.view === "approve") return;
+    if (this.view === "cancel" || this.view === "deliver" || this.view === "approve" || this.view === "finish") return;
     if (this.view === "nudge") {
       this.message = TextareaState.new({ placeholder: "qué le dices al agente (llega a su terminal)" });
       return;
@@ -225,6 +225,26 @@ export default class BondBoard extends View {
         }
         await cancelRun(api, p.runId);
         notify({ title: "Run cancelado", body: p.title, level: "info" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  finish(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await finishRun(api, p.runId);
+        notify({ title: "Terminado", body: p.title, level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
@@ -381,19 +401,28 @@ export default class BondBoard extends View {
   finishCard(card, cx) {
     if (!card?.run?.id) return;
     this.busy = true;
-    cx.notify();
-    cx.spawn(async (cx) => {
+    if (cx && typeof cx.notify === "function") cx.notify();
+    const spawnFn = cx && typeof cx.spawn === "function" ? cx.spawn.bind(cx) : (fn) => fn(cx);
+    spawnFn(async (c) => {
       try {
         await finishRun(api, card.run.id);
         setShared(REFRESH_KEY, Date.now());
-        notify("Run marcado como terminado");
-        await this.refresh(cx);
+        notify({ title: "Terminado", body: card.title, level: "success" });
+        if (c && typeof this.refresh === "function") await this.refresh(c);
       } catch (e) {
         this.error = String(e?.message ?? e);
       } finally {
         this.busy = false;
-        cx.notify();
+        if (c && typeof c.notify === "function") c.notify();
+        else if (cx && typeof cx.notify === "function") cx.notify();
       }
+    });
+  }
+
+  openFinish(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 440,
+      props: { view: "finish", runId: card.run.id, title: card.title },
     });
   }
 
@@ -930,7 +959,7 @@ export default class BondBoard extends View {
         el.child(this.button(`session-nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card), true))
       )
       .when(Boolean(card.canFinish), (el) =>
-        el.child(this.button(`session-finish-${card.id}`, "Terminado", "plain", (_e, cx) => this.finishCard(card, cx), true))
+        el.child(this.button(`session-finish-${card.id}`, "Terminado…", "plain", () => this.openFinish(card), true))
       )
       .when(Boolean(card.canApprove), (el) =>
         el.child(this.button(`session-approve-${card.id}`, "Aprobar…", "primary", () => this.openApprove(card), true))
@@ -1135,7 +1164,7 @@ export default class BondBoard extends View {
         el.child(item(`menu-nudge-${card.id}`, "Desbloquear…", "💬", false, () => this.openNudge(card)))
       )
       .when(Boolean(card.canFinish), (el) =>
-        el.child(item(`menu-finish-${card.id}`, "Terminado", "✓", false, (_e, cx) => this.finishCard(card, cx)))
+        el.child(item(`menu-finish-${card.id}`, "Terminado…", "✓", false, () => this.openFinish(card)))
       )
       .when(Boolean(card.canApprove), (el) =>
         el.child(item(`menu-approve-${card.id}`, "Aprobar arreglos…", "✓", false, () => this.openApprove(card)))
@@ -1234,6 +1263,14 @@ export default class BondBoard extends View {
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
         this.button("dlg-confirm", this.busy ? "Cancelando…" : "Cancelar run", "danger", (cx) => this.cancel(cx)),
+      ]);
+    }
+    if (this.view === "finish") {
+      return this.renderDialog(`¿Marcar «${p.title ?? ""}» como terminado?`, [
+        div().text_size(12.5).text_color(t.muted).child("El run pasa a la columna Finished. El contenedor y la sesión siguen vivos para consultar terminales o abrir shells."),
+      ], [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-finish", this.busy ? "Terminando…" : "Marcar como terminado", "primary", (cx) => this.finish(cx)),
       ]);
     }
     if (this.view === "deliver") {

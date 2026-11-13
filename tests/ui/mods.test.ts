@@ -356,6 +356,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'deliver', overlay: 'o1', runId: 'r-run', title: 'Running one', branch: 'feat/x', repo: 'org/api' }, 'deliver', []],
       ['bond-board', { view: 'nudge', overlay: 'o1', runId: 'r-b', title: 'Blocked', reason: 'verification_failed' }, 'nudge', []],
       ['bond-board', { view: 'delete', overlay: 'o1', ticketId: 't-b', title: 'Blocked' }, 'delete', []],
+      ['bond-board', { view: 'finish', overlay: 'o1', runId: 'r-run', title: 'Running one' }, 'finish', []],
       ['bond-board', { view: 'card-menu', overlay: 'o1', cardId: 't-run', card: { id: 't-run', title: 'Running one', canOpen: true, canShell: true, canDeliver: true, canCancel: true, canFinish: true, containerCommand: 'docker exec -it -u runner c bash' } }, 'card-menu', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
       ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
@@ -693,5 +694,21 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // 3. Run space tabs are non-closable (no close-${c.id} rendered for run space)
     assert.match(tabsSrc, /isRunSpace/, 'detects run spaces');
     assert.match(tabsSrc, /!isRun/, 'protects run tabs from closing');
+  });
+
+  it('H-1, M-1, M-5: «Terminado» has confirmation dialog, notify uses object, and no broken (_e, cx) wiring', () => {
+    const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
+
+    // H-1: must not pass (_e, cx) => this.finishCard(card, cx) which left cx undefined
+    assert.strictEqual(boardSrc.includes('(_e, cx) => this.finishCard'), false, 'no broken (_e, cx) wiring for finishCard');
+
+    // M-5: Terminado opens confirmation dialog like other actions
+    assert.match(boardSrc, /openFinish\(card\)/, 'uses openFinish dialog for confirmation');
+    assert.match(boardSrc, /this\.view === "finish"/, 'renders finish dialog view');
+    assert.match(boardSrc, /¿Marcar «\$\{p\.title \?\? ""\}» como terminado\?/, 'dialog has confirmation title');
+
+    // M-1: notify must pass object with title, body, level
+    assert.strictEqual(boardSrc.includes('notify("Run marcado como terminado")'), false, 'notify string literal is gone');
+    assert.match(boardSrc, /notify\(\{\s*title:\s*"Terminado",\s*body:\s*[^,]+,\s*level:\s*"success"\s*\}\)/, 'notify receives {title, body, level}');
   });
 });

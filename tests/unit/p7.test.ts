@@ -467,7 +467,8 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
         ],
       },
     };
-    docker.exec = async (_c: string, cmd: string[]) => {
+    docker.exec = async (_c: string, cmd: string[], user?: string) => {
+      docker.execCalls.push({ command: cmd, user });
       if (cmd.join(' ') === 'herdr agent list') {
         return { stdout: JSON.stringify(agentListResponse), stderr: '', exitCode: 0 };
       }
@@ -554,6 +555,14 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     const bothWaitingRun = runRepo.get(run.id)!;
     assert.strictEqual(bothWaitingRun.state, 'waiting');
     assert.strictEqual(bothWaitingRun.failure_reason, 'Esperando respuesta: hub leader, backend');
+
+    // M-4: nudgeRun sends reply ONLY to the waiting agent (leader first), not broadcasting to all panes
+    docker.execCalls = [];
+    await orchestrator.nudgeRun(run.id, 'Respuesta del usuario');
+    const sendCalls = docker.execCalls.filter((c) => c.command[0] === 'herdr' && c.command[1] === 'pane' && c.command[2] === 'send-text');
+    assert.strictEqual(sendCalls.length, 1, 'sent to exactly one waiting agent pane');
+    assert.strictEqual(sendCalls[0].command[3], 'w1:p1', 'sent to the leader pane w1:p1');
+    assert.strictEqual(sendCalls[0].command[4], 'Respuesta del usuario\n');
   });
 
   it('finishRun & POST /api/v1/runs/:id/finish: marks running or waiting run as finished', async () => {

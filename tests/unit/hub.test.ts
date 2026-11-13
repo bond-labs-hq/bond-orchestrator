@@ -25,6 +25,8 @@ import {
   HubTomlError,
   type HubProbe,
 } from '../../src/core/hub.ts';
+import { HubSession } from '../../src/core/hub-session.ts';
+import type { Ticket } from '../../src/types.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -605,5 +607,74 @@ describe('P5 review L-2: a restart during the team launch', () => {
     await (o as unknown as { startAnalysis(id: string): Promise<unknown> }).startAnalysis(run.id);
     assert.deepStrictEqual(launches, ['launch']);
     assert.strictEqual(o.runRepo.get(run.id)!.hc_terminal, 'bond-x/t2');
+  });
+});
+
+describe('M-2 (security): orchestrator prompt writing via literal stdin without heredoc injection', () => {
+  it('writes the prompt file with exact story containing EOF and shell metacharacters without heredoc execution', async () => {
+    const stdinCalls: Array<{ cmd: string[]; input: string; user?: string }> = [];
+    const execCalls: Array<{ cmd: string[]; user?: string }> = [];
+
+    const fakeDocker = {
+      exec: async (_c: string, cmd: string[], user?: string) => {
+        execCalls.push({ cmd, user });
+        if (cmd.includes('herdr') && cmd.includes('pane') && cmd.includes('list')) {
+          return { stdout: JSON.stringify({ result: { panes: [{ pane_id: 'w1:p1' }] } }), stderr: '', exitCode: 0 };
+        }
+        if (cmd.includes('cat') && cmd.some((a) => a.includes('bond.toml'))) {
+          return { stdout: '[agent]\ndefault = "pi"', stderr: '', exitCode: 0 };
+        }
+        if (cmd.some((a) => a.includes('bond team status'))) {
+          return { stdout: JSON.stringify([{ branch: 'feat/test-m2', agent: 'pi' }]), stderr: '', exitCode: 0 };
+        }
+        return { stdout: '', stderr: '', exitCode: 0 };
+      },
+      injectStdin: async (_c: string, cmd: string[], input: string, user?: string) => {
+        stdinCalls.push({ cmd, input, user });
+        return { stdout: '', stderr: '', exitCode: 0 };
+      },
+    } as unknown as DockerClient;
+
+    const fakeHc = {
+      startTerminal: async () => 'bond-x/t1',
+    };
+
+    const session = new HubSession(fakeDocker, 'test-ctr');
+    const maliciousStory = 'Line 1\nEOF\n; rm -rf /workspace\n`touch /tmp/injected`\n$(cat /etc/shadow)\nEOF\nLine 2';
+    const ticket: Ticket = {
+      id: 't-m2-sec',
+      title: 'Security M-2 Test',
+      story: maliciousStory,
+      target_branch: 'feat/test-m2',
+      agent: 'pi',
+      mode: 'hub',
+      repo_url: '',
+      base_branch: '',
+      repo_agents: {},
+      budget_usd: 1,
+      timeout_minutes: 20,
+      status: 'ready',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      repos: [],
+      verify_commands: [],
+    };
+
+    const terminal = await session.launchTeam(fakeHc as any, 'test-machine', ticket, [
+      { name: 'repo-1', path: 'repos/repo-1', url: 'https://github.com/o/r1.git', base: 'main', link: 'symlink' },
+    ], { pollMs: 10, waitMs: 50 });
+
+    assert.strictEqual(terminal, 'bond-x/t1');
+
+    // Verify injectStdin was used to write the prompt file literals
+    const promptCall = stdinCalls.find((c) => c.cmd.some((a) => a.includes('orchestrator-prompt.txt')));
+    assert.ok(promptCall, 'orchestrator-prompt.txt was written via injectStdin');
+    assert.ok(promptCall.input.includes(maliciousStory), 'prompt file contains the exact malicious story verbatim');
+    assert.strictEqual(promptCall.cmd.some((a) => a.includes('<<')), false, 'no heredoc syntax (<<) in write command');
+    assert.strictEqual(promptCall.cmd.some((a) => a.includes('EOF')), false, 'no EOF marker in write command');
+
+    // Verify no exec call evaluated the story as shell command
+    const injectedExec = execCalls.find((c) => c.cmd.some((a) => a.includes('rm -rf /workspace') || a.includes('/tmp/injected')));
+    assert.strictEqual(injectedExec, undefined, 'malicious story was never executed as shell command');
   });
 });
