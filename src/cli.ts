@@ -209,7 +209,10 @@ export async function queryStatus(opts: StatusOptions): Promise<StatusResult> {
   };
 }
 
-export async function handleStart(args: string[]): Promise<number> {
+export async function handleStart(
+  args: string[],
+  bootstrapFn: (overrides?: any) => Promise<{ server: any; orchestrator: any; port: number }> = bootstrap
+): Promise<number> {
   const overrides: Record<string, any> = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -233,22 +236,67 @@ export async function handleStart(args: string[]): Promise<number> {
     }
   }
 
-  const { server, orchestrator } = await bootstrap(overrides);
-
-  return new Promise<number>((resolve) => {
+  return new Promise<number>((resolve, reject) => {
     let shuttingDown = false;
+    let serverInstance: any = null;
+    let orchestratorInstance: any = null;
+    let bootstrapPromise: Promise<{ server: any; orchestrator: any }> | null = null;
+
+    const cleanupListeners = () => {
+      process.removeListener('SIGINT', sigintHandler);
+      process.removeListener('SIGTERM', sigtermHandler);
+    };
+
     const shutdown = async (sig: string) => {
       if (shuttingDown) return;
       shuttingDown = true;
+      cleanupListeners();
       console.log(`\n[bond-app] Received ${sig}, stopping orchestrator...`);
-      server.close();
-      await orchestrator.stop();
+      if (bootstrapPromise && (!serverInstance || !orchestratorInstance)) {
+        try {
+          const res = await bootstrapPromise;
+          serverInstance = res.server;
+          orchestratorInstance = res.orchestrator;
+        } catch {
+          // ignore bootstrap failure if interrupted by signal
+        }
+      }
+      try {
+        if (serverInstance) {
+          await new Promise<void>((r) => serverInstance.close(() => r()));
+        }
+      } catch (err: any) {
+        console.warn(`[bond-app] Error closing HTTP server: ${err?.message || err}`);
+      }
+      try {
+        if (orchestratorInstance) {
+          await orchestratorInstance.stop();
+        }
+      } catch (err: any) {
+        console.warn(`[bond-app] Error stopping orchestrator: ${err?.message || err}`);
+      }
       console.log('[bond-app] Orchestrator stopped cleanly.');
       resolve(0);
     };
 
-    process.once('SIGINT', () => shutdown('SIGINT'));
-    process.once('SIGTERM', () => shutdown('SIGTERM'));
+    const sigintHandler = () => { void shutdown('SIGINT'); };
+    const sigtermHandler = () => { void shutdown('SIGTERM'); };
+
+    process.once('SIGINT', sigintHandler);
+    process.once('SIGTERM', sigtermHandler);
+
+    bootstrapPromise = bootstrapFn(overrides);
+    bootstrapPromise
+      .then(({ server, orchestrator }) => {
+        serverInstance = server;
+        orchestratorInstance = orchestrator;
+      })
+      .catch((err) => {
+        if (!shuttingDown) {
+          cleanupListeners();
+          reject(err);
+        }
+      });
   });
 }
 

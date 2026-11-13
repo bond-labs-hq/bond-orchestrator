@@ -7,34 +7,37 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { runCli, queryStatus, openHerdrApp, findExecutable, checkHttpHealth } from '../../src/cli.ts';
+import { runCli, queryStatus, openHerdrApp, handleStart, checkHttpHealth } from '../../src/cli.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const pkgVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version as string;
 
-function runBin(args: string[], env: NodeJS.ProcessEnv = process.env): {
-  status: number | null;
-  stdout: string;
-  stderr: string;
-} {
-  const res = spawnSync(process.execPath, [binScript, ...args], {
-    cwd: repoRoot,
-    env: { ...env },
-    encoding: 'utf8',
-    timeout: 30_000,
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const port = (srv.address() as any).port;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
   });
-  return { status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
 describe('bond-app CLI (P8)', () => {
   let tmpDir: string;
+  let testHomeDir: string;
+  let testDataHome: string;
   let testHome: string;
   let testDataDir: string;
 
   before(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-cli-test-'));
+    testHomeDir = path.join(tmpDir, 'user-home');
+    testDataHome = path.join(tmpDir, 'xdg-data');
     testHome = path.join(tmpDir, 'herdr-app-home');
     testDataDir = path.join(tmpDir, 'data-dir');
+    fs.mkdirSync(testHomeDir, { recursive: true });
+    fs.mkdirSync(testDataHome, { recursive: true });
     fs.mkdirSync(testHome, { recursive: true });
     fs.mkdirSync(testDataDir, { recursive: true });
   });
@@ -43,12 +46,35 @@ describe('bond-app CLI (P8)', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  function runBin(args: string[], envOverrides: NodeJS.ProcessEnv = {}): {
+    status: number | null;
+    stdout: string;
+    stderr: string;
+  } {
+    // M4: Always sandbox HOME, XDG_DATA_HOME, HERDR_APP_HOME, and BOND_APP_DATA_DIR
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: testHomeDir,
+      XDG_DATA_HOME: testDataHome,
+      HERDR_APP_HOME: testHome,
+      BOND_APP_DATA_DIR: testDataDir,
+      ...envOverrides,
+    };
+    const res = spawnSync(process.execPath, [binScript, ...args], {
+      cwd: repoRoot,
+      env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr };
+  }
+
   describe('version and help', () => {
-    it('--version, -v, and version output version 0.1.0 with exit 0', () => {
+    it('--version, -v, and version output package version dynamically with exit 0 (L5)', () => {
       for (const flag of ['--version', '-v', 'version']) {
         const res = runBin([flag]);
         assert.strictEqual(res.status, 0, `failed for flag ${flag}: ${res.stderr}`);
-        assert.strictEqual(res.stdout.trim(), '0.1.0');
+        assert.strictEqual(res.stdout.trim(), pkgVersion);
       }
     });
 
@@ -91,7 +117,8 @@ describe('bond-app CLI (P8)', () => {
       assert.ok(fs.existsSync(path.join(installHome, 'themes', 'bond-dark.json')));
     });
 
-    it('removes launcher cleanly with --remove-launcher', () => {
+    it('removes launcher cleanly with --remove-launcher in sandboxed XDG (M4)', () => {
+      // Must run with sandboxed XDG_DATA_HOME so it never touches real user state
       const res = runBin(['install', '--remove-launcher']);
       assert.strictEqual(res.status, 0);
       assert.match(res.stdout, /launcher/);
@@ -150,16 +177,15 @@ describe('bond-app CLI (P8)', () => {
       assert.strictEqual(parsed.url, `http://127.0.0.1:${mockPort}`);
     });
 
-    it('reports stopped with exit 1 when orchestrator port is down (human mode)', () => {
-      // Pick an unused port
-      const unusedPort = 39987;
+    it('reports stopped with exit 1 when orchestrator port is down (human mode, L5 dynamic port)', async () => {
+      const unusedPort = await getFreePort();
       const res = runBin(['status', '--port', String(unusedPort), '--data-dir', testDataDir, '--home', testHome]);
       assert.strictEqual(res.status, 1);
       assert.match(res.stdout, /bond-app: stopped/);
     });
 
-    it('reports stopped with exit 0 and { running: false } when using --json', () => {
-      const unusedPort = 39988;
+    it('reports stopped with exit 0 and { running: false } when using --json (L5 dynamic port)', async () => {
+      const unusedPort = await getFreePort();
       const res = runBin(['status', '--port', String(unusedPort), '--data-dir', testDataDir, '--home', testHome, '--json']);
       assert.strictEqual(res.status, 0);
       const parsed = JSON.parse(res.stdout);
@@ -176,8 +202,7 @@ describe('bond-app CLI (P8)', () => {
     });
 
     it('fails with exit 1 when herdr-app is not on PATH', () => {
-      const emptyPathEnv = { ...process.env, PATH: '/var/empty' };
-      const res = runBin(['open'], emptyPathEnv);
+      const res = runBin(['open'], { PATH: '/var/empty' });
       assert.strictEqual(res.status, 1);
       assert.match(res.stderr, /herdr-app not found on PATH/);
     });
@@ -203,7 +228,7 @@ exit 0
         { mode: 0o755 }
       );
 
-      const res = runBin(['open'], { ...process.env, PATH: `${mockBinDir}:${process.env.PATH}` });
+      const res = runBin(['open'], { PATH: `${mockBinDir}:${process.env.PATH}` });
       assert.strictEqual(res.status, 0, res.stderr);
       assert.match(res.stdout, /opened herdr-app with layout bond/);
 
@@ -244,7 +269,6 @@ exit 0
       );
 
       const res = runBin(['open', '--timeout', '5000'], {
-        ...process.env,
         PATH: `${mockBinDir}:${process.env.PATH}`,
       });
       assert.strictEqual(res.status, 0, res.stderr);
@@ -272,7 +296,6 @@ exit 0
       );
 
       const res = runBin(['open', '--timeout', '600'], {
-        ...process.env,
         PATH: `${mockBinDir}:${process.env.PATH}`,
       });
       assert.strictEqual(res.status, 1);
@@ -280,7 +303,7 @@ exit 0
     });
   });
 
-  describe('bond-app start', () => {
+  describe('bond-app start (unit test with stub bootstrap - M4, L6, L7)', () => {
     it('shows help with start --help', () => {
       const res = runBin(['start', '--help']);
       assert.strictEqual(res.status, 0);
@@ -289,58 +312,83 @@ exit 0
       assert.match(res.stdout, /--data-dir/);
     });
 
-    it('starts orchestrator, responds to health check, and stops cleanly on SIGINT', async () => {
-      const startPort = 39876;
-      const startDataDir = path.join(tmpDir, 'start-test-data');
-      fs.mkdirSync(startDataDir, { recursive: true });
+    it('rejects unknown start options', async () => {
+      await assert.rejects(
+        () => handleStart(['--unknown-flag']),
+        /unknown option '--unknown-flag' for start/
+      );
+    });
 
-      const child = spawn(
-        process.execPath,
-        [binScript, 'start', '--port', String(startPort), '--data-dir', startDataDir],
-        {
-          cwd: repoRoot,
-          env: { ...process.env },
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }
+    it('parses flags, registers signal handlers early, and shuts down cleanly on SIGINT (no Docker required)', async () => {
+      let stoppedServer = false;
+      let stoppedOrchestrator = false;
+      let receivedOverrides: any = null;
+
+      const fakeBootstrap = async (overrides: any) => {
+        receivedOverrides = overrides;
+        const fakeServer = {
+          close(cb?: () => void) {
+            stoppedServer = true;
+            cb?.();
+          },
+        };
+        const fakeOrchestrator = {
+          async stop() {
+            stoppedOrchestrator = true;
+          },
+        };
+        return { server: fakeServer, orchestrator: fakeOrchestrator, port: overrides.port || 3000 };
+      };
+
+      const startDataDir = path.join(tmpDir, 'unit-start-data');
+      const startPromise = handleStart(
+        ['--port', '4567', '--host', '127.0.0.1', '--data-dir', startDataDir],
+        fakeBootstrap
       );
 
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (d) => {
-        stdout += d.toString();
-      });
-      child.stderr.on('data', (d) => {
-        stderr += d.toString();
-      });
+      // Wait a tick for bootstrap to resolve
+      await new Promise((r) => setTimeout(r, 50));
 
-      // Poll until /health responds 200
-      let up = false;
-      const start = Date.now();
-      while (Date.now() - start < 10_000) {
-        await new Promise((r) => setTimeout(r, 200));
-        const check = await checkHttpHealth('127.0.0.1', startPort, 500);
-        if (check.ok) {
-          up = true;
-          break;
-        }
-      }
+      assert.strictEqual(receivedOverrides.port, 4567);
+      assert.strictEqual(receivedOverrides.host, '127.0.0.1');
+      assert.strictEqual(receivedOverrides.dataDir, startDataDir);
 
-      assert.strictEqual(up, true, `Server failed to start within 10s: stdout=${stdout}, stderr=${stderr}`);
+      // Emit SIGINT to test clean graceful shutdown
+      process.emit('SIGINT');
 
-      // Now send SIGINT to simulate Ctrl+C
-      child.kill('SIGINT');
+      const code = await startPromise;
+      assert.strictEqual(code, 0);
+      assert.strictEqual(stoppedServer, true, 'server should have been closed');
+      assert.strictEqual(stoppedOrchestrator, true, 'orchestrator should have been stopped');
+    });
 
-      const exitCode = await new Promise<number | null>((resolve) => {
-        child.on('exit', (code) => resolve(code));
-      });
+    it('handles early SIGINT before bootstrap completes without crashing (L6)', async () => {
+      let stoppedServer = false;
+      let stoppedOrchestrator = false;
 
-      assert.strictEqual(exitCode, 0, `Expected clean exit 0 on SIGINT, got ${exitCode}`);
-      assert.match(stdout, /Orchestrator stopped cleanly/);
+      const slowBootstrap = async () => {
+        await new Promise((r) => setTimeout(r, 100));
+        return {
+          server: { close: (cb?: () => void) => { stoppedServer = true; cb?.(); } },
+          orchestrator: { stop: async () => { stoppedOrchestrator = true; } },
+          port: 3000,
+        };
+      };
+
+      const startPromise = handleStart([], slowBootstrap);
+
+      // Emit SIGINT immediately, before bootstrap finishes
+      process.emit('SIGINT');
+
+      const code = await startPromise;
+      assert.strictEqual(code, 0);
+      assert.strictEqual(stoppedServer, true);
+      assert.strictEqual(stoppedOrchestrator, true);
     });
   });
 
   describe('packaging and global install (criterion 5)', () => {
-    it('packs with npm pack and installs globally into a temporary prefix', () => {
+    it('packs with npm pack and installs globally into a temporary prefix', async () => {
       const packDest = path.join(tmpDir, 'npm-pack-dest');
       fs.mkdirSync(packDest, { recursive: true });
 
@@ -374,13 +422,13 @@ exit 0
       const installedBin = path.join(globalPrefix, 'bin', 'bond-app');
       assert.ok(fs.existsSync(installedBin), `Installed binary does not exist at ${installedBin}`);
 
-      // Run the globally installed binary
+      // Run the globally installed binary - version check is dynamic (L5)
       const verRes = spawnSync(installedBin, ['--version'], {
         encoding: 'utf8',
         timeout: 10_000,
       });
       assert.strictEqual(verRes.status, 0, `Installed binary --version failed: ${verRes.stderr}`);
-      assert.strictEqual(verRes.stdout.trim(), '0.1.0');
+      assert.strictEqual(verRes.stdout.trim(), pkgVersion);
 
       const helpRes = spawnSync(installedBin, ['--help'], {
         encoding: 'utf8',
@@ -392,6 +440,16 @@ exit 0
       assert.match(helpRes.stdout, /install/);
       assert.match(helpRes.stdout, /open/);
       assert.match(helpRes.stdout, /status/);
+
+      // Check status using dynamic port (L5)
+      const unusedPort = await getFreePort();
+      const statusRes = spawnSync(installedBin, ['status', '--port', String(unusedPort), '--json'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      assert.strictEqual(statusRes.status, 0, `status --json failed: ${statusRes.stderr}`);
+      const parsed = JSON.parse(statusRes.stdout);
+      assert.strictEqual(parsed.running, false);
     });
   });
 });

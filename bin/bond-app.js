@@ -1,4 +1,18 @@
 #!/usr/bin/env node
+// Silence ExperimentalWarning for stripTypeScriptTypes in Node >= 22.15
+const origEmit = process.emit;
+process.emit = function (name, data, ...args) {
+  if (
+    name === 'warning' &&
+    typeof data === 'object' &&
+    data &&
+    String(data.message).includes('stripTypeScriptTypes')
+  ) {
+    return false;
+  }
+  return origEmit.apply(process, [name, data, ...args]);
+};
+
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
