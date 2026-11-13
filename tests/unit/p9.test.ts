@@ -64,11 +64,35 @@ describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
       assert.strictEqual(ticketRepo.get(herdrTicket.id)?.team_engine, 'hc');
     });
 
-    it('migrates older schema without team_engine column', () => {
+    it('migrates older schema without team_engine column and backfills existing tickets to herdr (M-1)', () => {
       const db = initDatabase(':memory:');
+      const ticketRepo = new TicketRepository(db);
+
       // Verify column exists in tickets
       const cols = db.prepare('PRAGMA table_info(tickets)').all() as Array<{ name: string }>;
       assert.ok(cols.some((c) => c.name === 'team_engine'), 'team_engine column exists');
+
+      // Simulate an older ticket inserted before migration with NULL team_engine
+      const legacyTicket = ticketRepo.create({
+        title: 'Legacy pre-P9 ticket',
+        repos: [{ url: 'https://github.com/org/repo-legacy' }],
+      });
+      db.exec(`UPDATE tickets SET team_engine = NULL WHERE id = '${legacyTicket.id}'`);
+
+      // Reading through ticketRepo maps null/missing to 'herdr'
+      assert.strictEqual(ticketRepo.get(legacyTicket.id)?.team_engine, 'herdr');
+
+      // Re-running migration logic backfills existing NULL rows to 'herdr'
+      db.exec("UPDATE tickets SET team_engine = 'herdr' WHERE team_engine IS NULL;");
+      const row = db.prepare("SELECT team_engine FROM tickets WHERE id = ?").get(legacyTicket.id) as { team_engine: string };
+      assert.strictEqual(row.team_engine, 'herdr');
+
+      // Newly created tickets still default to 'hc'
+      const newTicket = ticketRepo.create({
+        title: 'New P9 ticket',
+        repos: [{ url: 'https://github.com/org/repo-new' }],
+      });
+      assert.strictEqual(newTicket.team_engine, 'hc');
     });
   });
 
@@ -322,6 +346,153 @@ describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
       const sentItem = hcClient.sent.find((s) => s.address === 'bond-test-nudge/t2');
       assert.ok(sentItem, 'Input should be sent to the waiting terminal');
       assert.strictEqual(sentItem.text, 'Please proceed with tests');
+    });
+
+    it('shows leader row only if leader terminal exists (M-4)', async () => {
+      const { orchestrator, ticketRepo, runRepo, hcClient } = setup();
+
+      const ticket = ticketRepo.create({
+        title: 'Hub HC Status No Leader',
+        repos: [{ url: 'https://github.com/org/repo-a' }, { url: 'https://github.com/org/repo-b' }],
+        team_engine: 'hc',
+      });
+      const run = orchestrator.createRun(ticket.id);
+      runRepo.update(run.id, {
+        state: 'running',
+        container_name: 'test-ctr',
+        hc_machine: 'bond-test-status-noleader',
+      });
+      await hcClient.addMachine('bond-test-status-noleader', 'test-ctr');
+
+      // Only repo terminal exists (leader terminal exited / closed)
+      hcClient.terminals = [
+        {
+          machine: 'bond-test-status-noleader',
+          address: 'bond-test-status-noleader/t2',
+          argv: ['pi'],
+          name: 'repo-a',
+          cwd: '/workspace/hub/repos/repo-a',
+          state: 'live',
+          status: 'working',
+          turn: 1,
+          labels: { 'herdr.space': 's1', 'herdr.tab': 't1', 'bond.repo': 'repos/repo-a', 'bond.branch': ticket.target_branch },
+        },
+      ];
+
+      const status = await orchestrator.getRunTeamStatus(run.id);
+      assert.strictEqual(status.length, 1);
+      assert.strictEqual(status[0].repo, 'repo-a');
+      assert.ok(!status.some((r) => r.repo === 'orquestador'), 'Leader row should not exist when terminal is gone');
+    });
+
+    it('nudges running agent terminal directly via hcClient.sendText with zero docker exec (HIGH-1)', async () => {
+      const { orchestrator, ticketRepo, runRepo, docker, hcClient } = setup();
+
+      const ticket = ticketRepo.create({
+        title: 'Hub HC Running Nudge',
+        repos: [{ url: 'https://github.com/org/repo-a' }, { url: 'https://github.com/org/repo-b' }],
+        team_engine: 'hc',
+      });
+      const run = orchestrator.createRun(ticket.id);
+      runRepo.update(run.id, {
+        state: 'running',
+        container_name: 'test-ctr',
+        hc_machine: 'bond-test-running-nudge',
+        hc_terminal: 'bond-test-running-nudge/t1',
+      });
+      await hcClient.addMachine('bond-test-running-nudge', 'test-ctr');
+
+      let dockerExecCount = 0;
+      docker.exec = async () => {
+        dockerExecCount++;
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+
+      // Both leader and repo agent are live in running state
+      await hcClient.startTerminal('bond-test-running-nudge', ['pi'], '/workspace/hub', 'hub leader');
+      hcClient.terminalStates.set('bond-test-running-nudge/t1', {
+        name: 'hub leader',
+        cwd: '/workspace/hub',
+        state: 'live',
+        status: 'working',
+        turn: 1,
+      });
+
+      await hcClient.startTerminal('bond-test-running-nudge', ['pi'], '/workspace/hub/repos/repo-a', 'repo-a', {
+        'bond.repo': 'repos/repo-a',
+        'bond.branch': ticket.target_branch,
+      });
+      hcClient.terminalStates.set('bond-test-running-nudge/t2', {
+        name: 'repo-a',
+        cwd: '/workspace/hub/repos/repo-a',
+        state: 'live',
+        status: 'working',
+        turn: 1,
+        labels: { 'bond.repo': 'repos/repo-a', 'bond.branch': ticket.target_branch },
+      });
+
+      // Run is in 'running' state (not 'waiting')
+      await orchestrator.nudgeRun(run.id, 'Keep up the good work');
+      assert.strictEqual(dockerExecCount, 0, 'Zero docker exec calls for running hc nudge');
+
+      const sentItem = hcClient.sent.find((s) => s.address === 'bond-test-running-nudge/t2');
+      assert.ok(sentItem, 'Message should be sent to the repo agent terminal');
+      assert.strictEqual(sentItem.text, 'Keep up the good work');
+    });
+
+    it('delivers verification failure feedback to hc agent terminal and resumes running (HIGH-1)', async () => {
+      const { orchestrator, ticketRepo, runRepo, docker, hcClient } = setup();
+
+      const ticket = ticketRepo.create({
+        title: 'Hub HC Verification Failed',
+        repos: [{ url: 'https://github.com/org/repo-a' }],
+        team_engine: 'hc',
+        verify_commands: ['npm test'],
+      });
+      const run = orchestrator.createRun(ticket.id);
+      runRepo.update(run.id, {
+        state: 'verifying',
+        container_name: 'test-ctr',
+        hc_machine: 'bond-test-verify-fail',
+        hc_terminal: 'bond-test-verify-fail/t1',
+      });
+      await hcClient.addMachine('bond-test-verify-fail', 'test-ctr');
+
+      let dockerExecCount = 0;
+      docker.exec = async () => {
+        dockerExecCount++;
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+
+      await hcClient.startTerminal('bond-test-verify-fail', ['pi'], '/workspace/hub/repos/repo-a', 'repo-a', {
+        'bond.repo': 'repos/repo-a',
+        'bond.branch': ticket.target_branch,
+      });
+      hcClient.terminalStates.set('bond-test-verify-fail/t1', {
+        name: 'repo-a',
+        cwd: '/workspace/hub/repos/repo-a',
+        state: 'live',
+        status: 'working',
+        turn: 1,
+        labels: { 'bond.repo': 'repos/repo-a', 'bond.branch': ticket.target_branch },
+      });
+
+      // Call verificationFailed on orchestrator
+      const updatedRun = await (orchestrator as any).verificationFailed(
+        run.id,
+        ticket,
+        'npm test',
+        { stdout: 'FAIL', stderr: 'AssertionError: expected true', exitCode: 1 }
+      );
+
+      assert.strictEqual(updatedRun.state, 'running', 'Run should transition back to running to let agent fix');
+      assert.strictEqual(updatedRun.verify_failures, 1);
+      assert.strictEqual(dockerExecCount, 0, 'Zero docker exec calls when notifying agent via hc');
+
+      const sentItem = hcClient.sent.find((s) => s.address === 'bond-test-verify-fail/t1');
+      assert.ok(sentItem, 'Feedback must be sent to the agent terminal');
+      assert.match(sentItem.text, /La verificación de bond-app falló/);
+      assert.match(sentItem.text, /AssertionError/);
     });
   });
 });

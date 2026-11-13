@@ -212,6 +212,15 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(r.ok, true);
     assert.strictEqual(r.body.hub_url, 'https://github.com/org/hub.git');
     assert.strictEqual(r.body.hub_base, 'develop');
+
+    assert.deepStrictEqual(board.TEAM_ENGINES, [
+      { id: 'hc', label: 'Paneles nativos (hc)' },
+      { id: 'herdr', label: 'TUI clásica (herdr)' },
+    ]);
+    const rHc = board.validateNewTicket({ ...base, mode: 'hub', hub: 'https://github.com/org/hub.git', team_engine: 'hc' });
+    assert.strictEqual(rHc.body.team_engine, 'hc');
+    const rHerdr = board.validateNewTicket({ ...base, mode: 'hub', hub: 'https://github.com/org/hub.git', team_engine: 'herdr' });
+    assert.strictEqual(rHerdr.body.team_engine, 'herdr');
   });
 
   it('rejects a bad ticket with a message per field (negative)', () => {

@@ -397,7 +397,7 @@ export class TicketRepository {
       model: row.model ? String(row.model) : undefined,
       prompt: row.prompt ? String(row.prompt) : undefined,
       verify_commands: parseVerifyCommands(row.verify_commands),
-      team_engine: (row.team_engine === 'herdr' ? 'herdr' : 'hc') as 'hc' | 'herdr',
+      team_engine: (row.team_engine === 'hc' ? 'hc' : 'herdr') as 'hc' | 'herdr',
       status: row.status as RunState,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),

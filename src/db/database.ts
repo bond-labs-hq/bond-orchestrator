@@ -155,8 +155,16 @@ export function initDatabase(dbPath: string): DatabaseSync {
   }
   // P5: a ticket points at an existing hub or lists its repos. Old one-repo tickets keep
   // `repos` NULL and read as a list of one (repo_url, base_branch): nothing to rewrite.
-  for (const col of ['hub_url', 'hub_base', 'repos', 'repo_agents', 'issue_url', 'story', 'team_engine']) {
+  for (const col of ['hub_url', 'hub_base', 'repos', 'repo_agents', 'issue_url', 'story']) {
     if (!ticketCols.some((c) => c.name === col)) db.exec(`ALTER TABLE tickets ADD COLUMN ${col} TEXT;`);
+  }
+  // P9: team_engine ('hc' | 'herdr'). Existing tickets are backfilled to 'herdr' (legacy TUI mode);
+  // only new tickets default to 'hc'.
+  if (!ticketCols.some((c) => c.name === 'team_engine')) {
+    db.exec("ALTER TABLE tickets ADD COLUMN team_engine TEXT DEFAULT 'hc';");
+    db.exec("UPDATE tickets SET team_engine = 'herdr';");
+  } else {
+    db.exec("UPDATE tickets SET team_engine = 'herdr' WHERE team_engine IS NULL;");
   }
 
   return db;

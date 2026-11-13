@@ -1201,10 +1201,11 @@ export class Orchestrator {
           return false;
         };
 
+        const rows: TeamStatusRow[] = [];
         const leader = terminals.find(isLeader);
-        let leaderState = 'trabajando';
-        let leaderStatus = 'working';
         if (leader) {
+          let leaderState = 'trabajando';
+          let leaderStatus = 'working';
           if (leader.status === 'blocked') {
             leaderState = 'bloqueado';
             leaderStatus = 'blocked';
@@ -1218,25 +1219,25 @@ export class Orchestrator {
             leaderState = 'trabajando';
             leaderStatus = leader.status || 'working';
           }
-        }
 
-        const leaderRow: TeamStatusRow = {
-          branch: ticket?.target_branch || '',
-          path: '/workspace/hub',
-          repo: 'orquestador',
-          state: leaderState,
-          ahead: 0,
-          files: [],
-          dirty: 0,
-          integrated: false,
-          agent: {
-            name: 'hub leader',
-            kind: ticket?.agent || 'pi',
-            status: leaderStatus,
-            pane: leader?.address || `${machine}/t1`,
-            terminal: leader?.address || `${machine}/t1`,
-          },
-        };
+          rows.push({
+            branch: ticket?.target_branch || '',
+            path: '/workspace/hub',
+            repo: 'orquestador',
+            state: leaderState,
+            ahead: 0,
+            files: [],
+            dirty: 0,
+            integrated: false,
+            agent: {
+              name: 'hub leader',
+              kind: ticket?.agent || 'pi',
+              status: leaderStatus,
+              pane: leader.address || `${machine}/t1`,
+              terminal: leader.address || `${machine}/t1`,
+            },
+          });
+        }
 
         const repoRows: TeamStatusRow[] = terminals
           .filter((t) => !isLeader(t))
@@ -1266,7 +1267,7 @@ export class Orchestrator {
             };
           });
 
-        return [leaderRow, ...repoRows];
+        return [...rows, ...repoRows];
       } catch {
         return [];
       }
@@ -2005,9 +2006,35 @@ export class Orchestrator {
 
   /** `bond team prompt <branch> <text>` to every agent of the hub run's branch. */
   private async messageTeam(run: Run, ticket: Ticket, text: string): Promise<void> {
+    if (ticket.team_engine !== 'herdr') {
+      const machine = run.hc_machine || machineNameForRun(run.id);
+      try {
+        const terminals = await this.hcClient.getMachineTerminals(machine);
+        const branchTerminals = terminals.filter(
+          (t) => t.state === 'live' && t.labels?.['bond.branch'] === ticket.target_branch && t.address
+        );
+        if (branchTerminals.length > 0) {
+          for (const term of branchTerminals) {
+            await this.hcClient.sendText(term.address!, text);
+          }
+          return;
+        }
+        const leader = terminals.find(
+          (t) => t.state === 'live' && (t.name === 'hub-leader' || t.name === 'hub leader' || t.address?.endsWith('/t1')) && t.address
+        );
+        if (leader) {
+          await this.hcClient.sendText(leader.address!, text);
+          return;
+        }
+      } catch {
+        // Fall back to bond team prompt with BOND_TEAM_ENGINE=hc below
+      }
+    }
+
+    const engineEnv = ticket.team_engine && ticket.team_engine !== 'herdr' ? 'BOND_TEAM_ENGINE=hc ' : '';
     const res = await this.hubSessionOf(run).runner(
       // Review L3: bond team prompt has no end of options; a message never starts with '-'.
-      ['sh', '-c', `cd ${HUB_DIR} && exec bond team prompt "$@" </dev/null`, '--', ticket.target_branch, text.startsWith('-') ? `Mensaje: ${text}` : text, '--no-record'],
+      ['sh', '-c', `cd ${HUB_DIR} && exec ${engineEnv}bond team prompt "$@" </dev/null`, '--', ticket.target_branch, text.startsWith('-') ? `Mensaje: ${text}` : text, '--no-record'],
       60_000
     );
     if (res.exitCode !== 0) {

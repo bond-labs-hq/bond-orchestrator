@@ -24,7 +24,7 @@ import { api, hcGet, apiUrl } from "./api.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
-  columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES,
+  columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
 } from "./model.js";
 import { stateColor, UI } from "./brand.js";
 
@@ -125,6 +125,7 @@ export default class BondBoard extends View {
     if (this.view === "create") {
       this.mode = "repo";
       this.agent = "pi";
+      this.team_engine = "hc";
       this.errors = {};
       this.fields = {
         title: InputState.new({ placeholder: "título del ticket" }),
@@ -322,7 +323,7 @@ export default class BondBoard extends View {
     const v = (k) => this.fields[k].value();
     const check = validateNewTicket({
       title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
-      base: v("base"), agent: this.agent, budget: v("budget"), timeout: v("timeout"),
+      base: v("base"), agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
       description: v("description"), prompt: v("prompt"), verify: v("verify"),
     });
     this.errors = check.errors;
@@ -1085,6 +1086,8 @@ export default class BondBoard extends View {
         .child(div().w(90).child(this.field("Timeout min", input("timeout"), e.timeout))),
       this.field("Agente", h_flex().gap(6).flex_wrap()
         .children(AGENTS.map((a) => this.choice(`agent-${a}`, a, this.agent === a, () => { this.agent = a; }))), e.agent),
+      this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
+        .children(TEAM_ENGINES.map((e) => this.choice(`engine-${e.id}`, e.label, this.team_engine === e.id, () => { this.team_engine = e.id; }))), null),
       this.field("Descripción", area("description", 56), null),
       this.field("Encargo al agente", area("prompt", 56), null),
       this.field("Verificación", area("verify", 44), e.verify),

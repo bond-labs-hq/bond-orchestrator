@@ -319,6 +319,10 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
 
     // Leader terminal takes input via hcClient.sendText
     await o.hcClient.sendText(done.hc_terminal, 'echo native-terminal-ok\n');
+
+    // HIGH-1: deliver a message to the hc hub team in running state with real pi agent
+    const nudged = await o.nudgeRun(done.id, 'mensaje e2e al equipo en marcha');
+    assert.strictEqual(nudged.state, 'running');
   });
 
   it('criterion 2: a ticket with a list of two repos creates the hub and reaches the same point', async () => {

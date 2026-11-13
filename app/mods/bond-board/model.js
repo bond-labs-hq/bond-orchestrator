@@ -360,6 +360,12 @@ export const TICKET_MODES = [
   { id: "hub", label: "Hub existente" },
 ];
 
+/** Team terminal engine for hub tickets (P9). */
+export const TEAM_ENGINES = [
+  { id: "hc", label: "Paneles nativos (hc)" },
+  { id: "herdr", label: "TUI clásica (herdr)" },
+];
+
 /** At most this many repos in a list (the orchestrator's MAX_TICKET_REPOS). */
 export const MAX_REPOS = 8;
 
@@ -387,6 +393,9 @@ export function validateNewTicket(form) {
   if (base && !BRANCH.test(base)) errors.base = "Rama no válida";
 
   const body = { title, agent };
+  if (f.team_engine) {
+    body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";
+  }
   if (mode === "repo") {
     const url = String(f.repo ?? "").trim();
     if (!GITHUB_URL.test(url)) errors.repo = "URL de GitHub: https://github.com/org/repo";
