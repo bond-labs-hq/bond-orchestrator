@@ -4,12 +4,12 @@ import { HcClient, viaCommandFor } from '../../src/runner/hc-client.ts';
 export class FakeHcClient extends HcClient {
   machines = new Set<string>();
   machineTargets = new Map<string, string>();
-  terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string }> = [];
+  terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string; name?: string; labels?: Record<string, string> }> = [];
   removed: string[] = [];
   added: string[] = [];
   sent: Array<{ address: string; text: string }> = [];
   /** P4: what `hc get` says per terminal address (default: live, no status). */
-  terminalStates = new Map<string, { state: string | null; status: string | null; exit_code: number | null; turn?: number }>();
+  terminalStates = new Map<string, { state?: string | null; status?: string | null; exit_code?: number | null; turn?: number; name?: string; cwd?: string; labels?: Record<string, string>; agent?: string }>();
 
   constructor() {
     super('hc-fake-never-run', async () => {
@@ -26,12 +26,36 @@ export class FakeHcClient extends HcClient {
 
   override async getTerminal(address: string) {
     const s = this.terminalStates.get(address);
+    const term = this.terminals.find((t) => t.address === address);
     return {
+      address,
+      name: s?.name ?? term?.name,
+      cwd: s?.cwd ?? term?.cwd,
       state: s?.state ?? 'live',
       status: s?.status ?? null,
       exit_code: s?.exit_code ?? null,
       turn: s?.turn ?? 0,
+      labels: s?.labels ?? term?.labels ?? {},
+      agent: s?.agent ?? term?.name,
     };
+  }
+
+  override async listTerminals(machine?: string) {
+    const all = this.terminals.map((t) => ({
+      address: t.address,
+      name: t.name,
+      cwd: t.cwd,
+      state: this.terminalStates.get(t.address)?.state ?? 'live',
+      turn: this.terminalStates.get(t.address)?.turn ?? 0,
+    }));
+    if (!machine) return all;
+    const prefix = `${machine}/`;
+    return all.filter((t) => t.address.startsWith(prefix) || t.address === machine);
+  }
+
+  override async getMachineTerminals(machine: string) {
+    const listed = await this.listTerminals(machine);
+    return Promise.all(listed.map((t) => this.getTerminal(t.address)));
   }
 
   override async sendText(address: string, text: string): Promise<void> {
@@ -66,7 +90,7 @@ export class FakeHcClient extends HcClient {
   ): Promise<string> {
     if (!this.machines.has(machine)) throw new Error(`unknown machine ${machine}`);
     const address = `${machine}/t${this.terminals.filter((t) => t.machine === machine).length + 1}`;
-    this.terminals.push({ machine, argv, cwd, address });
+    this.terminals.push({ machine, argv, cwd, address, name, labels });
     return address;
   }
 

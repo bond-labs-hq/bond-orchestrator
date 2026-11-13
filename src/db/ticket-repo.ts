@@ -202,9 +202,11 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, repo_agents, issue_url, story, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        hub_url, hub_base, repos, repo_agents, issue_url, story, team_engine, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+
+    const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
 
     stmt.run(
       id,
@@ -225,6 +227,7 @@ export class TicketRepository {
       Object.keys(repoAgents).length ? JSON.stringify(repoAgents) : null,
       input.issue_url ? String(input.issue_url).trim() : null,
       input.story || null,
+      teamEngine,
       status,
       now,
       now
@@ -330,7 +333,7 @@ export class TicketRepository {
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
         verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
-        issue_url = ?, story = ?, status = ?, updated_at = ?
+        issue_url = ?, story = ?, team_engine = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
 
@@ -352,6 +355,7 @@ export class TicketRepository {
       Object.keys(repoAgents).length ? JSON.stringify(repoAgents) : null,
       merged.issue_url ? String(merged.issue_url).trim() : null,
       merged.story || null,
+      merged.team_engine === 'herdr' ? 'herdr' : 'hc',
       merged.status,
       merged.updated_at,
       id
@@ -393,6 +397,7 @@ export class TicketRepository {
       model: row.model ? String(row.model) : undefined,
       prompt: row.prompt ? String(row.prompt) : undefined,
       verify_commands: parseVerifyCommands(row.verify_commands),
+      team_engine: (row.team_engine === 'herdr' ? 'herdr' : 'hc') as 'hc' | 'herdr',
       status: row.status as RunState,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),

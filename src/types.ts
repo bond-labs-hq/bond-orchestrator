@@ -91,6 +91,8 @@ export interface Ticket {
   prompt?: string;
   /** P4: shell commands run in the clone (as `runner`) before the push; all must pass. */
   verify_commands: string[];
+  /** P9: engine for bond team inside run container: 'hc' (default, native panes) or 'herdr' (TUI mode). */
+  team_engine?: 'hc' | 'herdr';
   status: RunState;
   created_at: string;
   updated_at: string;
@@ -117,6 +119,8 @@ export interface CreateTicketInput {
   model?: string;
   prompt?: string;
   verify_commands?: string[];
+  /** P9: engine for bond team inside run container: 'hc' (default) or 'herdr'. */
+  team_engine?: 'hc' | 'herdr';
 }
 
 export function validateVerifyCommands(value: unknown): value is string[] {
@@ -328,6 +332,7 @@ export interface TeamStatusRow {
     status?: string;
     question?: string;
     pane?: string;
+    terminal?: string;
     notice?: boolean;
   };
 }

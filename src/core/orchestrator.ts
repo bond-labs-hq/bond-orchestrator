@@ -765,47 +765,91 @@ export class Orchestrator {
       let waitingAgentName: string | null = null;
 
       if (ticket.mode === 'hub') {
-        if (!r.container_name) continue;
-        try {
-          const res = await this.dockerClient.exec(r.container_name, ['herdr', 'agent', 'list'], 'runner', 5000);
-          if (res.exitCode === 0) {
-            const data = JSON.parse(res.stdout);
-            const agents = (data.result?.agents || []) as Array<{
-              name?: string;
-              agent?: string;
-              agent_status?: string;
-              completion_seq?: number;
-              cwd?: string;
-              pane_id?: string;
-              question?: unknown;
-            }>;
-            const anyWorking = agents.some((a) => a.agent_status === 'working');
+        if (ticket.team_engine === 'herdr') {
+          if (!r.container_name) continue;
+          try {
+            const res = await this.dockerClient.exec(r.container_name, ['herdr', 'agent', 'list'], 'runner', 5000);
+            if (res.exitCode === 0) {
+              const data = JSON.parse(res.stdout);
+              const agents = (data.result?.agents || []) as Array<{
+                name?: string;
+                agent?: string;
+                agent_status?: string;
+                completion_seq?: number;
+                cwd?: string;
+                pane_id?: string;
+                question?: unknown;
+              }>;
+              const anyWorking = agents.some((a) => a.agent_status === 'working');
+              if (anyWorking) {
+                isBlocked = false;
+              } else if (agents.length > 0) {
+                const isWaiting = (a: { agent_status?: string; completion_seq?: number; question?: unknown }) => {
+                  if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
+                  if (a.question) return true;
+                  const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
+                  return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
+                };
+                const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
+                  if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+                    return true;
+                  }
+                  const cleanCwd = a.cwd?.replace(/\/+$/, '');
+                  if (cleanCwd === '/workspace/hub') return true;
+                  if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+                  return false;
+                };
+                const waiting = agents.filter(isWaiting);
+                const leader = agents.find(isLeader);
+                const leaderWaiting = Boolean(leader && isWaiting(leader));
+
+                // P7 criterion 9: with any agent working, the run is Running; if all agents wait, Waiting
+                // (the orchestrator asks the user, or is idle after a turn and each repo agent is idle/done/blocked).
+                const activeAgents = agents.filter(
+                  (a) => (a.completion_seq || 0) > 0 || a.agent_status === 'blocked' || a.agent_status === 'waiting' || Boolean(a.question)
+                );
+                if (
+                  waiting.length > 0 &&
+                  (leaderWaiting || waiting.length === activeAgents.length)
+                ) {
+                  isBlocked = true;
+                  waitingAgentName = waiting
+                    .map((a) => (isLeader(a) ? 'hub leader' : (a.name || a.agent || 'agente')))
+                    .join(', ');
+                }
+              }
+            }
+          } catch {
+            continue;
+          }
+        } else {
+          // P9: HC engine - query hcClient directly with NO docker exec
+          const machine = r.hc_machine || machineNameForRun(r.id);
+          try {
+            const terminals = await this.hcClient.getMachineTerminals(machine);
+            const live = terminals.filter((t) => t.state === 'live');
+            const anyWorking = live.some((t) => t.status === 'working');
             if (anyWorking) {
               isBlocked = false;
-            } else if (agents.length > 0) {
-              const isWaiting = (a: { agent_status?: string; completion_seq?: number; question?: unknown }) => {
-                if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
-                if (a.question) return true;
-                const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
-                return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
+            } else if (live.length > 0) {
+              const isWaiting = (t: { status: string | null; turn?: number }) => {
+                if (t.status === 'blocked' || t.status === 'waiting') return true;
+                return (t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0;
               };
-              const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-                if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+              const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
+                if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
                   return true;
                 }
-                const cleanCwd = a.cwd?.replace(/\/+$/, '');
+                const cleanCwd = t.cwd?.replace(/\/+$/, '');
                 if (cleanCwd === '/workspace/hub') return true;
-                if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+                if (t.address?.endsWith('/t1')) return true;
                 return false;
               };
-              const waiting = agents.filter(isWaiting);
-              const leader = agents.find(isLeader);
+              const waiting = live.filter(isWaiting);
+              const leader = live.find(isLeader);
               const leaderWaiting = Boolean(leader && isWaiting(leader));
-
-              // P7 criterion 9: with any agent working, the run is Running; if all agents wait, Waiting
-              // (the orchestrator asks the user, or is idle after a turn and each repo agent is idle/done/blocked).
-              const activeAgents = agents.filter(
-                (a) => (a.completion_seq || 0) > 0 || a.agent_status === 'blocked' || a.agent_status === 'waiting' || Boolean(a.question)
+              const activeAgents = live.filter(
+                (t) => (t.turn ?? 0) > 0 || t.status === 'blocked' || t.status === 'waiting' || t.status === 'working'
               );
               if (
                 waiting.length > 0 &&
@@ -813,13 +857,13 @@ export class Orchestrator {
               ) {
                 isBlocked = true;
                 waitingAgentName = waiting
-                  .map((a) => (isLeader(a) ? 'hub leader' : (a.name || a.agent || 'agente')))
+                  .map((t) => (isLeader(t) ? 'hub leader' : (t.labels?.['bond.repo']?.replace(/^repos\//, '') || t.name || 'agente')))
                   .join(', ');
               }
             }
+          } catch {
+            continue;
           }
-        } catch {
-          continue;
         }
       } else {
         if (!r.hc_terminal) continue;
@@ -1140,6 +1184,93 @@ export class Orchestrator {
 
     const ticket = this.ticketRepo.get(run.ticket_id);
     const isHub = ticket?.mode === 'hub';
+
+    // P9: HC engine - get status directly from hc, NO docker exec
+    if (isHub && ticket?.team_engine !== 'herdr') {
+      try {
+        const machine = run.hc_machine || machineNameForRun(run.id);
+        const terminals = await this.hcClient.getMachineTerminals(machine);
+
+        const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
+          if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
+            return true;
+          }
+          const cleanCwd = t.cwd?.replace(/\/+$/, '');
+          if (cleanCwd === '/workspace/hub') return true;
+          if (t.address?.endsWith('/t1')) return true;
+          return false;
+        };
+
+        const leader = terminals.find(isLeader);
+        let leaderState = 'trabajando';
+        let leaderStatus = 'working';
+        if (leader) {
+          if (leader.status === 'blocked') {
+            leaderState = 'bloqueado';
+            leaderStatus = 'blocked';
+          } else if ((leader.status === 'idle' || leader.status === 'done') && (leader.turn ?? 0) > 0) {
+            leaderState = 'bloqueado';
+            leaderStatus = 'idle-waiting';
+          } else if (leader.status === 'working') {
+            leaderState = 'trabajando';
+            leaderStatus = 'working';
+          } else {
+            leaderState = 'trabajando';
+            leaderStatus = leader.status || 'working';
+          }
+        }
+
+        const leaderRow: TeamStatusRow = {
+          branch: ticket?.target_branch || '',
+          path: '/workspace/hub',
+          repo: 'orquestador',
+          state: leaderState,
+          ahead: 0,
+          files: [],
+          dirty: 0,
+          integrated: false,
+          agent: {
+            name: 'hub leader',
+            kind: ticket?.agent || 'pi',
+            status: leaderStatus,
+            pane: leader?.address || `${machine}/t1`,
+            terminal: leader?.address || `${machine}/t1`,
+          },
+        };
+
+        const repoRows: TeamStatusRow[] = terminals
+          .filter((t) => !isLeader(t))
+          .map((t) => {
+            const repoName = t.labels?.['bond.repo']?.replace(/^repos\//, '') || t.name || 'agente';
+            const branch = t.labels?.['bond.branch'] || ticket?.target_branch || '';
+            let state = 'trabajando';
+            if (t.status === 'blocked') state = 'bloqueado';
+            else if ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0) state = 'lista';
+            else if (t.status === 'working') state = 'trabajando';
+            return {
+              branch,
+              path: t.cwd || '',
+              repo: repoName,
+              state,
+              ahead: 0,
+              files: [],
+              dirty: 0,
+              integrated: false,
+              agent: {
+                name: t.name || repoName,
+                kind: t.agent || ticket?.agent || 'pi',
+                status: t.status || 'unknown',
+                pane: t.address,
+                terminal: t.address,
+              },
+            };
+          });
+
+        return [leaderRow, ...repoRows];
+      } catch {
+        return [];
+      }
+    }
 
     try {
       const teamStatusPromise = this.dockerClient
@@ -1698,7 +1829,7 @@ export class Orchestrator {
         } catch {
           live = false;
         }
-        reused = live && (await session.teamOpen(ticket.target_branch, analysis.repos.length));
+        reused = live && (await session.teamOpen(ticket.target_branch, analysis.repos.length, ticket.team_engine || 'hc'));
       }
       if (!reused) {
         const terminal = await session.launchTeam(this.hcClient, run.hc_machine!, ticket, analysis.repos, {
@@ -1779,53 +1910,84 @@ export class Orchestrator {
     // directly to that agent's pane instead of broadcasting bond team prompt (which rejects
     // while any agent is waiting).
     let deliveredToPane = false;
-    if (run.state === 'waiting' && run.container_name) {
-      try {
-        const listRes = await this.dockerClient.exec(run.container_name, ['herdr', 'agent', 'list'], 'runner', 5000);
-        if (listRes.exitCode === 0) {
-          const data = JSON.parse(listRes.stdout);
-          const agents = (data.result?.agents || []) as Array<{
-            pane_id?: string;
-            agent_status?: string;
-            agent?: string;
-            completion_seq?: number;
-          }>;
-          const waitingList = agents.filter((a) => {
-            if (!a.pane_id) return false;
-            if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
-            if ((a as any).question) return true;
-            const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
-            return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
-          });
-          if (waitingList.length > 0) {
-            const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-              if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
-                return true;
-              }
-              const cleanCwd = a.cwd?.replace(/\/+$/, '');
-              if (cleanCwd === '/workspace/hub') return true;
-              if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
-              return false;
-            };
-
-            // M-4: deliver only to the single agent that is waiting (leader first if multiple)
-            const target = waitingList.find(isLeader) || waitingList[0];
-            await this.dockerClient.exec(run.container_name, ['herdr', 'pane', 'send-text', target.pane_id!, `${text}\n`], 'runner', 5000);
-            try {
-              await this.dockerClient.exec(
-                run.container_name,
-                ['herdr', 'pane', 'report-agent', '--source', 'cli', '--agent', target.agent || 'pi', '--state', 'working', target.pane_id!],
-                'runner',
-                5000
-              );
-            } catch {
-              // ignore
+    if (run.state === 'waiting') {
+      if (ticket.team_engine !== 'herdr') {
+        const machine = run.hc_machine || machineNameForRun(run.id);
+        try {
+          const terminals = await this.hcClient.getMachineTerminals(machine);
+          const isWaiting = (t: { state: string | null; status: string | null; turn?: number }) => {
+            if (t.state !== 'live') return false;
+            if (t.status === 'blocked' || t.status === 'waiting') return true;
+            return (t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0;
+          };
+          const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
+            if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
+              return true;
             }
-            deliveredToPane = true;
+            const cleanCwd = t.cwd?.replace(/\/+$/, '');
+            if (cleanCwd === '/workspace/hub') return true;
+            if (t.address?.endsWith('/t1')) return true;
+            return false;
+          };
+          const waitingList = terminals.filter(isWaiting);
+          if (waitingList.length > 0) {
+            const target = waitingList.find(isLeader) || waitingList[0];
+            if (target.address) {
+              await this.hcClient.sendText(target.address, text);
+              deliveredToPane = true;
+            }
           }
+        } catch {
+          // fallback to messageTeam below
         }
-      } catch {
-        // fallback to messageTeam below
+      } else if (run.container_name) {
+        try {
+          const listRes = await this.dockerClient.exec(run.container_name, ['herdr', 'agent', 'list'], 'runner', 5000);
+          if (listRes.exitCode === 0) {
+            const data = JSON.parse(listRes.stdout);
+            const agents = (data.result?.agents || []) as Array<{
+              pane_id?: string;
+              agent_status?: string;
+              agent?: string;
+              completion_seq?: number;
+            }>;
+            const waitingList = agents.filter((a) => {
+              if (!a.pane_id) return false;
+              if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
+              if ((a as any).question) return true;
+              const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
+              return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
+            });
+            if (waitingList.length > 0) {
+              const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
+                if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+                  return true;
+                }
+                const cleanCwd = a.cwd?.replace(/\/+$/, '');
+                if (cleanCwd === '/workspace/hub') return true;
+                if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+                return false;
+              };
+
+              // M-4: deliver only to the single agent that is waiting (leader first if multiple)
+              const target = waitingList.find(isLeader) || waitingList[0];
+              await this.dockerClient.exec(run.container_name, ['herdr', 'pane', 'send-text', target.pane_id!, `${text}\n`], 'runner', 5000);
+              try {
+                await this.dockerClient.exec(
+                  run.container_name,
+                  ['herdr', 'pane', 'report-agent', '--source', 'cli', '--agent', target.agent || 'pi', '--state', 'working', target.pane_id!],
+                  'runner',
+                  5000
+                );
+              } catch {
+                // ignore
+              }
+              deliveredToPane = true;
+            }
+          }
+        } catch {
+          // fallback to messageTeam below
+        }
       }
     }
 

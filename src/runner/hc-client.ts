@@ -60,6 +60,18 @@ export interface HcMachineInfo {
   state?: string;
 }
 
+export interface HcTerminalDetails {
+  address?: string;
+  name?: string;
+  cwd?: string;
+  state: string | null;
+  status: string | null;
+  exit_code: number | null;
+  turn?: number;
+  labels?: Record<string, string>;
+  agent?: string;
+}
+
 export class HcClient {
   private bin: string;
   private exec: HcExec;
@@ -167,14 +179,66 @@ export class HcClient {
    * the exit code and turn count. hc 0.1.20 reports the status as `{app, state}` (state: idle,
    * working, done, blocked, error); older cores as a bare string. Both become the state string.
    */
-  async getTerminal(address: string): Promise<{ state: string | null; status: string | null; exit_code: number | null; turn?: number }> {
-    const res = (await this.call(['get', address, '--json'])) as { state?: string; status?: unknown; exit_code?: number; turn?: number };
+  async getTerminal(address: string): Promise<HcTerminalDetails> {
+    const res = (await this.call(['get', address, '--json'])) as {
+      state?: string;
+      status?: unknown;
+      exit_code?: number;
+      turn?: number;
+      name?: string;
+      cwd?: string;
+      labels?: Record<string, string>;
+      foreground?: { name?: string };
+    };
     return {
+      address,
+      name: res.name,
+      cwd: res.cwd,
       state: res.state ?? null,
       status: agentStatusOf(res.status),
       exit_code: res.exit_code ?? null,
       turn: typeof res.turn === 'number' ? res.turn : 0,
+      labels: res.labels ?? {},
+      agent: res.name || res.foreground?.name,
     };
+  }
+
+  /**
+   * P9: List live terminals across machines, or only terminals on a specific machine.
+   */
+  async listTerminals(machine?: string): Promise<Array<{ address: string; name?: string; cwd?: string; state?: string; turn?: number }>> {
+    const res = (await this.call(['ls', '--json'])) as { terminals?: Array<{ address: string; name?: string; cwd?: string; state?: string; turn?: number }> };
+    const all = res.terminals ?? [];
+    if (!machine) return all;
+    const prefix = `${machine}/`;
+    return all.filter((t) => t.address.startsWith(prefix) || t.address === machine);
+  }
+
+  /**
+   * P9: Query all terminals of a machine with full details (labels, status, turn)
+   * directly from hc, with NO docker exec.
+   */
+  async getMachineTerminals(machine: string): Promise<HcTerminalDetails[]> {
+    const listed = await this.listTerminals(machine);
+    const details = await Promise.all(
+      listed.map(async (t) => {
+        try {
+          return await this.getTerminal(t.address);
+        } catch {
+          return {
+            address: t.address,
+            name: t.name,
+            cwd: t.cwd,
+            state: t.state ?? null,
+            status: null,
+            exit_code: null,
+            turn: t.turn ?? 0,
+            labels: {},
+          };
+        }
+      })
+    );
+    return details;
   }
 
   /**

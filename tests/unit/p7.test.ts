@@ -446,6 +446,7 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
       title: 'Hub team waiting',
       repos: [{ url: 'https://github.com/o/r1' }, { url: 'https://github.com/o/r2' }],
       agent: 'pi',
+      team_engine: 'herdr',
     });
     assert.strictEqual(ticket.mode, 'hub');
     const run = orchestrator.createRun(ticket.id);
@@ -676,7 +677,7 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     cleanups.push(() => server.close());
 
-    const ticket = ticketRepo.create({ title: 'Hub team status ticket', repo_url: 'https://github.com/o/r' });
+    const ticket = ticketRepo.create({ title: 'Hub team status ticket', repo_url: 'https://github.com/o/r', team_engine: 'herdr' });
     const run = orchestrator.createRun(ticket.id);
     await orchestrator.startRunForTest(run.id, { skipClone: true });
 
@@ -738,6 +739,7 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
       title: 'Hub Ticket with Leader',
       repos: [{ url: 'https://github.com/o/ra' }, { url: 'https://github.com/o/rb' }],
       agent: 'pi',
+      team_engine: 'herdr',
     });
     const hubRun = orchestrator.createRun(hubTicket.id);
     runRepo.update(hubRun.id, {

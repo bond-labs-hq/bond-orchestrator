@@ -435,8 +435,9 @@ export class HubSession {
    * Review L-2: whether the run's team is already open (every repo has its worktree on the
    * branch with an agent), e.g. after an orchestrator restart during the launch.
    */
-  async teamOpen(branch: string, repoCount: number): Promise<boolean> {
-    const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && bond team status --json </dev/null`], 60_000);
+  async teamOpen(branch: string, repoCount: number, engine = 'herdr'): Promise<boolean> {
+    const engineEnv = engine === 'hc' ? 'BOND_TEAM_ENGINE=hc ' : '';
+    const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && ${engineEnv}bond team status --json </dev/null`], 60_000);
     if (res.exitCode !== 0) return false;
     try {
       const list = JSON.parse(res.stdout) as Array<{ branch?: string; agent?: unknown }>;
@@ -477,43 +478,146 @@ export class HubSession {
     const branch = ticket.target_branch;
     if (!validateBranchName(branch)) throw new HubMountError(`Invalid branch '${branch}'`);
 
-    // P7 criterion 10: ensure herdr inner sidebar is hidden before starting herdr
-    await this.runner([
-      'sh', '-c',
-      'mkdir -p /home/runner/.config/herdr && ' +
-      'if ! grep -q "sidebar_collapsed_mode" /home/runner/.config/herdr/config.toml 2>/dev/null; then ' +
-      '  printf "\\n[ui]\\nsidebar_start_collapsed = true\\nsidebar_collapsed_mode = \\"hidden\\"\\n" >> /home/runner/.config/herdr/config.toml; ' +
-      'fi'
-    ], 10_000);
+    const teamEngine = ticket.team_engine || 'hc';
 
-    const terminal = await hc.startTerminal(machine, ['herdr'], HUB_DIR, 'team');
-    // Review L-2: stored before the orchestrator runs, so a restart in between finds it.
-    opts.onTerminal?.(terminal);
-    const herdrDeadline = Date.now() + 30_000;
-    let panes: string[] | null = null;
-    while (Date.now() < herdrDeadline) {
-      panes = await this.herdrPanes();
-      if (panes && panes.length > 0) break;
-      await new Promise((r) => setTimeout(r, pollMs));
+    if (teamEngine === 'herdr') {
+      // P5/P7: Herdr TUI mode (selectable per ticket)
+      await this.runner([
+        'sh', '-c',
+        'mkdir -p /home/runner/.config/herdr && ' +
+        'if ! grep -q "sidebar_collapsed_mode" /home/runner/.config/herdr/config.toml 2>/dev/null; then ' +
+        '  printf "\\n[ui]\\nsidebar_start_collapsed = true\\nsidebar_collapsed_mode = \\"hidden\\"\\n" >> /home/runner/.config/herdr/config.toml; ' +
+        'fi'
+      ], 10_000);
+
+      const terminal = await hc.startTerminal(machine, ['herdr'], HUB_DIR, 'team');
+      opts.onTerminal?.(terminal);
+      const herdrDeadline = Date.now() + 30_000;
+      let panes: string[] | null = null;
+      while (Date.now() < herdrDeadline) {
+        panes = await this.herdrPanes();
+        if (panes && panes.length > 0) break;
+        await new Promise((r) => setTimeout(r, pollMs));
+      }
+      if (!panes || panes.length === 0) throw new HubMountError('herdr did not start in the run');
+      const pane = panes[0];
+
+      await this.runner([
+        'sh', '-c',
+        'mkdir -p /home/runner/.pi/agent && ' +
+        'node -e "const fs = require(\'fs\'); ' +
+        'for (const file of [\'/home/runner/.pi/agent/trust.json\', \'/home/runner/.pi/agent/trusted.json\']) { ' +
+        '  const d = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, \'utf8\')) : {}; ' +
+        '  d[\'/workspace/hub\'] = true; d[\'/workspace\'] = true; ' +
+        '  fs.writeFileSync(file, JSON.stringify(d, null, 2)); ' +
+        '}"'
+      ], 15_000);
+
+      const agents = new Map(repos.map((r) => [r, teamAgentFor(ticket, r.name)]));
+      for (const [r, agent] of agents) await this.setDefaultAgent(r.path, agent);
+
+      const story = [ticket.title, ticket.story ?? '', ticket.description ?? '', ticket.prompt ?? '']
+        .filter((s) => s.trim())
+        .join('\n\n');
+      const repoList = repos.map((r) => r.name).join(',');
+      const teamCmd = `bond team ${shq(branch)} --repos ${repoList} --no-table`;
+      const promptText = [
+        `You are the hub orchestrator agent for this ticket. / Eres el agente orquestador del hub para este ticket.`,
+        `Ticket story / Historia del ticket:\n${story}`,
+        `Instructions / Instrucciones:`,
+        `1. Open the work team by running:`,
+        `   ${teamCmd}`,
+        `   (BOND_TEAM_NO_TABLE=1 is set in your environment).`,
+        `2. Distribute tasks to the repository agents using:`,
+        `   bond team prompt ${branch} "<task instructions>"`,
+        `3. Coordinate repo agents via 'bond team status' and 'bond team collect', and report progress to the user here.`,
+      ].join('\n\n');
+
+      const promptPath = '/home/runner/.bond/orchestrator-prompt.txt';
+      const writeRes = await this.docker.injectStdin(
+        this.ctr,
+        ['sh', '-c', 'mkdir -p /home/runner/.bond && exec cat > /home/runner/.bond/orchestrator-prompt.txt'],
+        promptText,
+        'runner',
+        15_000
+      );
+      if (writeRes.exitCode !== 0) {
+        throw new HubMountError(`Failed to write orchestrator prompt file: ${writeRes.stderr || writeRes.stdout}`);
+      }
+
+      const agentCmd = ticket.agent === 'pi' || !ticket.agent ? 'pi' : ticket.agent;
+      let modelArg = '';
+      if (ticket.model) {
+        if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
+        modelArg = `--model ${shq(ticket.model)} `;
+      }
+      const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
+      const runRes = await this.runner(['herdr', 'pane', 'run', pane, runCmd], 15_000);
+      if (runRes.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(runRes.stderr || runRes.stdout)}`);
+
+      const teamDeadline = Date.now() + waitMs;
+      let opened = false;
+      while (Date.now() < teamDeadline) {
+        if (await this.teamOpen(branch, repos.length)) {
+          opened = true;
+          break;
+        }
+        if (Date.now() - (teamDeadline - waitMs) > 10_000) {
+          try {
+            const listRes = await this.runner(['herdr', 'agent', 'list'], 10_000);
+            if (listRes.exitCode === 0) {
+              const data = JSON.parse(listRes.stdout);
+              const agents = (data.result?.agents || []) as any[];
+              const isLeader = (a: any) => {
+                if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') return true;
+                const cleanCwd = a.cwd?.replace(/\/+$/, '');
+                if (cleanCwd === HUB_DIR) return true;
+                if (a.pane_id && (a.pane_id === pane || a.pane_id === 'w1:p1')) return true;
+                return false;
+              };
+              const leader = agents.find(isLeader);
+              if (leader) {
+                const seq =
+                  typeof leader.completion_seq === 'number'
+                    ? leader.completion_seq
+                    : Number(leader.completion_seq || 0);
+                const isWaiting =
+                  leader.agent_status === 'blocked' ||
+                  leader.agent_status === 'waiting' ||
+                  Boolean(leader.question) ||
+                  ((leader.agent_status === 'idle' || leader.agent_status === 'done') && seq > 0);
+                if (isWaiting) {
+                  break;
+                }
+              }
+            }
+          } catch {}
+        }
+        await new Promise((r) => setTimeout(r, pollMs));
+      }
+      if (!opened) {
+        if (!(await this.teamOpen(branch, repos.length))) {
+          const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 HERDR_ENV=1 HERDR_PANE_ID=${shq(pane)} bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
+          await this.runner(['sh', '-c', fallbackCmd], 60_000);
+        }
+      }
+
+      for (const r of agents.keys()) await this.restoreDefaultAgent(r.path);
+      return terminal;
     }
-    if (!panes || panes.length === 0) throw new HubMountError('herdr did not start in the run');
-    const pane = panes[0];
 
-    // P7 criterion 9: trust the hub folder in pi's trust.json and trusted.json
+    // P9: HC engine (native panes per agent in herdr-app)
     await this.runner([
       'sh', '-c',
       'mkdir -p /home/runner/.pi/agent && ' +
       'node -e "const fs = require(\'fs\'); ' +
       'for (const file of [\'/home/runner/.pi/agent/trust.json\', \'/home/runner/.pi/agent/trusted.json\']) { ' +
       '  const d = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, \'utf8\')) : {}; ' +
-      '  d[\'/workspace/hub\'] = true; d[\'/workspace\'] = true; ' +
+      '  d[\'/workspace/hub\'] = true; d[\'/workspace\'] = true; d[\'/home/runner/.herdr/worktrees\'] = true; ' +
       '  fs.writeFileSync(file, JSON.stringify(d, null, 2)); ' +
       '}"'
     ], 15_000);
 
-    // P5 (user, 2026-11-11): bond team, without --agent, gives each repo the default agent
-    // of its bond.toml. The run sets it to the ticket's agent for that repo, on disk only,
-    // and puts the file back once the team is open (nothing of it reaches a commit).
     const agents = new Map(repos.map((r) => [r, teamAgentFor(ticket, r.name)]));
     for (const [r, agent] of agents) await this.setDefaultAgent(r.path, agent);
 
@@ -521,20 +625,19 @@ export class HubSession {
       .filter((s) => s.trim())
       .join('\n\n');
     const repoList = repos.map((r) => r.name).join(',');
-    const teamCmd = `bond team ${shq(branch)} --repos ${repoList} --no-table`;
+    const teamCmd = `bond team ${shq(branch)} --repos ${repoList} --engine hc --no-table`;
     const promptText = [
       `You are the hub orchestrator agent for this ticket. / Eres el agente orquestador del hub para este ticket.`,
       `Ticket story / Historia del ticket:\n${story}`,
       `Instructions / Instrucciones:`,
       `1. Open the work team by running:`,
       `   ${teamCmd}`,
-      `   (BOND_TEAM_NO_TABLE=1 is set in your environment).`,
+      `   (BOND_TEAM_ENGINE=hc and BOND_TEAM_NO_TABLE=1 are set in your environment).`,
       `2. Distribute tasks to the repository agents using:`,
       `   bond team prompt ${branch} "<task instructions>"`,
       `3. Coordinate repo agents via 'bond team status' and 'bond team collect', and report progress to the user here.`,
     ].join('\n\n');
 
-    // Write prompt file outside the hub repo so the git worktree stays clean (M-2: literal via stdin, never heredoc)
     const promptPath = '/home/runner/.bond/orchestrator-prompt.txt';
     const writeRes = await this.docker.injectStdin(
       this.ctr,
@@ -547,68 +650,46 @@ export class HubSession {
       throw new HubMountError(`Failed to write orchestrator prompt file: ${writeRes.stderr || writeRes.stdout}`);
     }
 
-    // Start pi orchestrator agent in the top pane (replacing the launcher shell)
     const agentCmd = ticket.agent === 'pi' || !ticket.agent ? 'pi' : ticket.agent;
     let modelArg = '';
     if (ticket.model) {
       if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
       modelArg = `--model ${shq(ticket.model)} `;
     }
-    const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
-    const runRes = await this.runner(['herdr', 'pane', 'run', pane, runCmd], 15_000);
-    if (runRes.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(runRes.stderr || runRes.stdout)}`);
+    const leaderShellCmd = `cd ${HUB_DIR} && export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 BOND_TEAM_LABELS='herdr.space=s1,herdr.tab=t1' && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
+    const terminal = await hc.startTerminal(
+      machine,
+      ['sh', '-c', leaderShellCmd],
+      HUB_DIR,
+      'hub-leader',
+      { 'herdr.space': 's1', 'herdr.tab': 't1' }
+    );
+    opts.onTerminal?.(terminal);
 
-    // Wait for the team to be opened
     const teamDeadline = Date.now() + waitMs;
     let opened = false;
     while (Date.now() < teamDeadline) {
-      if (await this.teamOpen(branch, repos.length)) {
+      if (await this.teamOpen(branch, repos.length, 'hc')) {
         opened = true;
         break;
       }
-      // If the orchestrator agent has already finished its turn (seq > 0, question, or idle/blocked)
-      // without opening the team (e.g. it paused to ask the user a question first),
-      // we don't need to burn the full timeout waiting for it.
       if (Date.now() - (teamDeadline - waitMs) > 10_000) {
         try {
-          const listRes = await this.runner(['herdr', 'agent', 'list'], 10_000);
-          if (listRes.exitCode === 0) {
-            const data = JSON.parse(listRes.stdout);
-            const agents = (data.result?.agents || []) as any[];
-            const isLeader = (a: any) => {
-              if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') return true;
-              const cleanCwd = a.cwd?.replace(/\/+$/, '');
-              if (cleanCwd === HUB_DIR) return true;
-              if (a.pane_id && (a.pane_id === pane || a.pane_id === 'w1:p1')) return true;
-              return false;
-            };
-            const leader = agents.find(isLeader);
-            if (leader) {
-              const seq =
-                typeof leader.completion_seq === 'number'
-                  ? leader.completion_seq
-                  : Number(leader.completion_seq || 0);
-              const isWaiting =
-                leader.agent_status === 'blocked' ||
-                leader.agent_status === 'waiting' ||
-                Boolean(leader.question) ||
-                ((leader.agent_status === 'idle' || leader.agent_status === 'done') && seq > 0);
-              if (isWaiting) {
-                break;
-              }
-            }
+          const leader = await hc.getTerminal(terminal);
+          const isWaiting =
+            leader.status === 'blocked' ||
+            leader.status === 'waiting' ||
+            ((leader.status === 'idle' || leader.status === 'done') && (leader.turn ?? 0) > 0);
+          if (isWaiting) {
+            break;
           }
-        } catch {
-          // ignore error in check
-        }
+        } catch {}
       }
       await new Promise((r) => setTimeout(r, pollMs));
     }
     if (!opened) {
-      // Re-check teamOpen immediately before running fallback to prevent race (M-3)
-      if (!(await this.teamOpen(branch, repos.length))) {
-        // Fallback in case agent took longer or didn't run bond team
-        const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 HERDR_ENV=1 HERDR_PANE_ID=${shq(pane)} bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
+      if (!(await this.teamOpen(branch, repos.length, 'hc'))) {
+        const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 BOND_TEAM_ENGINE=hc BOND_TEAM_LABELS='herdr.space=s1,herdr.tab=t1' bond team ${shq(branch)} --repos ${repoList} --engine hc --no-table --yes </dev/null`;
         await this.runner(['sh', '-c', fallbackCmd], 60_000);
       }
     }

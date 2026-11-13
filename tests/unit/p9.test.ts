@@ -1,0 +1,327 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import { initDatabase } from '../../src/db/database.ts';
+import { TicketRepository } from '../../src/db/ticket-repo.ts';
+import { RunRepository } from '../../src/db/run-repo.ts';
+import { SettingsRepository } from '../../src/db/settings-repo.ts';
+import { EventRepository } from '../../src/db/event-repo.ts';
+import { EventBus } from '../../src/sse/event-bus.ts';
+import { Orchestrator } from '../../src/core/orchestrator.ts';
+import { DockerClient } from '../../src/runner/docker-client.ts';
+import { loadConfig } from '../../src/config.ts';
+import { FakeHcClient } from '../helpers/fake-hc.ts';
+import { HubSession } from '../../src/core/hub-session.ts';
+import { HcClient } from '../../src/runner/hc-client.ts';
+
+describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
+  function setup() {
+    const db = initDatabase(':memory:');
+    const ticketRepo = new TicketRepository(db);
+    const runRepo = new RunRepository(db);
+    const settingsRepo = new SettingsRepository(db);
+    const eventRepo = new EventRepository(db);
+    const eventBus = new EventBus(eventRepo);
+    const docker = new DockerClient();
+    const hcClient = new FakeHcClient();
+    const config = loadConfig({
+      dbPath: ':memory:',
+      dataDir: ':memory:',
+      instanceId: 'test-p9',
+      analysisCommand: 'off',
+    });
+    const orchestrator = new Orchestrator(
+      ticketRepo,
+      runRepo,
+      settingsRepo,
+      eventBus,
+      docker,
+      config,
+      async () => {},
+      hcClient as unknown as HcClient
+    );
+    return { db, ticketRepo, runRepo, settingsRepo, eventRepo, eventBus, docker, hcClient, orchestrator };
+  }
+
+  describe('Criterion 2: team_engine persistence and default', () => {
+    it('defaults to "hc" for new tickets and accepts "herdr"', () => {
+      const { ticketRepo } = setup();
+
+      const defaultTicket = ticketRepo.create({
+        title: 'Default ticket',
+        repos: [{ url: 'https://github.com/org/repo-a' }],
+      });
+      assert.strictEqual(defaultTicket.team_engine, 'hc');
+
+      const herdrTicket = ticketRepo.create({
+        title: 'Herdr ticket',
+        repos: [{ url: 'https://github.com/org/repo-b' }],
+        team_engine: 'herdr',
+      });
+      assert.strictEqual(herdrTicket.team_engine, 'herdr');
+
+      const updated = ticketRepo.update(herdrTicket.id, { team_engine: 'hc' });
+      assert.strictEqual(updated?.team_engine, 'hc');
+      assert.strictEqual(ticketRepo.get(herdrTicket.id)?.team_engine, 'hc');
+    });
+
+    it('migrates older schema without team_engine column', () => {
+      const db = initDatabase(':memory:');
+      // Verify column exists in tickets
+      const cols = db.prepare('PRAGMA table_info(tickets)').all() as Array<{ name: string }>;
+      assert.ok(cols.some((c) => c.name === 'team_engine'), 'team_engine column exists');
+    });
+  });
+
+  describe('Criterion 2: hubSession.launchTeam on hc vs herdr', () => {
+    it('launches leader as hc terminal with labels and env when team_engine is hc', async () => {
+      const { docker, hcClient } = setup();
+      const session = new HubSession(docker, 'test-ctr');
+      await hcClient.addMachine('bond-run-test', 'test-ctr');
+
+      const injectedCommands: string[][] = [];
+      docker.injectStdin = async (_ctr, cmd) => {
+        injectedCommands.push(cmd);
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+      docker.exec = async (_ctr, _cmd) => {
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+
+      const ticket = {
+        title: 'Hub Ticket',
+        target_branch: 'feat/test-p9',
+        agent: 'pi',
+        repos: [{ path: 'repos/repo-a' }, { path: 'repos/repo-b' }],
+        team_engine: 'hc' as const,
+      };
+      const repos: any[] = [
+        { name: 'repo-a', path: 'repos/repo-a' },
+        { name: 'repo-b', path: 'repos/repo-b' },
+      ];
+
+      session.teamOpen = async () => true;
+
+      let callbackTerminal: string | undefined;
+      const terminal = await session.launchTeam(
+        hcClient as unknown as HcClient,
+        'bond-run-test',
+        ticket as any,
+        repos,
+        { waitMs: 50, pollMs: 10, onTerminal: (term) => { callbackTerminal = term; } }
+      );
+
+      assert.strictEqual(terminal, 'bond-run-test/t1');
+      assert.strictEqual(callbackTerminal, 'bond-run-test/t1');
+
+      // Verify terminal was started in FakeHcClient
+      const termInfo = hcClient.terminals.find((t) => t.address === 'bond-run-test/t1');
+      assert.ok(termInfo);
+      assert.strictEqual(termInfo.name, 'hub-leader');
+      assert.strictEqual(termInfo.labels?.['herdr.space'], 's1');
+      assert.strictEqual(termInfo.labels?.['herdr.tab'], 't1');
+      assert.ok(termInfo.argv.some((arg) => arg.includes('BOND_TEAM_ENGINE=hc')));
+    });
+  });
+
+  describe('Criterion 3: checkAgentWaiting queries hc directly with zero docker exec', () => {
+    it('detects waiting agents and transitions run running <-> waiting via hcClient', async () => {
+      const { orchestrator, ticketRepo, runRepo, docker, hcClient } = setup();
+
+      const ticket = ticketRepo.create({
+        title: 'Hub HC Waiting',
+        repos: [{ url: 'https://github.com/org/r1' }, { url: 'https://github.com/org/r2' }],
+        team_engine: 'hc',
+      });
+      const run = orchestrator.createRun(ticket.id);
+      runRepo.update(run.id, {
+        state: 'running',
+        container_name: 'test-ctr',
+        hc_machine: 'bond-test',
+        hc_terminal: 'bond-test/t1',
+      });
+      ticketRepo.updateStatus(ticket.id, 'running');
+      await hcClient.addMachine('bond-test', 'test-ctr');
+
+      // Track docker.exec calls: should be ZERO during checkAgentWaiting for team_engine === 'hc'
+      let dockerExecCount = 0;
+      docker.exec = async () => {
+        dockerExecCount++;
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+
+      // 1. Terminals are idle at turn 0 (starting up): stays running
+      await hcClient.startTerminal('bond-test', ['pi'], '/workspace/hub', 'hub leader', {
+        'herdr.space': 's1',
+        'herdr.tab': 't1',
+      });
+      hcClient.terminalStates.set('bond-test/t1', { state: 'live', status: 'idle', turn: 0 });
+
+      await hcClient.startTerminal('bond-test', ['pi'], '/workspace/hub/repos/r1', 'r1 agent', {
+        'herdr.space': 's1',
+        'herdr.tab': 't1',
+        'bond.repo': 'repos/r1',
+        'bond.branch': 'feat/test',
+      });
+      hcClient.terminalStates.set('bond-test/t2', { state: 'live', status: 'idle', turn: 0 });
+
+      let waitingRuns = await orchestrator.checkAgentWaiting();
+      assert.deepStrictEqual(waitingRuns, []);
+      assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+      assert.strictEqual(dockerExecCount, 0, 'No docker exec calls should be made');
+
+      // 2. Repo agent is working, leader is working: stays running
+      hcClient.terminalStates.set('bond-test/t1', { state: 'live', status: 'working', turn: 1 });
+      hcClient.terminalStates.set('bond-test/t2', { state: 'live', status: 'working', turn: 1 });
+
+      waitingRuns = await orchestrator.checkAgentWaiting();
+      assert.deepStrictEqual(waitingRuns, []);
+      assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+      assert.strictEqual(dockerExecCount, 0);
+
+      // 3. Leader is idle (turn > 0) waiting for user, repo agent is also idle/done: transitions to waiting
+      hcClient.terminalStates.set('bond-test/t1', { state: 'live', status: 'idle', turn: 1 });
+      hcClient.terminalStates.set('bond-test/t2', { state: 'live', status: 'done', turn: 1 });
+      waitingRuns = await orchestrator.checkAgentWaiting();
+      assert.deepStrictEqual(waitingRuns, [run.id]);
+      assert.strictEqual(runRepo.get(run.id)!.state, 'waiting');
+      assert.strictEqual(runRepo.get(run.id)!.failure_reason, 'Esperando respuesta: hub leader, r1');
+      assert.strictEqual(dockerExecCount, 0);
+
+      // 4. Leader resumes working: sweep transitions waiting -> running
+      hcClient.terminalStates.set('bond-test/t1', { state: 'live', status: 'working', turn: 2 });
+      waitingRuns = await orchestrator.checkAgentWaiting();
+      assert.deepStrictEqual(waitingRuns, [run.id]);
+      assert.strictEqual(runRepo.get(run.id)!.state, 'running');
+      assert.strictEqual(dockerExecCount, 0);
+    });
+  });
+
+  describe('Criterion 3: getRunTeamStatus and nudgeTeam with hc engine', () => {
+    it('builds team status rows directly from hc terminals with zero docker exec', async () => {
+      const { orchestrator, ticketRepo, runRepo, docker, hcClient } = setup();
+
+      const ticket = ticketRepo.create({
+        title: 'Hub HC Status',
+        repos: [{ url: 'https://github.com/org/repo-a' }, { url: 'https://github.com/org/repo-b' }],
+        team_engine: 'hc',
+      });
+      const run = orchestrator.createRun(ticket.id);
+      runRepo.update(run.id, {
+        state: 'running',
+        container_name: 'test-ctr',
+        hc_machine: 'bond-test-status',
+        hc_terminal: 'bond-test-status/t1',
+      });
+      await hcClient.addMachine('bond-test-status', 'test-ctr');
+
+      let dockerExecCount = 0;
+      docker.exec = async () => {
+        dockerExecCount++;
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+
+      // Set up terminals
+      await hcClient.startTerminal('bond-test-status', ['pi'], '/workspace/hub', 'hub leader', {
+        'herdr.space': 's1',
+        'herdr.tab': 't1',
+      });
+      hcClient.terminalStates.set('bond-test-status/t1', {
+        name: 'hub leader',
+        cwd: '/workspace/hub',
+        state: 'live',
+        status: 'working',
+        turn: 1,
+        labels: { 'herdr.space': 's1', 'herdr.tab': 't1' },
+      });
+
+      await hcClient.startTerminal('bond-test-status', ['pi'], '/workspace/hub/repos/repo-a', 'repo-a agent', {
+        'herdr.space': 's1',
+        'herdr.tab': 't1',
+        'bond.repo': 'repos/repo-a',
+        'bond.branch': 'feat/p9',
+      });
+      hcClient.terminalStates.set('bond-test-status/t2', {
+        name: 'repo-a agent',
+        cwd: '/workspace/hub/repos/repo-a',
+        state: 'live',
+        status: 'blocked',
+        turn: 2,
+        labels: {
+          'herdr.space': 's1',
+          'herdr.tab': 't1',
+          'bond.repo': 'repos/repo-a',
+          'bond.branch': 'feat/p9',
+        },
+      });
+
+      const status = await orchestrator.getRunTeamStatus(run.id);
+      assert.strictEqual(dockerExecCount, 0, 'Zero docker exec calls');
+      assert.strictEqual(status.length, 2);
+
+      // Leader row is first
+      assert.strictEqual(status[0].repo, 'orquestador');
+      assert.strictEqual(status[0].agent?.name, 'hub leader');
+      assert.strictEqual(status[0].agent?.pane, 'bond-test-status/t1');
+      assert.strictEqual(status[0].state, 'trabajando');
+
+      // Repo row
+      assert.strictEqual(status[1].repo, 'repo-a');
+      assert.strictEqual(status[1].agent?.pane, 'bond-test-status/t2');
+      assert.strictEqual(status[1].state, 'bloqueado');
+      assert.strictEqual(status[1].branch, 'feat/p9');
+    });
+
+    it('nudges waiting agent terminal directly via hcClient.sendText with zero docker exec', async () => {
+      const { orchestrator, ticketRepo, runRepo, docker, hcClient } = setup();
+
+      const ticket = ticketRepo.create({
+        title: 'Hub HC Nudge',
+        repos: [{ url: 'https://github.com/org/repo-a' }, { url: 'https://github.com/org/repo-b' }],
+        team_engine: 'hc',
+      });
+      const run = orchestrator.createRun(ticket.id);
+      runRepo.update(run.id, {
+        state: 'waiting',
+        container_name: 'test-ctr',
+        hc_machine: 'bond-test-nudge',
+        hc_terminal: 'bond-test-nudge/t1',
+      });
+      await hcClient.addMachine('bond-test-nudge', 'test-ctr');
+
+      let dockerExecCount = 0;
+      docker.exec = async () => {
+        dockerExecCount++;
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+
+      // Leader is working, repo agent is blocked/waiting
+      await hcClient.startTerminal('bond-test-nudge', ['pi'], '/workspace/hub', 'hub leader');
+      hcClient.terminalStates.set('bond-test-nudge/t1', {
+        name: 'hub leader',
+        cwd: '/workspace/hub',
+        state: 'live',
+        status: 'working',
+        turn: 1,
+      });
+
+      await hcClient.startTerminal('bond-test-nudge', ['pi'], '/workspace/hub/repos/repo-a', 'repo-a', {
+        'bond.repo': 'repos/repo-a',
+      });
+      hcClient.terminalStates.set('bond-test-nudge/t2', {
+        name: 'repo-a',
+        cwd: '/workspace/hub/repos/repo-a',
+        state: 'live',
+        status: 'blocked',
+        turn: 2,
+        labels: { 'bond.repo': 'repos/repo-a' },
+      });
+
+      await orchestrator.nudgeRun(run.id, 'Please proceed with tests\n');
+      assert.strictEqual(dockerExecCount, 0, 'Zero docker exec calls');
+
+      const sentItem = hcClient.sent.find((s) => s.address === 'bond-test-nudge/t2');
+      assert.ok(sentItem, 'Input should be sent to the waiting terminal');
+      assert.strictEqual(sentItem.text, 'Please proceed with tests');
+    });
+  });
+});

@@ -181,7 +181,11 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       } catch {
         // ignore
       }
-      await r.o.stop();
+      try {
+        await r.o.stop();
+      } catch {
+        // ignore
+      }
     }
     if (tempBranchPushed) {
       try {
@@ -206,6 +210,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       repo_agents: { 'bond-app-sandbox-3': 'pi' },
       model: MODEL,
       timeout_minutes: 20,
+      team_engine: 'herdr',
     });
     assert.strictEqual(ticket.mode, 'hub');
     const run = o.createRun(ticket.id);
@@ -262,6 +267,60 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     assert.ok((await sandboxMachines(hcSandbox!)).includes(done.hc_machine!));
   });
 
+  it('criterion 4 (P9): an existing hub is mounted with team_engine: hc (default), opens native terminals with space/tab labels, and derives team status directly from hc', async (t) => {
+    if (!piConfig()) return t.skip('no llamaswap provider in ~/.pi/agent/models.json');
+    const o = makeOrchestrator(tempDir, `${instanceId}-p9`, {}, token);
+    const ticket = o.ticketRepo.create({
+      id: `p9-c4-${Date.now()}`,
+      title: 'Añadir comentario en README de bond-app-sandbox-2',
+      prompt: 'Solo ese repo. No hace falta ningún otro repo.',
+      hub_url: `https://github.com/${HUB}.git`,
+      agent: 'pi',
+      model: MODEL,
+      timeout_minutes: 20,
+    });
+    assert.strictEqual(ticket.team_engine, 'hc');
+    assert.strictEqual(ticket.mode, 'hub');
+    const run = o.createRun(ticket.id);
+    runs.push({ o, id: run.id });
+    const started = await o.startRun(run.id);
+    assert.strictEqual(started.state, 'analyzing');
+    const done = await waitAnalysis(o, run.id);
+    assert.strictEqual(done.hub_analysis?.status, 'ready');
+    assert.strictEqual(done.state, 'running', `state: ${done.state}, reason: ${done.failure_reason}, analysis: ${JSON.stringify(done.hub_analysis)}`);
+
+    // In hc engine: leader terminal is an hc terminal, labeled with herdr.space=s1 and herdr.tab=t1
+    assert.ok(done.hc_terminal);
+    const leaderDetails = await o.hcClient.getTerminal(done.hc_terminal);
+    assert.strictEqual(leaderDetails.state, 'live');
+    assert.strictEqual(leaderDetails.labels?.['herdr.space'], 's1');
+    assert.strictEqual(leaderDetails.labels?.['herdr.tab'], 't1');
+
+    // Wait for bond team to launch repo agent terminals
+    let terminals: any[] = [];
+    const ok = await waitFor(async () => {
+      terminals = await o.hcClient.getMachineTerminals(done.hc_machine!);
+      return terminals.length >= 2;
+    }, 60_000, 2000);
+    assert.ok(ok, `expected at least 2 terminals, got ${terminals.length}`);
+
+    // Verify space/tab labels on all terminals
+    for (const term of terminals) {
+      assert.strictEqual(term.labels?.['herdr.space'], 's1');
+      assert.strictEqual(term.labels?.['herdr.tab'], 't1');
+    }
+
+    // P9: teamStatus derived directly from hcClient without docker exec
+    const status = await o.getRunTeamStatus(done.id);
+    assert.ok(Array.isArray(status) && status.length >= 2);
+    assert.strictEqual(status[0].repo, 'orquestador');
+    assert.strictEqual(status[0].agent?.name, 'hub leader');
+    assert.strictEqual(status[0].agent?.pane, done.hc_terminal);
+
+    // Leader terminal takes input via hcClient.sendText
+    await o.hcClient.sendText(done.hc_terminal, 'echo native-terminal-ok\n');
+  });
+
   it('criterion 2: a ticket with a list of two repos creates the hub and reaches the same point', async () => {
     const o = makeOrchestrator(tempDir, `${instanceId}-2`, { analysisCommand: 'off' }, token);
     const ticket = o.ticketRepo.create({
@@ -270,6 +329,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       repos: [{ url: REPO2 }, { url: REPO3 }],
       agent: 'pi',
       model: MODEL,
+      team_engine: 'herdr',
     });
     assert.strictEqual(ticket.mode, 'hub');
     const run = o.createRun(ticket.id);
@@ -308,6 +368,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       hub_base: tempBranch,
       agent: 'pi',
       model: MODEL,
+      team_engine: 'herdr',
     });
     const run = o.createRun(ticket.id);
     runs.push({ o, id: run.id });
@@ -397,6 +458,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       repos: [{ url: REPO2 }, { url: REPO3, agent: 'pi' }],
       agent: 'pi',
       model: MODEL,
+      team_engine: 'herdr',
     });
     const run = o.createRun(ticket.id);
     runs.push({ o, id: run.id });
@@ -458,6 +520,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
       repo_agents: { 'bond-app-sandbox-3': 'pi' },
       model: MODEL,
       timeout_minutes: 20,
+      team_engine: 'herdr',
     });
     const run = o.createRun(ticket.id);
     runs.push({ o, id: run.id });
