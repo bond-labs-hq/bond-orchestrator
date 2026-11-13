@@ -120,9 +120,45 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
   let tempBranchPushed = false;
   let workDir = '';
 
+  async function cleanStaleNoUrlBranches(hubRepo: string): Promise<void> {
+    try {
+      const raw = await gh(['api', `repos/${hubRepo}/git/matching-refs/heads/test/no-url-`]);
+      const refs = JSON.parse(raw) as Array<{ ref: string; object?: { sha: string } }>;
+      const oneHourAgo = Date.now() - 3600_000;
+      for (const r of refs) {
+        if (!r.ref.startsWith('refs/heads/test/no-url-')) continue;
+        const branchName = r.ref.replace(/^refs\/heads\//, '');
+        let isStale = false;
+        const tsMatch = branchName.match(/^test\/no-url-(\d+)$/);
+        if (tsMatch) {
+          const ts = Number(tsMatch[1]);
+          if (!isNaN(ts) && ts < oneHourAgo) {
+            isStale = true;
+          }
+        }
+        if (!isStale && r.object?.sha) {
+          try {
+            const commitRaw = await gh(['api', `repos/${hubRepo}/git/commits/${r.object.sha}`]);
+            const commit = JSON.parse(commitRaw);
+            const dateStr = commit.committer?.date || commit.author?.date;
+            if (dateStr && new Date(dateStr).getTime() < oneHourAgo) {
+              isStale = true;
+            }
+          } catch {}
+        }
+        if (isStale) {
+          try {
+            await gh(['api', '-X', 'DELETE', `repos/${hubRepo}/git/refs/heads/${branchName}`]);
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
   before(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-hub-e2e-'));
     token = (await gh(['auth', 'token'])).trim();
+    await cleanStaleNoUrlBranches(HUB);
   });
 
   after(async () => {
@@ -251,6 +287,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
   });
 
   it('criterion 3 (fixed checks): a repo without url blocks the run with no agent, and «Aprobar arreglos» completes it', async () => {
+    await cleanStaleNoUrlBranches(HUB);
     // A temporary branch of the test hub where bond-app-sandbox-3 has no url.
     workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-hub-nourl-'));
     await execFileAsync('git', ['clone', '-q', `https://github.com/${HUB}.git`, workDir], { env: ghEnv });

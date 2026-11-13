@@ -560,6 +560,42 @@ export class HubSession {
         opened = true;
         break;
       }
+      // If the orchestrator agent has already finished its turn (seq > 0, question, or idle/blocked)
+      // without opening the team (e.g. it paused to ask the user a question first),
+      // we don't need to burn the full timeout waiting for it.
+      if (Date.now() - (teamDeadline - waitMs) > 10_000) {
+        try {
+          const listRes = await this.runner(['herdr', 'agent', 'list'], 10_000);
+          if (listRes.exitCode === 0) {
+            const data = JSON.parse(listRes.stdout);
+            const agents = (data.result?.agents || []) as any[];
+            const isLeader = (a: any) => {
+              if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') return true;
+              const cleanCwd = a.cwd?.replace(/\/+$/, '');
+              if (cleanCwd === HUB_DIR) return true;
+              if (a.pane_id && (a.pane_id === pane || a.pane_id === 'w1:p1')) return true;
+              return false;
+            };
+            const leader = agents.find(isLeader);
+            if (leader) {
+              const seq =
+                typeof leader.completion_seq === 'number'
+                  ? leader.completion_seq
+                  : Number(leader.completion_seq || 0);
+              const isWaiting =
+                leader.agent_status === 'blocked' ||
+                leader.agent_status === 'waiting' ||
+                Boolean(leader.question) ||
+                ((leader.agent_status === 'idle' || leader.agent_status === 'done') && seq > 0);
+              if (isWaiting) {
+                break;
+              }
+            }
+          }
+        } catch {
+          // ignore error in check
+        }
+      }
       await new Promise((r) => setTimeout(r, pollMs));
     }
     if (!opened) {

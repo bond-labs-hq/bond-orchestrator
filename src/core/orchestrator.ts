@@ -776,29 +776,42 @@ export class Orchestrator {
               agent_status?: string;
               completion_seq?: number;
               cwd?: string;
+              pane_id?: string;
+              question?: unknown;
             }>;
             const anyWorking = agents.some((a) => a.agent_status === 'working');
             if (anyWorking) {
               isBlocked = false;
             } else if (agents.length > 0) {
-              const isWaiting = (a: { agent_status?: string; completion_seq?: number }) => {
-                if (a.agent_status === 'blocked') return true;
+              const isWaiting = (a: { agent_status?: string; completion_seq?: number; question?: unknown }) => {
+                if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
+                if (a.question) return true;
                 const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
                 return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
               };
+              const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
+                if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+                  return true;
+                }
+                const cleanCwd = a.cwd?.replace(/\/+$/, '');
+                if (cleanCwd === '/workspace/hub') return true;
+                if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+                return false;
+              };
               const waiting = agents.filter(isWaiting);
-              // P7 criterion 9: with any agent working, the run is Running; if all agents wait, Waiting.
-              if (waiting.length > 0 && agents.every(isWaiting)) {
+              const leader = agents.find(isLeader);
+              const leaderWaiting = Boolean(leader && isWaiting(leader));
+
+              // P7 criterion 9: with any agent working, the run is Running; if all agents wait, Waiting
+              // (the orchestrator asks the user, or is idle after a turn and each repo agent is idle/done/blocked).
+              const activeAgents = agents.filter(
+                (a) => (a.completion_seq || 0) > 0 || a.agent_status === 'blocked' || a.agent_status === 'waiting' || Boolean(a.question)
+              );
+              if (
+                waiting.length > 0 &&
+                (leaderWaiting || waiting.length === activeAgents.length)
+              ) {
                 isBlocked = true;
-                const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-                  if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
-                    return true;
-                  }
-                  const cleanCwd = a.cwd?.replace(/\/+$/, '');
-                  if (cleanCwd === '/workspace/hub') return true;
-                  if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
-                  return false;
-                };
                 waitingAgentName = waiting
                   .map((a) => (isLeader(a) ? 'hub leader' : (a.name || a.agent || 'agente')))
                   .join(', ');
@@ -1779,7 +1792,8 @@ export class Orchestrator {
           }>;
           const waitingList = agents.filter((a) => {
             if (!a.pane_id) return false;
-            if (a.agent_status === 'blocked') return true;
+            if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
+            if ((a as any).question) return true;
             const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
             return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
           });
