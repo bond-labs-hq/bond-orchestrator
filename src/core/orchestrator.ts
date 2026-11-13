@@ -2007,8 +2007,8 @@ export class Orchestrator {
   /** `bond team prompt <branch> <text>` to every agent of the hub run's branch. */
   private async messageTeam(run: Run, ticket: Ticket, text: string): Promise<void> {
     if (ticket.team_engine !== 'herdr') {
-      const machine = run.hc_machine || machineNameForRun(run.id);
       try {
+        const machine = run.hc_machine || machineNameForRun(run.id);
         const terminals = await this.hcClient.getMachineTerminals(machine);
         const branchTerminals = terminals.filter(
           (t) => t.state === 'live' && t.labels?.['bond.branch'] === ticket.target_branch && t.address
@@ -2034,7 +2034,8 @@ export class Orchestrator {
     const engineEnv = ticket.team_engine && ticket.team_engine !== 'herdr' ? 'BOND_TEAM_ENGINE=hc ' : '';
     const res = await this.hubSessionOf(run).runner(
       // Review L3: bond team prompt has no end of options; a message never starts with '-'.
-      ['sh', '-c', `cd ${HUB_DIR} && exec ${engineEnv}bond team prompt "$@" </dev/null`, '--', ticket.target_branch, text.startsWith('-') ? `Mensaje: ${text}` : text, '--no-record'],
+      // Review r2: engineEnv must precede exec in shell syntax (VAR=val exec cmd).
+      ['sh', '-c', `cd ${HUB_DIR} && ${engineEnv}exec bond team prompt "$@" </dev/null`, '--', ticket.target_branch, text.startsWith('-') ? `Mensaje: ${text}` : text, '--no-record'],
       60_000
     );
     if (res.exitCode !== 0) {

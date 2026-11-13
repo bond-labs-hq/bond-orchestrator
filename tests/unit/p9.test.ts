@@ -494,5 +494,48 @@ describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
       assert.match(sentItem.text, /La verificación de bond-app falló/);
       assert.match(sentItem.text, /AssertionError/);
     });
+
+    it('exercises the docker exec fallback with BOND_TEAM_ENGINE=hc before exec when hcClient fails (M-1r)', async () => {
+      const { orchestrator, ticketRepo, runRepo, docker, hcClient } = setup();
+
+      const ticket = ticketRepo.create({
+        title: 'Hub HC Fallback Prompt',
+        repos: [{ url: 'https://github.com/org/repo-a' }, { url: 'https://github.com/org/repo-b' }],
+        team_engine: 'hc',
+      });
+      const run = orchestrator.createRun(ticket.id);
+      runRepo.update(run.id, {
+        state: 'running',
+        container_name: 'test-ctr',
+        hc_machine: 'bond-test-fallback',
+        hc_terminal: 'bond-test-fallback/t1',
+      });
+
+      // Make hcClient throw to force fallback to docker exec bond team prompt
+      hcClient.getMachineTerminals = async () => {
+        throw new Error('hc daemon unreachable');
+      };
+
+      const executedCommands: string[][] = [];
+      docker.exec = async (_ctr, cmd) => {
+        executedCommands.push(cmd);
+        return { stdout: '✓ prompt delivered\n', stderr: '', exitCode: 0 };
+      };
+
+      // Call nudgeRun (which routes to messageTeam in running state)
+      await orchestrator.nudgeRun(run.id, 'Fallback message');
+
+      assert.strictEqual(executedCommands.length, 1, 'Should call docker exec once for fallback');
+      const shCmd = executedCommands[0];
+      const shIdx = shCmd.indexOf('sh');
+      assert.ok(shIdx >= 0, 'Should invoke sh');
+      assert.strictEqual(shCmd[shIdx + 1], '-c');
+      // Verify BOND_TEAM_ENGINE=hc is placed BEFORE exec (valid shell semantics)
+      const script = shCmd[shIdx + 2];
+      assert.match(script, /BOND_TEAM_ENGINE=hc\s+exec bond team prompt/);
+      assert.ok(!script.includes('exec BOND_TEAM_ENGINE=hc'), 'exec must not precede environment variable assignment');
+      assert.strictEqual(shCmd[shIdx + 4], ticket.target_branch);
+      assert.strictEqual(shCmd[shIdx + 5], 'Fallback message');
+    });
   });
 });
