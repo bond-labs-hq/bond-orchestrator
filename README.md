@@ -153,8 +153,16 @@ npm install -g @jmanuelcorral/bond-app
 
 # O desde un paquete local:
 npm pack
-npm install -g ./jmanuelcorral-bond-app-0.1.0.tgz
+npm install -g ./jmanuelcorral-bond-app-0.1.2.tgz
 ```
+
+### Publicar en npm
+
+- Subir `version` en `package.json`: una versión publicada no se puede sobrescribir (npm rechaza republicar la misma).
+- Comprobar el contenido antes de publicar: `npm pack --dry-run`. No deben aparecer los ficheros generados de los mods (`gpui-kit.d.ts`, `jsconfig.json`); están excluidos con patrones `!` en `files`.
+- Requiere una cuenta npm con permisos sobre el scope `@jmanuelcorral` y sesión en `registry.npmjs.org` (`npm login --registry https://registry.npmjs.org/`; el token debe permitir publicar).
+- `publishConfig.registry` ya fija el destino a npmjs. Si el `.npmrc` de la máquina apunta el scope a otro registro (p. ej. `@jmanuelcorral:registry=https://npm.pkg.github.com`), al instalar hay que sobrescribirlo: `npm install -g @jmanuelcorral/bond-app --@jmanuelcorral:registry=https://registry.npmjs.org/`.
+- Publicar desde el repo con procedencia: `npm publish --provenance` (npm ≥ 10.2 y repo en GitHub; genera attestations SLSA que 0.1.0/0.1.1 no tienen).
 
 ### Comandos del binario `bond-app`
 
@@ -169,7 +177,7 @@ npm install -g ./jmanuelcorral-bond-app-0.1.0.tgz
 - `bond-app status [opciones]` — Consulta el estado del orquestador y la integración con herdr-app.
   - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--json`.
   - Código de salida: 0 si el orquestador está corriendo (o si se invoca con `--json`), 1 si está parado.
-- `bond-app --version` (`-v`, `version`) — Muestra la versión (`0.1.0`).
+- `bond-app --version` (`-v`, `version`) — Muestra la versión (`0.1.2`).
 - `bond-app --help` (`-h`, `help`) — Muestra la ayuda de uso.
 
 ### Arranque desde bond (`bond app`)
