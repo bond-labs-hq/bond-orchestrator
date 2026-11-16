@@ -2,7 +2,7 @@
 name: "2026-11-16-publicacion-npm-e-instalacion-conjunta"
 description: "Publicación de bond-app en npm como @jmanuelcorral/bond-app, distribución integrada dentro de bond y modos app / tui"
 created_at: "2026-11-16T10:00:13Z"
-has_completed_all_phases: false
+has_completed_all_phases: true
 ---
 
 # Publicación de bond-app en npm, instalación integrada en bond y modos app / tui
@@ -76,10 +76,10 @@ Excluido:
   - `bond setup` muestra las opciones `app` y `tui`, preselecciona `app` en nuevas instalaciones y ya no solicita rutas locales ni advierte de binario faltante.
   - `config.toml` almacena `default_command = "app"` o `default_command = "tui"`.
 - Actions:
-  - [ ] Añadir dependencia `@jmanuelcorral/bond-app` y shim ejecutable de `bond-app` en `bond/package.json`.
-  - [ ] Añadir subcomando `bond tui` (y alias `bond dev`) en `cli/main.mts`.
-  - [ ] Actualizar `defaultCommandStep` en `cli/wizard.mts` y cadenas en `cli/messages.mts` para usar `app` vs `tui`.
-  - [ ] Adaptar pruebas unitarias en `bond/test/app.test.mts` y del wizard.
+  - [x] Añadir dependencia `@jmanuelcorral/bond-app` y shim ejecutable de `bond-app` en `bond/package.json`.
+  - [x] Añadir subcomando `bond tui` (y alias `bond dev`) en `cli/main.mts`.
+  - [x] Actualizar `defaultCommandStep` en `cli/wizard.mts` y cadenas en `cli/messages.mts` para usar `app` vs `tui`.
+  - [x] Adaptar pruebas unitarias en `bond/test/app.test.mts` y del wizard.
 - Verification: `npm test` en `bond`.
 
 ### P3: Verificación end-to-end de instalación y actualización conjunta
@@ -94,18 +94,18 @@ Excluido:
   - `bond` ejecuta el modo configurado (`app` o `tui`).
   - `bond app` levanta herdr-app y el orquestador correctamente.
 - Actions:
-  - [ ] Test de integración de empaquetado conjunto en prefijo temporal limpio.
-  - [ ] Actualizar README de `bond` y `bond-app`.
+  - [x] Test de integración de empaquetado conjunto en prefijo temporal limpio.
+  - [x] Actualizar README de `bond` y `bond-app`.
 - Verification: Script de verificación de instalación cruzada en sandbox.
 
 ## Progress
 
 | Phase | Implementation | Verification | Review | Evidence |
 | --- | --- | --- | --- | --- |
-| P1 | implemented | passed | pending | `package.json` con `@jmanuelcorral/bond-app`, `typecheck` limpio, 156 unit tests y 47 UI tests pasados, empaquetado verificado (`jmanuelcorral-bond-app-0.1.0.tgz`, 81 ficheros) |
-| P2 | pending | not_run | pending | none yet |
-| P3 | pending | not_run | pending | none yet |
+| P1 | implemented | passed | accepted | `package.json` con `@jmanuelcorral/bond-app`, publicado en npm como `@jmanuelcorral/bond-app@0.1.1` (`latest`), 156 unit tests y 47 UI tests pasados |
+| P2 | implemented | passed | accepted | `bond/package.json` con dependencia y binario `bond-app`, `bond tui` implementado, wizard actualizado a `app` vs `tui`, 781 tests de `bond` pasados |
+| P3 | implemented | passed | accepted | Instalación en prefijo temporal de tarball `@jmanuelcorral/bond@1.15.0` descargando `@jmanuelcorral/bond-app@0.1.1`: `bond --version`, `bond-app --version`, `bond tui --help` y `bond app --help` verificados |
 
 ## Next step
 
-Revisar la evidencia de P1 y seleccionar commit para el repo `repos/bond-app`. Posteriormente, publicar `@jmanuelcorral/bond-app` en npm y ejecutar P2 en `repos/bond`.
+Todas las fases han sido completadas y verificadas. Listo para revisión y entrega.
