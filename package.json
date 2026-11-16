@@ -1,8 +1,19 @@
 {
-  "name": "bond-app",
+  "name": "@jmanuelcorral/bond-app",
   "version": "0.1.0",
-  "private": true,
   "description": "Local orchestrator and hub-container runner for multi-agent tickets",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jmanuelcorral/bond-app.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jmanuelcorral/bond-app/issues"
+  },
+  "homepage": "https://github.com/jmanuelcorral/bond-app#readme",
   "type": "module",
   "bin": {
     "bond-app": "./bin/bond-app.js"

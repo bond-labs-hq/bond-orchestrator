@@ -146,11 +146,14 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
 
 ## Arrancar y CLI bond-app
 
-`bond-app` se distribuye como paquete npm con el binario `bond-app` (P8, D21). Se puede ejecutar directamente desde el repo o empaquetarlo e instalarlo globalmente:
+`bond-app` se distribuye como paquete npm público (`@jmanuelcorral/bond-app`) con el binario `bond-app`. Se puede instalar directamente desde npm, desde el repo o empaquetarlo localmente:
 
 ```sh
+npm install -g @jmanuelcorral/bond-app
+
+# O desde un paquete local:
 npm pack
-npm install -g ./bond-app-0.1.0.tgz
+npm install -g ./jmanuelcorral-bond-app-0.1.0.tgz
 ```
 
 ### Comandos del binario `bond-app`
