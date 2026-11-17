@@ -162,11 +162,12 @@ describe('Watchdog (Criteria 3 & 4, N2)', () => {
     });
 
     const run = runRepo.create(ticket.id, 'run-queued-timeout');
-    // Set updated_at to 3 minutes ago
+    // Set created_at to 3 minutes ago
     const threeMinutesAgo = new Date(Date.now() - 180_000).toISOString();
     runRepo.update(run.id, {
       state: 'queued',
       container_name: 'bond-app-run-queued-timeout',
+      created_at: threeMinutesAgo,
       updated_at: threeMinutesAgo,
     });
 

@@ -484,7 +484,16 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
 
   it('criterion 3 (hub agent): a repo the story names and the hub lacks blocks the run; approving adds it', async (t) => {
     if (!piConfig()) return t.skip('no llamaswap provider in ~/.pi/agent/models.json');
-    const o = makeOrchestrator(tempDir, `${instanceId}-4`, {}, token);
+    // Stand-in hub agent (P3 criterion 6): deterministic response independent of LLM freeform output
+    const fakeAgent = [
+      'sh', '-c',
+      'if grep -q "repos.bond-app-sandbox]" /workspace/hub/hub.toml 2>/dev/null; then ' +
+        'echo \'{"ready": true, "missing": [], "summary": "el hub cubre la historia"}\'; ' +
+      'else ' +
+        'echo \'{"ready": false, "missing": [{"name": "bond-app-sandbox", "url": "' + EXTRA + '", "why": "hace falta"}], "summary": "falta bond-app-sandbox"}\'; ' +
+      'fi',
+    ];
+    const o = makeOrchestrator(tempDir, `${instanceId}-4`, { analysisCommand: fakeAgent }, token);
     const ticket = o.ticketRepo.create({
       id: `p5-c3b-${Date.now()}`,
       title: 'Enlazar los README de los tres repos de prueba',

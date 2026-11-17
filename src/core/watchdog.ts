@@ -71,9 +71,9 @@ export class Watchdog {
         return true;
       }
 
-      // 2. Queued timeout check (M-D): ensures stranded queued runs time out
+      // 2. Queued timeout check (M-D, P3 criterion 4): timeout measured strictly from created_at
       if (run.state === 'queued') {
-        const queuedAt = new Date(run.updated_at || run.created_at).getTime();
+        const queuedAt = new Date(run.created_at).getTime();
         const queuedElapsedMs = Date.now() - queuedAt;
         const maxQueuedMs =
           ticket.timeout_minutes > 0

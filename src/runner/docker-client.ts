@@ -85,6 +85,19 @@ export class DockerClient {
     }
   }
 
+  async inspectNetwork(networkName: string): Promise<Record<string, unknown> | null> {
+    try {
+      const { stdout } = await execFileAsync('docker', ['network', 'inspect', networkName]);
+      const parsed = JSON.parse(stdout);
+      if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null) {
+        return parsed[0] as Record<string, unknown>;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async listManagedNetworks(instanceId?: string): Promise<DockerNetworkSummary[]> {
     const args = [
       'network',

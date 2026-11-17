@@ -1,7 +1,17 @@
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { URL } from 'node:url';
 import crypto from 'node:crypto';
-import { Orchestrator, ValidationError, RebuildInProgressError, GitHubCredentialMissingError, UnmergedBranchError } from '../core/orchestrator.ts';
+import {
+  Orchestrator,
+  ValidationError,
+  RebuildInProgressError,
+  GitHubCredentialMissingError,
+  UnmergedBranchError,
+  NotFoundError,
+  ConflictError,
+  JsonParseError,
+  PayloadTooLargeError,
+} from '../core/orchestrator.ts';
 import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
@@ -62,8 +72,8 @@ export function createServer(orchestrator: Orchestrator): Server {
         req.on('data', (chunk) => {
           bytes += chunk.length;
           if (bytes > maxBytes) {
-            req.destroy();
-            reject(new Error('Payload too large'));
+            req.pause();
+            reject(new PayloadTooLargeError('Payload too large'));
             return;
           }
           body += chunk.toString();
@@ -76,12 +86,12 @@ export function createServer(orchestrator: Orchestrator): Server {
           try {
             const parsed = JSON.parse(body);
             if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-              reject(new Error('JSON body must be an object'));
+              reject(new JsonParseError('JSON body must be an object'));
               return;
             }
             resolve(parsed);
           } catch {
-            reject(new Error('Invalid JSON'));
+            reject(new JsonParseError('Invalid JSON'));
           }
         });
         req.on('error', reject);
@@ -149,8 +159,11 @@ export function createServer(orchestrator: Orchestrator): Server {
           const preview = await orchestrator.getDeletePreview(ticketId);
           sendJson(200, preview);
         } catch (err: unknown) {
-          const msg = (err as Error).message;
-          sendJson(msg.includes('not found') ? 404 : 500, { error: msg });
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+          } else {
+            sendJson(500, { error: (err as Error).message });
+          }
         }
         return;
       }
@@ -203,9 +216,10 @@ export function createServer(orchestrator: Orchestrator): Server {
                 branch: err.branch,
                 base: err.base,
               });
+            } else if (err instanceof NotFoundError) {
+              sendJson(404, { error: (err as Error).message });
             } else {
-              const msg = (err as Error).message;
-              sendJson(msg.includes('not found') ? 404 : 500, { error: msg });
+              sendJson(500, { error: (err as Error).message });
             }
           }
           return;
@@ -232,11 +246,12 @@ export function createServer(orchestrator: Orchestrator): Server {
             const run = orchestrator.createRun(ticketId);
             sendJson(201, run);
           } catch (err: unknown) {
-            const msg = (err as Error).message;
-            if (msg.includes('not found')) {
-              sendJson(404, { error: msg });
+            if (err instanceof NotFoundError) {
+              sendJson(404, { error: (err as Error).message });
+            } else if (err instanceof ValidationError) {
+              sendJson(400, { error: (err as Error).message });
             } else {
-              sendJson(400, { error: msg });
+              sendJson(500, { error: (err as Error).message });
             }
           }
           return;
@@ -263,12 +278,11 @@ export function createServer(orchestrator: Orchestrator): Server {
             sendJson(400, { error: message, code: err.code });
           } else if (
             err instanceof ValidationError ||
-            message.includes('not found') ||
-            message.includes('Missing') ||
-            message.includes('Invalid') ||
-            message.includes('already exists')
+            err instanceof InvalidStateTransitionError
           ) {
             sendJson(400, { error: message });
+          } else if (err instanceof NotFoundError) {
+            sendJson(404, { error: message });
           } else {
             // L1: Return 500 for infrastructure errors
             sendJson(500, { error: message });
@@ -477,9 +491,10 @@ export function createServer(orchestrator: Orchestrator): Server {
                 branch: err.branch,
                 base: err.base,
               });
+            } else if (err instanceof NotFoundError) {
+              sendJson(404, { error: (err as Error).message });
             } else {
-              const msg = (err as Error).message;
-              sendJson(msg.includes('not found') ? 404 : 500, { error: msg });
+              sendJson(500, { error: (err as Error).message });
             }
           }
           return;
@@ -575,8 +590,8 @@ export function createServer(orchestrator: Orchestrator): Server {
         sendJson(409, { error: err.message });
         return;
       }
-      if (err instanceof InvalidVersionError) {
-        sendJson(400, { error: err.message });
+      if (err instanceof InvalidVersionError || err instanceof JsonParseError || err instanceof ValidationError) {
+        sendJson(400, { error: (err as Error).message });
         return;
       }
       if (err instanceof InvalidStateTransitionError) {
@@ -587,15 +602,15 @@ export function createServer(orchestrator: Orchestrator): Server {
         });
         return;
       }
+      if (err instanceof PayloadTooLargeError) {
+        sendJson(413, { error: (err as Error).message });
+        return;
+      }
+      if (err instanceof NotFoundError) {
+        sendJson(404, { error: (err as Error).message });
+        return;
+      }
       const e = err as Error;
-      if (e.message === 'Invalid JSON' || e.message === 'JSON body must be an object') {
-        sendJson(400, { error: e.message });
-        return;
-      }
-      if (e.message === 'Payload too large') {
-        sendJson(413, { error: e.message });
-        return;
-      }
       sendJson(500, { error: e.message || 'Internal server error' });
     }
   });

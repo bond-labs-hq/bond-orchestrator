@@ -68,6 +68,19 @@ export const BUNDLE_PATH = '/tmp/bond-delivery.bundle';
 export const COMMIT_EXIT = { treeChanged: 9 } as const;
 
 /**
+ * Límite y garantías de la guarda MEDIUM-2 (M-1, M-2, M-3):
+ * - M-1: Si la captura del árbol de trabajo falla antes de la verificación (con verify_commands no vacío),
+ *   la entrega falla en cerrado y el run se bloquea (no se entrega sin verificar).
+ * - M-2: El commit se genera directamente desde el árbol verificado usando un índice temporal
+ *   (GIT_INDEX_FILE) y `git commit-tree`, garantizando que el índice compartido (.git/index) con el
+ *   agente vivo no puede interponerse ni alterar el commit.
+ * - M-3: Para cerrar el «flip-flop», el orquestador verifica el árbol de trabajo al inicio de la
+ *   verificación, después de cada comando de verificación y antes del commit. Como límite documentado:
+ *   si un proceso en el contenedor mutara un archivo y lo restaurara exactamente a su estado inicial
+ *   en medio de la ejecución de un mismo comando (flip-flop intra-comando), el árbol final verificado
+ *   coincide idénticamente con el commit, pero para hermetismo completo contra agentes hostiles se
+ *   requeriría congelar los procesos del contenedor (cgroups freezer) o montar el árbol en solo lectura.
+ *
  * Runs as `runner` in the clone before verification to capture the working tree sha (MEDIUM-2).
  * Args: directory (default /workspace/repo).
  */
@@ -85,6 +98,9 @@ export const TREE_SCRIPT = [
  * run's branch or if the tree changed after verification, bundles that branch and prints its head sha.
  * Nothing it prints decides what is pushed (review HIGH-1: the agent controls the clone and /tmp):
  * root checks the bundle against this sha and measures the branch against the real base from GitHub.
+ *
+ * M-2: Uses an isolated temporary index (GIT_INDEX_FILE) and `git commit-tree` so the shared
+ * .git/index cannot interfere.
  */
 export const COMMIT_SCRIPT = [
   'set -eu',
@@ -94,13 +110,22 @@ export const COMMIT_SCRIPT = [
   `bundle="\${6:-${BUNDLE_PATH}}"`,
   'cur=$(git symbolic-ref --quiet --short HEAD || true)',
   'if [ "$cur" != "$1" ]; then echo "the clone is on \'$cur\', not on the run branch \'$1\'" >&2; exit 3; fi',
-  'git -c core.hooksPath=/dev/null add -A',
+  'tmp_index=$(mktemp)',
+  'rm -f "$tmp_index"',
+  'trap \'rm -f "$tmp_index"\' EXIT',
+  'GIT_INDEX_FILE="$tmp_index" git -c core.hooksPath=/dev/null add -A',
+  'cur_tree=$(GIT_INDEX_FILE="$tmp_index" git write-tree)',
   'if [ -n "${7:-}" ]; then',
-  '  cur_tree=$(git write-tree)',
   `  if [ "$cur_tree" != "$7" ]; then echo "commit failed: working tree changed after verification ($cur_tree != $7)" >&2; exit ${COMMIT_EXIT.treeChanged}; fi`,
   'fi',
-  'if ! git diff --cached --quiet; then',
-  '  git -c core.hooksPath=/dev/null -c user.name="$3" -c user.email="$4" commit -q --no-verify -m "$2"',
+  'head_tree=$(git rev-parse --verify --quiet "HEAD^{tree}" 2>/dev/null || true)',
+  'if [ "$cur_tree" != "$head_tree" ]; then',
+  '  if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then',
+  '    commit_sha=$(GIT_AUTHOR_NAME="$3" GIT_AUTHOR_EMAIL="$4" GIT_COMMITTER_NAME="$3" GIT_COMMITTER_EMAIL="$4" git commit-tree "$cur_tree" -p HEAD -m "$2")',
+  '  else',
+  '    commit_sha=$(GIT_AUTHOR_NAME="$3" GIT_AUTHOR_EMAIL="$4" GIT_COMMITTER_NAME="$3" GIT_COMMITTER_EMAIL="$4" git commit-tree "$cur_tree" -m "$2")',
+  '  fi',
+  '  git update-ref "refs/heads/$1" "$commit_sha"',
   'fi',
   'rm -f -- "$bundle"',
   'git bundle create -q "$bundle" "refs/heads/$1"',

@@ -90,7 +90,7 @@ export class RunRepository {
         hc_machine = ?, hc_terminal = ?, cost_usd = ?, cleanup_pending = ?,
         verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?, repo_states = ?,
         active_ms = ?, last_active_at = ?,
-        started_at = ?, finished_at = ?, updated_at = ?
+        started_at = ?, finished_at = ?, updated_at = ?, created_at = ?
       WHERE id = ?
     `);
 
@@ -113,6 +113,7 @@ export class RunRepository {
       merged.started_at || null,
       merged.finished_at || null,
       merged.updated_at,
+      merged.created_at,
       id
     );
 

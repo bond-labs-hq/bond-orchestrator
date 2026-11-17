@@ -28,7 +28,7 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
-import { HUB_DIR, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
+import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
   validateGitHubUrl,
   validateGitHubIssueUrl,
@@ -44,6 +44,34 @@ import {
   type TeamStatusRow,
 } from '../types.ts';
 import type { AppConfig } from '../config.ts';
+
+export class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFoundError';
+  }
+}
+
+export class ConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConflictError';
+  }
+}
+
+export class JsonParseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JsonParseError';
+  }
+}
+
+export class PayloadTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PayloadTooLargeError';
+  }
+}
 
 export class UnmergedBranchError extends Error {
   public readonly repo: string;
@@ -119,6 +147,20 @@ export class Orchestrator {
   private inFlightTerminations = new Set<string>();
   private startingRuns = new Set<string>();
   private isReconciling = false;
+  // L2: Cancellation requested while run is starting
+  private cancellationRequested = new Set<string>();
+
+  get startingRunsCount(): number {
+    return this.startingRuns.size;
+  }
+
+  get inFlightTerminationsCount(): number {
+    return this.inFlightTerminations.size;
+  }
+
+  get isReconcilingInProgress(): boolean {
+    return this.isReconciling;
+  }
   // N-1 (P1 debt): strikes per run for consecutive periodic sweeps with the container not Up.
   private missingContainerStrikes = new Map<string, number>();
   // P2 criterion 7: guard against concurrent image rebuilds.
@@ -198,7 +240,7 @@ export class Orchestrator {
    */
   getAgentConfigPath(agent: string): string {
     if (!isValidAgent(agent)) {
-      throw new Error(`Unsupported agent '${agent}' (N8)`);
+      throw new ValidationError(`Unsupported agent '${agent}' (N8)`);
     }
     switch (agent) {
       case 'pi':
@@ -459,6 +501,14 @@ export class Orchestrator {
             continue;
           }
           try {
+            // Criterion 4: sweep networks with grace period, matching orphan container policy
+            const insp = await this.dockerClient.inspectNetwork(n.name);
+            if (insp && typeof insp.Created === 'string') {
+              const createdTime = new Date(insp.Created).getTime();
+              if (Date.now() - createdTime <= gracePeriodMs) {
+                continue;
+              }
+            }
             await this.dockerClient.removeNetwork(n.name);
             orphanedNetworksRemoved.push(n.name);
           } catch {
@@ -935,7 +985,7 @@ export class Orchestrator {
     const existing = this.deliveries.get(runId);
     if (existing) return existing;
     const run = this.runRepo.get(runId);
-    if (!run) throw new Error(`Run '${runId}' not found`);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
     if (run.state !== 'running' && run.state !== 'verifying' && run.state !== 'finished') {
       throw new InvalidStateTransitionError(run.state, 'verifying');
     }
@@ -1007,6 +1057,11 @@ export class Orchestrator {
         if (treeRes.exitCode === 0) {
           expectedTree = /tree=([0-9a-f]{40})\b/.exec(treeRes.stdout)?.[1] || '';
         }
+        // M-1: Fail closed if tree capture fails with non-empty verify_commands
+        if (!expectedTree) {
+          this.setState(runId, 'verifying', 'blocked', `delivery_failed: working tree capture failed before verification (exit ${treeRes.exitCode}): ${treeRes.stderr || treeRes.stdout}`);
+          return current();
+        }
       }
 
       const verification: string[] = [];
@@ -1027,6 +1082,25 @@ export class Orchestrator {
         if (!stillVerifying()) return current();
         if (res.exitCode !== 0) {
           return await this.verificationFailed(runId, ticket, cmd, res);
+        }
+        // M-3: Verify intermediate tree after each verification command to close flip-flops
+        if (expectedTree) {
+          const intermediateTreeRes = await this.dockerClient.exec(
+            ctr,
+            ['sh', '-c', TREE_SCRIPT, 'runner-tree', '/workspace/repo'],
+            'runner',
+            30_000
+          );
+          const intermediateTree = intermediateTreeRes.exitCode === 0
+            ? /tree=([0-9a-f]{40})\b/.exec(intermediateTreeRes.stdout)?.[1] || ''
+            : '';
+          if (intermediateTree !== expectedTree) {
+            return await this.verificationFailed(runId, ticket, `intermediate working tree check after '${cmd}'`, {
+              stdout: intermediateTreeRes.stdout,
+              stderr: `working tree changed during verification (${intermediateTree || 'capture failed'} != ${expectedTree})`,
+              exitCode: COMMIT_EXIT.treeChanged,
+            });
+          }
         }
         verification.push(`\`${cmd}\`: OK`);
       }
@@ -1225,7 +1299,7 @@ export class Orchestrator {
    */
   async nudgeRun(runId: string, message: string): Promise<Run> {
     const run = this.runRepo.get(runId);
-    if (!run) throw new Error(`Run '${runId}' not found`);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
     const text = typeof message === 'string' ? message.trim() : '';
     if (!text || text.length > 4000) throw new ValidationError("'message' must be 1 to 4000 characters");
     if (this.deliveries.has(runId)) {
@@ -1235,7 +1309,7 @@ export class Orchestrator {
       throw new ValidationError(`Only a blocked or running run can be nudged (this one is '${run.state}')`);
     }
     const ticket = this.ticketRepo.get(run.ticket_id);
-    if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
+    if (!ticket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
     if (ticket.mode === 'hub') return this.nudgeTeam(run, ticket, text);
     const terminal = await this.notifyAgent(runId, ticket, text);
     this.agentEvent(run, 'nudge', { terminal, message: text, from_state: run.state });
@@ -1512,9 +1586,9 @@ export class Orchestrator {
     token?: string
   ): Promise<'pushed' | 'nothing_to_deliver'> {
     const run = this.runRepo.get(runId);
-    if (!run) throw new Error(`Run '${runId}' not found`);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
     const ticket = this.ticketRepo.get(run.ticket_id);
-    if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
+    if (!ticket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
     assertPushTarget(ticket, repoUrl, branch);
     if (!/^[0-9a-f]{40}$/.test(expectedSha)) throw new Error('Invalid expected head sha');
     if (!run.container_name) throw new Error('The run has no container');
@@ -1616,9 +1690,14 @@ export class Orchestrator {
             'runner',
             30_000
           );
+          let tree = '';
           if (treeRes.exitCode === 0) {
-            const tree = /tree=([0-9a-f]{40})\b/.exec(treeRes.stdout)?.[1];
+            tree = /tree=([0-9a-f]{40})\b/.exec(treeRes.stdout)?.[1] || '';
             if (tree) expectedTrees[t.key] = tree;
+          }
+          // M-1: Fail closed if tree capture fails with non-empty verify_commands
+          if (!tree) {
+            return await this.verificationFailed(runId, ticket, `${t.key}: working tree capture failed before verification (exit ${treeRes.exitCode})`, treeRes);
           }
         }
         for (const cmd of ticket.verify_commands) {
@@ -1635,6 +1714,25 @@ export class Orchestrator {
           }
           if (!stillVerifying()) return current();
           if (res.exitCode !== 0) return await this.verificationFailed(runId, ticket, `${t.key}: ${cmd}`, res);
+          // M-3: Verify intermediate tree after each verification command to close flip-flops
+          if (expectedTrees[t.key]) {
+            const intermediateTreeRes = await this.dockerClient.exec(
+              run.container_name,
+              ['sh', '-c', TREE_SCRIPT, 'runner-tree', wt],
+              'runner',
+              30_000
+            );
+            const intermediateTree = intermediateTreeRes.exitCode === 0
+              ? /tree=([0-9a-f]{40})\b/.exec(intermediateTreeRes.stdout)?.[1] || ''
+              : '';
+            if (intermediateTree !== expectedTrees[t.key]) {
+              return await this.verificationFailed(runId, ticket, `${t.key}: intermediate working tree check after '${cmd}'`, {
+                stdout: intermediateTreeRes.stdout,
+                stderr: `working tree changed during verification (${intermediateTree || 'capture failed'} != ${expectedTrees[t.key]})`,
+                exitCode: COMMIT_EXIT.treeChanged,
+              });
+            }
+          }
           verification.push(`${t.key}: \`${cmd}\`: OK`);
         }
       }
@@ -1809,9 +1907,9 @@ export class Orchestrator {
    */
   async analyzeHub(runId: string): Promise<HubAnalysis> {
     const run = this.runRepo.get(runId);
-    if (!run) throw new Error(`Run '${runId}' not found`);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
     const ticket = this.ticketRepo.get(run.ticket_id);
-    if (!ticket) throw new Error(`Ticket '${run.ticket_id}' not found`);
+    if (!ticket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
     const session = this.hubSessionOf(run);
     const warnings: string[] = [];
 
@@ -1872,7 +1970,9 @@ export class Orchestrator {
       let res: { stdout: string; stderr: string; exitCode: number };
       try {
         if (argv[0] === 'pi') await this.injectCredentials(run.container_name!, ['pi'], home);
-        res = await session.runAgent(argv, analysisPrompt(ticket, hub, this.analysisNotes.get(runId)), this.config.analysisTimeoutMs, home);
+        const note = this.analysisNotes.get(runId);
+        this.analysisNotes.delete(runId);
+        res = await session.runAgent(argv, analysisPrompt(ticket, hub, note), this.config.analysisTimeoutMs, home);
       } finally {
         await session.removeDir(home);
       }
@@ -1896,17 +1996,19 @@ export class Orchestrator {
       warnings.push('Sin agente de hub: solo cuentan las comprobaciones fijas');
     }
 
+    if (!ticket.hub_url) {
+      warnings.push('El hub se creó desde una lista de repositorios y no tiene URL remota: los cambios en el hub no se entregarán');
+    }
+
     return buildAnalysis({ hub, created: !ticket.hub_url, gaps, warnings, agentSummary });
   }
 
-  /** The hub agent's command: the override, or the ticket's pi in print mode, read-only. */
+  /** The hub agent's command: the override, or pi in print mode, read-only. */
   private analysisArgv(ticket: Ticket): string[] | null {
     const cmd = this.config.analysisCommand;
     if (cmd === 'off') return null;
     if (cmd) return [...cmd];
-    if (ticket.agent !== 'pi') return null;
-    // Review M2: --no-approve ignores the hub's .pi (extensions, MCP, settings): the hub's
-    // content is untrusted until a person approves the run.
+    // Hub agent runs read-only pi in print mode regardless of the ticket's agent (P3 criterion 5)
     const argv = ['pi', '-p', '--no-session', '--no-approve', '--tools', 'read,grep,find,ls'];
     // Review L-4: same model check as the team's.
     if (ticket.model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(ticket.model)) argv.push('--model', ticket.model);
@@ -1987,7 +2089,7 @@ export class Orchestrator {
    */
   async approveHubFixes(runId: string): Promise<{ run: Run; applied: string[]; failed: string[] }> {
     const run = this.runRepo.get(runId);
-    if (!run) throw new Error(`Run '${runId}' not found`);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
     if (run.state !== 'blocked' || run.failure_reason !== 'hub_incomplete' || !run.hub_analysis) {
       throw new ValidationError('Solo se aprueban arreglos de un run bloqueado por un hub incompleto');
     }
@@ -2199,6 +2301,8 @@ export class Orchestrator {
         const hub = await session.readHubToml();
         const missing = new Set<string>();
         for (const r of hub.repos) {
+          // P5 debt L-1: validate repo names in unblockHub and prevent _hub_ collision
+          if (!NAME_RE.test(r.name) || r.name === '_hub_') continue;
           if (!r.url || !validateGitHubUrl(r.url)) continue;
           const present = await session.runner(['test', '-e', `${HUB_DIR}/${r.path}/.git`]);
           if (present.exitCode !== 0) {
@@ -2215,7 +2319,7 @@ export class Orchestrator {
         if (!ticket.hub_url) {
           const adds: HubFix[] = ticket.repos
             .map((r) => ({ name: repoNameFromUrl(r.url), url: r.url, base: r.base_branch }))
-            .filter((r) => !hub.repos.some((h) => h.name === r.name))
+            .filter((r) => NAME_RE.test(r.name) && r.name !== '_hub_' && !hub.repos.some((h) => h.name === r.name))
             .map((r) => ({ action: 'hub_add' as const, name: r.name, url: r.url, base_branch: r.base }));
           for (const fix of adds) await session.removeDir(`/workspace/repos/${fix.name}`);
           if (adds.length > 0) await session.applyFixes(adds, ticket.target_branch, token);
@@ -2237,14 +2341,14 @@ export class Orchestrator {
   createRun(ticketId: string): Run {
     const ticket = this.ticketRepo.get(ticketId);
     if (!ticket) {
-      throw new Error(`Ticket '${ticketId}' not found`);
+      throw new NotFoundError(`Ticket '${ticketId}' not found`);
     }
 
     // M10: Refuse second active run per ticket
     const activeRuns = this.runRepo.listActive();
     const existingActive = activeRuns.find((r) => r.ticket_id === ticketId);
     if (existingActive) {
-      throw new Error(`Cannot create a new run: ticket '${ticketId}' already has an active run '${existingActive.id}'`);
+      throw new ValidationError(`Cannot create a new run: ticket '${ticketId}' already has an active run '${existingActive.id}'`);
     }
 
     const run = this.runRepo.create(ticketId);
@@ -2253,10 +2357,14 @@ export class Orchestrator {
   }
 
   /**
-   * Start executing a run.
+   * Start executing a run. Filters options so test-only options cannot be passed (P3 criterion 4).
    */
   async startRun(runId: string, options: StartRunOptions = {}): Promise<Run> {
-    return this.internalStartRun(runId, options);
+    const filtered: StartRunOptions = {
+      githubToken: typeof options?.githubToken === 'string' ? options.githubToken : undefined,
+      allowExistingRemoteBranch: Boolean(options?.allowExistingRemoteBranch),
+    };
+    return this.internalStartRun(runId, filtered);
   }
 
   /**
@@ -2314,11 +2422,11 @@ export class Orchestrator {
   private async internalStartRun(runId: string, options: TestStartRunOptions = {}): Promise<Run> {
     const run = this.runRepo.get(runId);
     if (!run) {
-      throw new Error(`Run '${runId}' not found`);
+      throw new NotFoundError(`Run '${runId}' not found`);
     }
     let ticket = this.ticketRepo.get(run.ticket_id);
     if (!ticket) {
-      throw new Error(`Ticket '${run.ticket_id}' not found`);
+      throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
     }
 
     // L1: Validate input BEFORE creating any resources (network, container, hc machine).
@@ -2535,7 +2643,7 @@ fi
             15000
           );
           if (revParseRes.exitCode === 0) {
-            throw new Error(`Remote branch '${targetBranch}' already exists on origin (N4)`);
+            throw new ValidationError(`Remote branch '${targetBranch}' already exists on origin (N4)`);
           } else if (revParseRes.exitCode > 1) {
             throw new Error(`Failed to check remote branch: ${revParseRes.stderr}`);
           }
@@ -2641,16 +2749,23 @@ fi
           // teardown failure sets cleanup_pending in DB
         }
 
+        // L2: Wait for in-flight termination so we do not race with concurrent cancelRun
+        while (this.inFlightTerminations.has(runId)) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+
         // L2: Mark run failed if not already terminal, preserving any concurrent cancellation reason
         const latest = this.runRepo.get(runId);
         if (latest && latest.state !== 'failed' && latest.state !== 'pr_ready') {
           const oldState = latest.state;
           const failureReason =
-            startError instanceof ValidationError
-              ? 'validation_error'
-              : startError instanceof HubMountError
-                ? 'hub_mount_failed'
-                : 'container_error';
+            this.cancellationRequested.has(runId)
+              ? 'cancelled'
+              : startError instanceof ValidationError
+                ? 'validation_error'
+                : startError instanceof HubMountError
+                  ? 'hub_mount_failed'
+                  : 'container_error';
           if (startError instanceof HubMountError) {
             this.agentEvent(latest, 'hub.mount_failed', { error: startError.message.slice(0, 300) });
           }
@@ -2754,9 +2869,10 @@ fi
   async cancelRun(runId: string, reason: FailureReason = 'cancelled'): Promise<{ durationMs: number; run: Run }> {
     const run = this.runRepo.get(runId);
     if (!run) {
-      throw new Error(`Run '${runId}' not found`);
+      throw new NotFoundError(`Run '${runId}' not found`);
     }
 
+    this.cancellationRequested.add(runId);
     const t0 = Date.now();
 
     // If run is already in terminal state, teardown and return current run without overwriting state/reason (L1, L2)
@@ -2782,7 +2898,7 @@ fi
   async deleteTicket(ticketId: string, options: { force?: boolean } = {}): Promise<{ success: boolean }> {
     const ticket = this.ticketRepo.get(ticketId);
     if (!ticket) {
-      throw new Error(`Ticket '${ticketId}' not found`);
+      throw new NotFoundError(`Ticket '${ticketId}' not found`);
     }
 
     const runs = this.runRepo.list({ ticketId });
@@ -2893,7 +3009,7 @@ fi
     requires_force: boolean;
   }> {
     const ticket = this.ticketRepo.get(ticketId);
-    if (!ticket) throw new Error(`Ticket '${ticketId}' not found`);
+    if (!ticket) throw new NotFoundError(`Ticket '${ticketId}' not found`);
 
     const runs = this.runRepo.list({ ticketId });
     const latestRun = runs[0] ?? null;
@@ -2992,7 +3108,7 @@ fi
     try {
       const run = this.runRepo.get(runId);
       if (!run) {
-        throw new Error(`Run '${runId}' not found`);
+        throw new NotFoundError(`Run '${runId}' not found`);
       }
 
       if (run.state === 'failed' || run.state === 'pr_ready' || run.state === 'finished') {
@@ -3012,8 +3128,23 @@ fi
 
       // Re-read run state after async teardown
       const latest = this.runRepo.get(runId);
-      if (!latest || latest.state === 'failed' || latest.state === 'pr_ready' || latest.state === 'finished') {
+      if (!latest || latest.state === 'pr_ready' || latest.state === 'finished') {
         return latest || run;
+      }
+      if (latest.state === 'failed') {
+        if (reason && latest.failure_reason !== reason) {
+          this.runRepo.update(runId, { failure_reason: reason });
+          this.eventBus.publish(runId, latest.ticket_id, 'run.state_changed', {
+            run_id: runId,
+            ticket_id: latest.ticket_id,
+            old_state: 'failed',
+            new_state: 'failed',
+            reason: reason,
+            timestamp: Date.now(),
+          });
+          return this.runRepo.get(runId)!;
+        }
+        return latest;
       }
 
       const oldState = latest.state;
@@ -3046,6 +3177,7 @@ fi
       return this.runRepo.get(runId)!;
     } finally {
       this.inFlightTerminations.delete(runId);
+      this.cancellationRequested.delete(runId);
     }
   }
 
@@ -3077,7 +3209,7 @@ fi
   async transitionRun(runId: string, newState: RunState, reason?: string | null): Promise<Run> {
     const run = this.runRepo.get(runId);
     if (!run) {
-      throw new Error(`Run '${runId}' not found`);
+      throw new NotFoundError(`Run '${runId}' not found`);
     }
 
     if (newState === 'failed' || newState === 'pr_ready') {

@@ -4,7 +4,7 @@
  * answer, and the text edits «Aprobar arreglos» makes. The orchestrator does the I/O.
  */
 import { validateBranchName, validateGitHubUrl, isValidAgent } from '../types.ts';
-export { NAME_RE as REPO_NAME_RE };
+export { NAME_RE, NAME_RE as REPO_NAME_RE };
 import type { HubAnalysis, HubAnalysisRepo, HubGap, Ticket } from '../types.ts';
 
 /** Where the hub and the clones of its symlinked repos live in the container. */
@@ -79,7 +79,7 @@ export function parseHubToml(text: string): HubToml {
       const m = /^repos\.(?:"([^"]+)"|([A-Za-z0-9_.-]+))$/.exec(table[1].trim());
       if (m) {
         currentName = m[1] ?? m[2];
-        if (!NAME_RE.test(currentName)) throw new HubTomlError(`hub.toml: invalid repo name '${currentName}'`);
+        if (!NAME_RE.test(currentName) || currentName === '_hub_') throw new HubTomlError(`hub.toml: invalid repo name '${currentName}'`);
         current = {};
       } else {
         current = null;
@@ -246,35 +246,70 @@ export interface AgentAnswer {
   summary: string;
 }
 
-/** The last JSON object line of the agent's output, validated; null if there is none. */
+function validateParsedAnswer(parsed: unknown): AgentAnswer | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const p = parsed as { ready?: unknown; missing?: unknown; summary?: unknown };
+  if (typeof p.ready !== 'boolean') return null;
+  const missing = Array.isArray(p.missing)
+    ? p.missing
+        .filter((m): m is Record<string, unknown> => Boolean(m) && typeof m === 'object')
+        .map((m) => ({
+          name: String(m.name ?? '').slice(0, 64),
+          url: typeof m.url === 'string' && m.url ? m.url.trim() : null,
+          why: String(m.why ?? '').slice(0, 300),
+        }))
+        .filter((m) => m.name || m.url)
+        .slice(0, 10)
+    : [];
+  return { ready: p.ready && missing.length === 0, missing, summary: String(p.summary ?? '').slice(0, 500) };
+}
+
+/** The last JSON object of the agent's output, validated (single-line or block); null if there is none. */
 export function parseAgentAnswer(output: string): AgentAnswer | null {
   const lines = output.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).reverse();
   for (const line of lines) {
     const start = line.indexOf('{');
     const end = line.lastIndexOf('}');
     if (start < 0 || end <= start) continue;
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(line.slice(start, end + 1));
+      const parsed = JSON.parse(line.slice(start, end + 1));
+      const res = validateParsedAnswer(parsed);
+      if (res) return res;
     } catch {
       continue;
     }
-    if (!parsed || typeof parsed !== 'object') continue;
-    const p = parsed as { ready?: unknown; missing?: unknown; summary?: unknown };
-    if (typeof p.ready !== 'boolean') continue;
-    const missing = Array.isArray(p.missing)
-      ? p.missing
-          .filter((m): m is Record<string, unknown> => Boolean(m) && typeof m === 'object')
-          .map((m) => ({
-            name: String(m.name ?? '').slice(0, 64),
-            url: typeof m.url === 'string' && m.url ? m.url.trim() : null,
-            why: String(m.why ?? '').slice(0, 300),
-          }))
-          .filter((m) => m.name || m.url)
-          .slice(0, 10)
-      : [];
-    return { ready: p.ready && missing.length === 0, missing, summary: String(p.summary ?? '').slice(0, 500) };
   }
+
+  // Fallback: extract markdown code blocks ```json ... ``` or ``` ... ```
+  const blockRegex = /```(?:json)?\s*([\s\S]*?)\s*```/g;
+  let match: RegExpExecArray | null;
+  const blocks: string[] = [];
+  while ((match = blockRegex.exec(output)) !== null) {
+    blocks.push(match[1].trim());
+  }
+  for (const block of blocks.reverse()) {
+    try {
+      const parsed = JSON.parse(block);
+      const res = validateParsedAnswer(parsed);
+      if (res) return res;
+    } catch {
+      continue;
+    }
+  }
+
+  // Fallback: outermost balanced or slice JSON object
+  const firstBrace = output.indexOf('{');
+  const lastBrace = output.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(output.slice(firstBrace, lastBrace + 1));
+      const res = validateParsedAnswer(parsed);
+      if (res) return res;
+    } catch {
+      // ignore
+    }
+  }
+
   return null;
 }
 

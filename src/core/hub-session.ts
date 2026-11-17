@@ -264,7 +264,7 @@ export class HubSession {
    * every agent a repo's bond.toml lists, but a run only starts the team's agents (checked
    * apart, in the image): those failures are warnings.
    */
-  async check(teamAgent: (repo: string) => string = () => ''): Promise<{ failures: string[]; warnings: string[] }> {
+  async check(teamAgent: (repo: string) => string = () => 'pi'): Promise<{ failures: string[]; warnings: string[] }> {
     const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && bond hub check --json </dev/null`], 120_000);
     const failures: string[] = [];
     const warnings: string[] = [];

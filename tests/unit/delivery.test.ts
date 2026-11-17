@@ -55,6 +55,7 @@ class DeliveryDocker extends DockerClient {
       return { stdout: 'FAIL: 1 test', stderr: '', exitCode: this.verifyExit };
     }
     if (command.includes('rev-parse')) return { stdout: '', stderr: '', exitCode: 1 };
+    if (command[3] === 'runner-tree') return { stdout: 'tree=1111111111111111111111111111111111111111\n', stderr: '', exitCode: 0 };
     if (command[3] === 'bond-commit') return { stdout: `head=${HEAD_SHA}\n`, stderr: '', exitCode: 0 };
     return { stdout: '', stderr: '', exitCode: 0 };
   }
