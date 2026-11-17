@@ -161,8 +161,10 @@ npm install -g ./jmanuelcorral-bond-app-0.1.2.tgz
 La publicación va por **staged publishing** desde GitHub Actions (`.github/workflows/release.yml`), al subir un tag `vX.Y.Z`. Procedimiento:
 
 1. Subir `version` en `package.json` (una versión publicada no se puede sobrescribir) y commitear.
-2. Etiquetar y subir el tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. El workflow comprueba que el tag coincide con `package.json`, pasa typecheck y tests unitarios, crea la release de GitHub con el `.tgz` adjunto y deja ese mismo `.tgz` en el staging de npm (`npm stage publish`, con `--provenance`). Autentifica con el secret `NPM_TOKEN` si está definido; si no, por OIDC (trusted publishing: hay que dar de alta el repo y el workflow en npmjs.com → el paquete → Trusted Publishing).
+2. Etiquetar y subir el tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. El workflow comprueba que el tag coincide con `package.json`, pasa typecheck y tests unitarios, crea la release de GitHub con el `.tgz` adjunto y deja ese mismo `.tgz` en el staging de npm (`npm stage publish`). Autentifica con el secret `NPM_TOKEN` si está definido; si no, por OIDC (trusted publishing: hay que dar de alta el repo y el workflow en npmjs.com → el paquete → Trusted Publishing).
 3. Aprobar el staged package con 2FA: el workflow imprime el stage-id en el resumen del job; `npm stage approve <stage-id>` o npmjs.com → pestaña **Staged Packages** → Approve. Hasta aprobarlo, la versión no es pública.
+
+`--provenance` (attestations SLSA) solo se pasa mientras el repo es público: sigstore rechaza repos fuente privados (`Unsupported GitHub Actions source repository visibility: "private"`). Con el repo privado el workflow publica sin procedencia y lo anuncia en el log; si el repo se hace público, las attestations vuelven solas.
 
 Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. No deben aparecer los ficheros generados de los mods (`gpui-kit.d.ts`, `jsconfig.json`); están excluidos con patrones `!` en `files`. Si el `.npmrc` de una máquina apunta el scope a otro registro (p. ej. `@jmanuelcorral:registry=https://npm.pkg.github.com`), al instalar hay que sobrescribirlo: `npm install -g @jmanuelcorral/bond-app --@jmanuelcorral:registry=https://registry.npmjs.org/`.
 

@@ -3,7 +3,9 @@
 # mediante STAGED PUBLISHING (npm stage publish, sin 2FA): con el secret NPM_TOKEN si está
 # definido y, si no, por OIDC (trusted publishing). Un mantenedor aprueba después el staged
 # package con 2FA ('npm stage approve <stage-id>' o la pestaña Staged Packages de
-# npmjs.com); hasta entonces la versión no queda pública.
+# npmjs.com); hasta entonces la versión no queda pública. Las attestations de
+# --provenance solo se piden mientras el repo fuente es público: sigstore rechaza
+# repos privados, así que con bond-app privado la publicación va sin ellas.
 name: release
 
 on:
@@ -91,6 +93,10 @@ jobs:
       # tener permiso para 'npm stage publish'. El token llega por variable de entorno y
       # solo se redirige al .npmrc: nunca se imprime. Con --loglevel verbose el log muestra
       # la ruta de autentificacion usada.
+      # El mismo .tgz de la release, al staging de npm. --provenance solo si el repo
+      # es publico: sigstore rechaza repos fuente privados ('Unsupported GitHub
+      # Actions source repository visibility: "private"'), asi que mientras bond-app
+      # sea privado la publicacion va sin attestations SLSA.
       # El stage-id se extrae de la salida del propio stage publish ('+ nombre@version
       # (staged with id <uuid>)'): los tokens OIDC de corta vida no pueden ejecutar
       # subcomandos 'npm stage' como 'npm stage list', asi que la salida es la unica via
@@ -98,6 +104,7 @@ jobs:
       - name: Dejar el paquete en el staging de npm
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -o pipefail
           # Registry explicito: una config de scope rara (p.ej. el scope apuntando a
@@ -114,7 +121,15 @@ jobs:
           [ -f "$tgz" ] || { echo "esperaba un unico .tgz en dist/"; exit 1; }
           name="$(jq -r .name "$GITHUB_WORKSPACE/package.json")"
           version="$(jq -r .version "$GITHUB_WORKSPACE/package.json")"
-          npm stage publish "$tgz" --access public --provenance --loglevel verbose 2>&1 \
+          # Bandera de procedencia segun visibilidad del repo (ver comentario arriba).
+          if [ "$REPO_PRIVATE" = "true" ]; then
+            echo "repo privada: publicacion SIN --provenance (sigstore solo admite repos fuente publicos)"
+            provenance_args=()
+          else
+            echo "repo publica: publicacion con --provenance (attestations SLSA)"
+            provenance_args=(--provenance)
+          fi
+          npm stage publish "$tgz" --access public "${provenance_args[@]}" --loglevel verbose 2>&1 \
             | tee /tmp/stage-publish.log
           stage_id="$(sed -n 's/.*staged with id \([0-9a-fA-F-]\{36\}\).*/\1/p' /tmp/stage-publish.log | tail -1)"
           # Instrucciones de aprobacion en el resumen del job: el staged package no es
