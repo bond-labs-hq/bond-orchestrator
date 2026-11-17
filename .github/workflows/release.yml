@@ -1,0 +1,144 @@
+# Al subir un tag vX.Y.Z: comprueba que el tag coincide con package.json, pasa typecheck y
+# tests unitarios, crea la release de GitHub con el .tgz adjunto y deja en npm el MISMO .tgz
+# mediante STAGED PUBLISHING (npm stage publish, sin 2FA): con el secret NPM_TOKEN si está
+# definido y, si no, por OIDC (trusted publishing). Un mantenedor aprueba después el staged
+# package con 2FA ('npm stage approve <stage-id>' o la pestaña Staged Packages de
+# npmjs.com); hasta entonces la versión no queda pública.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+  # Se cuña el OIDC token de GitHub: de aqui salen el trusted publishing de npm y las
+  # attestations de --provenance (tambien con stage publish). Sin esto, ni lo uno ni lo otro.
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # El staged publishing de npm exige npm CLI >= 11.15.0 y Node >= 22.14; el repo pide
+      # Node >= 22.15 (engines). ubuntu-latest puede traer npm viejo: el paso siguiente lo
+      # sube si hace falta y comprueba que de verdad llega.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ">=22.15"
+          package-manager-cache: false
+      - name: npm >= 11.15.0 (staged publishing)
+        run: |
+          v="$(npm --version)"
+          echo "npm $v al principio"
+          if [ "$(printf '%s\n' 11.15.0 "$v" | sort -V | head -1)" != "11.15.0" ]; then
+            npm i -g npm@latest
+            v="$(npm --version)"
+            echo "npm actualizado a $v"
+          fi
+          [ "$(printf '%s\n' 11.15.0 "$v" | sort -V | head -1)" = "11.15.0" ] \
+            || { echo "npm staged publishing requiere npm >= 11.15.0 y tras actualizar sigue habiendo $v"; exit 1; }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Versión del tag = versión de package.json
+        run: |
+          v="$(jq -r .version package.json)"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "el tag $GITHUB_REF_NAME no coincide con package.json ($v)"; exit 1; }
+      # Solo tests unitarios: los de integracion necesitan Docker, hc y repos sandbox; no hay
+      # ni que intentarlos aqui (AGENTS.md).
+      - name: Typecheck y tests unitarios
+        run: npm run typecheck && npm test
+      - name: Paquete de npm
+        run: |
+          mkdir -p dist
+          npm pack --pack-destination dist
+          ls dist/*.tgz
+      - name: Notas de la versión
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          : > notes.md
+          if [ -f CHANGELOG.md ]; then
+            awk -v v="$v" '$0 == "## " v {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          fi
+      - name: Crear la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Idempotente: si la release ya existe (rerun tras un fallo aguas abajo, p.ej. el
+        # staging de npm), se edita y se sobrescribe el asset con --clobber en vez de fallar.
+        run: |
+          tgz="$(ls dist/*.tgz)"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "bond-app $GITHUB_REF_NAME" $([ -s notes.md ] && echo "--notes-file notes.md")
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$tgz" --clobber
+          else
+            if [ -s notes.md ]; then
+              gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+                --title "bond-app $GITHUB_REF_NAME" --notes-file notes.md "$tgz"
+            else
+              gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+                --title "bond-app $GITHUB_REF_NAME" --generate-notes "$tgz"
+            fi
+          fi
+      # npm: staged publishing (https://docs.npmjs.com/staged-publishing/). Se deja en el
+      # staging el MISMO .tgz que se adjunta a la release, no un pack nuevo: 'npm stage
+      # publish' no requiere 2FA y funciona con cualquier tipo de token; un mantenedor
+      # aprueba despues con 2FA ('npm stage approve <stage-id>' o la pestana Staged Packages
+      # de npmjs.com) y es entonces cuando la version queda publica. Autentificacion en dos
+      # rutas: si el secret NPM_TOKEN esta definido, se escribe en ~/.npmrc (ya no hace falta
+      # bypass de 2FA); si no, no se escribe ningun token y npm autentifica por OIDC: el
+      # trusted publisher de npmjs (repo jmanuelcorral/bond-app, workflow release.yml) debe
+      # tener permiso para 'npm stage publish'. El token llega por variable de entorno y
+      # solo se redirige al .npmrc: nunca se imprime. Con --loglevel verbose el log muestra
+      # la ruta de autentificacion usada.
+      # El stage-id se extrae de la salida del propio stage publish ('+ nombre@version
+      # (staged with id <uuid>)'): los tokens OIDC de corta vida no pueden ejecutar
+      # subcomandos 'npm stage' como 'npm stage list', asi que la salida es la unica via
+      # valida en las dos rutas.
+      - name: Dejar el paquete en el staging de npm
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -o pipefail
+          # Registry explicito: una config de scope rara (p.ej. el scope apuntando a
+          # npm.pkg.github.com) no debe desviar la publicacion.
+          printf '@jmanuelcorral:registry=https://registry.npmjs.org/\n' > "$HOME/.npmrc"
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "autenticacion npm: NPM_TOKEN (stage publish no pide 2FA ni bypass)"
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" >> "$HOME/.npmrc"
+          else
+            echo "autenticacion npm: OIDC trusted publishing (sin token)"
+          fi
+          cd "$GITHUB_WORKSPACE/dist"
+          tgz="$(ls ./*.tgz)"
+          [ -f "$tgz" ] || { echo "esperaba un unico .tgz en dist/"; exit 1; }
+          name="$(jq -r .name "$GITHUB_WORKSPACE/package.json")"
+          version="$(jq -r .version "$GITHUB_WORKSPACE/package.json")"
+          npm stage publish "$tgz" --access public --provenance --loglevel verbose 2>&1 \
+            | tee /tmp/stage-publish.log
+          stage_id="$(sed -n 's/.*staged with id \([0-9a-fA-F-]\{36\}\).*/\1/p' /tmp/stage-publish.log | tail -1)"
+          # Instrucciones de aprobacion en el resumen del job: el staged package no es
+          # publico hasta que un mantenedor lo aprueba con 2FA.
+          {
+            echo "## Staging de npm: \`$name@$version\`"
+            echo ""
+            if [ -n "$stage_id" ]; then
+              echo "Stage-id: \`$stage_id\`"
+              echo ""
+              echo "Para publicarlo, un mantenedor debe aprobarlo con 2FA:"
+              echo ""
+              echo '```sh'
+              echo "npm stage approve $stage_id"
+              echo '```'
+              echo ""
+            else
+              echo "No se pudo extraer el stage-id de la salida; localizalo con '\`npm stage list $name\`' o en npmjs.com."
+              echo ""
+            fi
+            echo "Alternativa sin CLI: en npmjs.com, pestana **Staged Packages** (tu cuenta) > Approve. Revisa el shasum antes de aprobar."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$stage_id" ]; then
+            echo "staged con stage-id $stage_id; pendiente de aprobacion con 2FA por un mantenedor"
+          else
+            echo "staged; sin stage-id en la salida: buscalo con 'npm stage list $name' o en la pestana Staged Packages de npmjs.com"
+          fi
