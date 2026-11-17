@@ -443,7 +443,7 @@ describe('brand.js and the P6 models', () => {
         agent: {
           name: 'hub leader',
           kind: 'pi',
-          status: 'idle-waiting',
+          status: 'en espera',
           question: '¿Proceder con la refactorización?',
           pane: 'w1:p1',
         },
@@ -474,7 +474,7 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(hubLeaderSections.length, 1);
     assert.strictEqual(hubLeaderSections[0].rows[0].agentName, 'hub leader');
     assert.strictEqual(hubLeaderSections[0].rows[0].repoLabel, 'orquestador');
-    assert.strictEqual(hubLeaderSections[0].rows[0].agentStatus, 'idle-waiting');
+    assert.strictEqual(hubLeaderSections[0].rows[0].agentStatus, 'en espera');
     assert.strictEqual(hubLeaderSections[0].rows[0].question, '¿Proceder con la refactorización?');
     assert.strictEqual(hubLeaderSections[0].rows[0].style.icon, '⏳');
     assert.strictEqual(hubLeaderSections[0].rows[0].style.label, 'En espera');

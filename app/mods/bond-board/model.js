@@ -207,6 +207,9 @@ const AGENT_STATUS = {
   idle: "en espera",
   done: "en espera (terminó su turno)",
   error: "error",
+  waiting: "en espera",
+  "idle-waiting": "en espera",
+  "en espera": "en espera",
 };
 
 /**
@@ -393,7 +396,7 @@ export function validateNewTicket(form) {
   if (base && !BRANCH.test(base)) errors.base = "Rama no válida";
 
   const body = { title, agent };
-  if (f.team_engine) {
+  if (mode !== "repo" && f.team_engine) {
     body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";
   }
   if (mode === "repo") {

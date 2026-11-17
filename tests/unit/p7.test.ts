@@ -754,7 +754,7 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     assert.strictEqual(hubStatus[0].agent?.name, 'hub leader');
     assert.strictEqual(hubStatus[0].repo, 'orquestador');
     assert.strictEqual(hubStatus[0].state, 'bloqueado');
-    assert.strictEqual(hubStatus[0].agent?.status, 'idle-waiting');
+    assert.strictEqual(hubStatus[0].agent?.status, 'en espera');
     assert.strictEqual(hubStatus[0].agent?.question, '¿Proceder con la tarea vertical?');
     assert.strictEqual(hubStatus[0].agent?.pane, 'w1:p1');
     assert.strictEqual(hubStatus[1].repo, 'repo-a');

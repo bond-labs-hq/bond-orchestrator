@@ -206,9 +206,42 @@ export class HcClient {
   /**
    * P9: List live terminals across machines, or only terminals on a specific machine.
    */
-  async listTerminals(machine?: string): Promise<Array<{ address: string; name?: string; cwd?: string; state?: string; turn?: number }>> {
-    const res = (await this.call(['ls', '--json'])) as { terminals?: Array<{ address: string; name?: string; cwd?: string; state?: string; turn?: number }> };
-    const all = res.terminals ?? [];
+  async listTerminals(machine?: string): Promise<Array<{
+    address: string;
+    name?: string;
+    cwd?: string;
+    state?: string;
+    status?: unknown;
+    exit_code?: number | null;
+    turn?: number;
+    labels?: Record<string, string>;
+    agent?: string;
+  }>> {
+    const res = (await this.call(['ls', '--json'])) as {
+      terminals?: Array<{
+        address: string;
+        name?: string;
+        cwd?: string;
+        state?: string;
+        status?: unknown;
+        exit_code?: number | null;
+        turn?: number;
+        labels?: Record<string, string>;
+        agent?: string;
+        foreground?: { name?: string };
+      }>;
+    };
+    const all = (res.terminals ?? []).map((t) => ({
+      address: t.address,
+      name: t.name,
+      cwd: t.cwd,
+      state: t.state,
+      status: t.status,
+      exit_code: t.exit_code,
+      turn: t.turn,
+      labels: t.labels,
+      agent: t.agent || t.foreground?.name,
+    }));
     if (!machine) return all;
     const prefix = `${machine}/`;
     return all.filter((t) => t.address.startsWith(prefix) || t.address === machine);
@@ -217,11 +250,28 @@ export class HcClient {
   /**
    * P9: Query all terminals of a machine with full details (labels, status, turn)
    * directly from hc, with NO docker exec.
+   * P1 criterion 3: obtains state from `hc ls --json` without N+1 `hc get` per terminal,
+   * falling back to `getTerminal` only if the data is missing from ls.
    */
   async getMachineTerminals(machine: string): Promise<HcTerminalDetails[]> {
     const listed = await this.listTerminals(machine);
     const details = await Promise.all(
       listed.map(async (t) => {
+        const hasStatus = t.status !== undefined;
+        const hasLabels = t.labels !== undefined && typeof t.labels === 'object' && t.labels !== null;
+        if (hasStatus && hasLabels) {
+          return {
+            address: t.address,
+            name: t.name,
+            cwd: t.cwd,
+            state: t.state ?? null,
+            status: agentStatusOf(t.status),
+            exit_code: t.exit_code ?? null,
+            turn: typeof t.turn === 'number' ? t.turn : 0,
+            labels: t.labels,
+            agent: t.agent || t.name,
+          };
+        }
         try {
           return await this.getTerminal(t.address);
         } catch {
@@ -230,10 +280,11 @@ export class HcClient {
             name: t.name,
             cwd: t.cwd,
             state: t.state ?? null,
-            status: null,
-            exit_code: null,
-            turn: t.turn ?? 0,
-            labels: {},
+            status: t.status !== undefined ? agentStatusOf(t.status) : null,
+            exit_code: t.exit_code ?? null,
+            turn: typeof t.turn === 'number' ? t.turn : 0,
+            labels: t.labels ?? {},
+            agent: t.agent || t.name,
           };
         }
       })

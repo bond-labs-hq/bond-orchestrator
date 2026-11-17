@@ -1211,7 +1211,7 @@ export class Orchestrator {
             leaderStatus = 'blocked';
           } else if ((leader.status === 'idle' || leader.status === 'done') && (leader.turn ?? 0) > 0) {
             leaderState = 'bloqueado';
-            leaderStatus = 'idle-waiting';
+            leaderStatus = 'en espera';
           } else if (leader.status === 'working') {
             leaderState = 'trabajando';
             leaderStatus = 'working';
@@ -1358,7 +1358,7 @@ export class Orchestrator {
             leaderStatus = 'blocked';
           } else if ((leaderAgent.agent_status === 'idle' || leaderAgent.agent_status === 'done') && seq > 0) {
             leaderState = 'bloqueado';
-            leaderStatus = 'idle-waiting';
+            leaderStatus = 'en espera';
           } else if (leaderAgent.agent_status === 'working') {
             leaderState = 'trabajando';
             leaderStatus = 'working';
@@ -1666,7 +1666,7 @@ export class Orchestrator {
 
   private hubSessionOf(run: Run): HubSession {
     if (!run.container_name) throw new HubMountError('The run has no container');
-    return new HubSession(this.dockerClient, run.container_name);
+    return new HubSession(this.dockerClient, run.container_name, this.hcClient, run.hc_machine || machineNameForRun(run.id));
   }
 
   private tokenFor(runId: string): string {
@@ -1830,7 +1830,7 @@ export class Orchestrator {
         } catch {
           live = false;
         }
-        reused = live && (await session.teamOpen(ticket.target_branch, analysis.repos.length, ticket.team_engine || 'hc'));
+        reused = live && (await session.teamOpen(ticket.target_branch, analysis.repos.length, ticket.team_engine || 'hc', this.hcClient, run.hc_machine || machineNameForRun(run.id)));
       }
       if (!reused) {
         const terminal = await session.launchTeam(this.hcClient, run.hc_machine!, ticket, analysis.repos, {
@@ -2014,8 +2014,16 @@ export class Orchestrator {
           (t) => t.state === 'live' && t.labels?.['bond.branch'] === ticket.target_branch && t.address
         );
         if (branchTerminals.length > 0) {
+          const errors: string[] = [];
           for (const term of branchTerminals) {
-            await this.hcClient.sendText(term.address!, text);
+            try {
+              await this.hcClient.sendText(term.address!, text);
+            } catch (err) {
+              errors.push(`${term.address}: ${(err as Error).message || String(err)}`);
+            }
+          }
+          if (errors.length > 0) {
+            throw new ValidationError(`Fallo al enviar mensaje a terminales: ${errors.join(', ')}`);
           }
           return;
         }
@@ -2023,10 +2031,15 @@ export class Orchestrator {
           (t) => t.state === 'live' && (t.name === 'hub-leader' || t.name === 'hub leader' || t.address?.endsWith('/t1')) && t.address
         );
         if (leader) {
-          await this.hcClient.sendText(leader.address!, text);
-          return;
+          try {
+            await this.hcClient.sendText(leader.address!, text);
+            return;
+          } catch (err) {
+            throw new ValidationError(`Fallo al enviar mensaje al líder ${leader.address}: ${(err as Error).message || String(err)}`);
+          }
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof ValidationError) throw err;
         // Fall back to bond team prompt with BOND_TEAM_ENGINE=hc below
       }
     }

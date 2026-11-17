@@ -58,12 +58,16 @@ export interface MountResult {
 export class HubSession {
   private docker: DockerClient;
   private ctr: string;
+  private hcClient?: HcClient;
+  private hcMachine?: string;
   /** Called after each repo is mounted (the orchestrator refreshes the run; review H3). */
   onProgress: () => void = () => {};
 
-  constructor(docker: DockerClient, containerName: string) {
+  constructor(docker: DockerClient, containerName: string, hcClient?: HcClient, hcMachine?: string) {
     this.docker = docker;
     this.ctr = containerName;
+    this.hcClient = hcClient;
+    this.hcMachine = hcMachine;
   }
 
   /** A command as `runner`, with its HOME (bond and git read their config from there). */
@@ -432,10 +436,42 @@ export class HubSession {
   }
 
   /**
+   * P1 criterion 6: Check whether a `bond team` command is currently executing in the container
+   * so fallback does not compete with the leader and restoreDefaultAgent does not race.
+   */
+  async isTeamCommandRunning(): Promise<boolean> {
+    try {
+      const res = await this.runner(['sh', '-c', 'pgrep -f "[b]ond team" || pgrep -f "[b]ond-team" || false'], 5_000);
+      return res.exitCode === 0 && Boolean(res.stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Review L-2: whether the run's team is already open (every repo has its worktree on the
    * branch with an agent), e.g. after an orchestrator restart during the launch.
+   * P1 criterion 1: with hc engine, decides reuse directly from hcClient with zero dockerClient.exec
+   * calls, keeping the current docker exec behavior for herdr engine.
    */
-  async teamOpen(branch: string, repoCount: number, engine = 'herdr'): Promise<boolean> {
+  async teamOpen(branch: string, repoCount: number, engine = 'herdr', hcClient?: HcClient, machine?: string): Promise<boolean> {
+    const client = hcClient || this.hcClient;
+    const targetMachine = machine || this.hcMachine;
+    if (engine === 'hc' && client && targetMachine) {
+      try {
+        const terminals = await client.getMachineTerminals(targetMachine);
+        const liveRepoTerminals = terminals.filter(
+          (t) => t.state === 'live' && t.labels?.['bond.branch'] === branch && t.name !== 'hub-leader' && !t.address?.endsWith('/t1')
+        );
+        if (repoCount > 0 && liveRepoTerminals.length >= repoCount) {
+          return true;
+        }
+        return false;
+      } catch {
+        // Fall back to docker exec if hcClient query fails
+      }
+    }
+
     const engineEnv = engine === 'hc' ? 'BOND_TEAM_ENGINE=hc ' : '';
     const res = await this.runner(['sh', '-c', `cd ${HUB_DIR} && ${engineEnv}bond team status --json </dev/null`], 60_000);
     if (res.exitCode !== 0) return false;
@@ -596,9 +632,30 @@ export class HubSession {
         await new Promise((r) => setTimeout(r, pollMs));
       }
       if (!opened) {
-        if (!(await this.teamOpen(branch, repos.length))) {
-          const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 HERDR_ENV=1 HERDR_PANE_ID=${shq(pane)} bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
-          await this.runner(['sh', '-c', fallbackCmd], 60_000);
+        // P1 criterion 6 (M-3 de P7): if leader is currently executing bond team, wait for it
+        if (await this.isTeamCommandRunning()) {
+          const teamEnd = Date.now() + Math.min(waitMs, 60_000);
+          while (Date.now() < teamEnd && (await this.isTeamCommandRunning())) {
+            if (await this.teamOpen(branch, repos.length)) {
+              opened = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, pollMs));
+          }
+        }
+        if (!opened && !(await this.teamOpen(branch, repos.length))) {
+          if (!(await this.isTeamCommandRunning())) {
+            const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 HERDR_ENV=1 HERDR_PANE_ID=${shq(pane)} bond team ${shq(branch)} --repos ${repoList} --no-table --yes </dev/null`;
+            await this.runner(['sh', '-c', fallbackCmd], 60_000);
+          }
+        }
+      }
+
+      // P1 criterion 6: wait for any running bond team to complete before restoring default agents
+      if (await this.isTeamCommandRunning()) {
+        const restEnd = Date.now() + 30_000;
+        while (Date.now() < restEnd && (await this.isTeamCommandRunning())) {
+          await new Promise((r) => setTimeout(r, pollMs));
         }
       }
 
@@ -669,7 +726,7 @@ export class HubSession {
     const teamDeadline = Date.now() + waitMs;
     let opened = false;
     while (Date.now() < teamDeadline) {
-      if (await this.teamOpen(branch, repos.length, 'hc')) {
+      if (await this.teamOpen(branch, repos.length, 'hc', hc, machine)) {
         opened = true;
         break;
       }
@@ -688,9 +745,30 @@ export class HubSession {
       await new Promise((r) => setTimeout(r, pollMs));
     }
     if (!opened) {
-      if (!(await this.teamOpen(branch, repos.length, 'hc'))) {
-        const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 BOND_TEAM_ENGINE=hc BOND_TEAM_LABELS='herdr.space=s1,herdr.tab=t1' bond team ${shq(branch)} --repos ${repoList} --engine hc --no-table --yes </dev/null`;
-        await this.runner(['sh', '-c', fallbackCmd], 60_000);
+      // P1 criterion 6 (M-3 de P7): if leader is currently executing bond team, wait for it
+      if (await this.isTeamCommandRunning()) {
+        const teamEnd = Date.now() + Math.min(waitMs, 60_000);
+        while (Date.now() < teamEnd && (await this.isTeamCommandRunning())) {
+          if (await this.teamOpen(branch, repos.length, 'hc', hc, machine)) {
+            opened = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, pollMs));
+        }
+      }
+      if (!opened && !(await this.teamOpen(branch, repos.length, 'hc', hc, machine))) {
+        if (!(await this.isTeamCommandRunning())) {
+          const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 BOND_TEAM_ENGINE=hc BOND_TEAM_LABELS='herdr.space=s1,herdr.tab=t1' bond team ${shq(branch)} --repos ${repoList} --engine hc --no-table --yes </dev/null`;
+          await this.runner(['sh', '-c', fallbackCmd], 60_000);
+        }
+      }
+    }
+
+    // P1 criterion 6: wait for any running bond team to complete before restoring default agents
+    if (await this.isTeamCommandRunning()) {
+      const restEnd = Date.now() + 30_000;
+      while (Date.now() < restEnd && (await this.isTeamCommandRunning())) {
+        await new Promise((r) => setTimeout(r, pollMs));
       }
     }
 

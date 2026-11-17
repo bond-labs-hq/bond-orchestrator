@@ -491,7 +491,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
               agent: {
                 name: 'hub leader',
                 kind: 'pi',
-                status: 'idle-waiting',
+                status: 'en espera',
                 question: '¿Confirmar migración del hub?',
                 pane: 'w1:p1',
               },

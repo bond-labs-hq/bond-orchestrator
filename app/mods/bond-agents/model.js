@@ -84,11 +84,14 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
       state: targetRun.state,
       rows: rows.map((r) => {
         const agent = r?.agent || {};
-        const stateKey = agent.status === "idle-waiting" ? "idle-waiting" : (r?.state || "desconocido");
+        const stateKey = agent.status === "idle-waiting" || agent.status === "en espera" || r?.state === "en espera"
+          ? "en espera"
+          : (r?.state || agent.status || "desconocido");
+        const agentStatus = agent.status === "idle-waiting" ? "en espera" : (agent.status || r?.state || "desconocido");
         return {
           ...r,
           agentName: agent.name || agent.kind || "agente",
-          agentStatus: agent.status || r?.state || "desconocido",
+          agentStatus,
           pane: agent.pane ?? null,
           question: agent.question ?? null,
           aheadLabel: formatAhead(r?.ahead),

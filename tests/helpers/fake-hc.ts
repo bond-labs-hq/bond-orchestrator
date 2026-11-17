@@ -24,7 +24,10 @@ export class FakeHcClient extends HcClient {
     this.added.push(name);
   }
 
+  getTerminalCallCount = 0;
+
   override async getTerminal(address: string) {
+    this.getTerminalCallCount++;
     const s = this.terminalStates.get(address);
     const term = this.terminals.find((t) => t.address === address);
     return {
@@ -41,21 +44,23 @@ export class FakeHcClient extends HcClient {
   }
 
   override async listTerminals(machine?: string) {
-    const all = this.terminals.map((t) => ({
-      address: t.address,
-      name: t.name,
-      cwd: t.cwd,
-      state: this.terminalStates.get(t.address)?.state ?? 'live',
-      turn: this.terminalStates.get(t.address)?.turn ?? 0,
-    }));
+    const all = this.terminals.map((t) => {
+      const s = this.terminalStates.get(t.address);
+      return {
+        address: t.address,
+        name: s?.name ?? t.name,
+        cwd: s?.cwd ?? t.cwd,
+        state: s?.state ?? (t as any)?.state ?? 'live',
+        status: s?.status ?? (t as any)?.status,
+        exit_code: s?.exit_code ?? null,
+        turn: s?.turn ?? (t as any)?.turn ?? 0,
+        labels: s?.labels ?? t.labels,
+        agent: s?.agent ?? t.name,
+      };
+    });
     if (!machine) return all;
     const prefix = `${machine}/`;
     return all.filter((t) => t.address.startsWith(prefix) || t.address === machine);
-  }
-
-  override async getMachineTerminals(machine: string) {
-    const listed = await this.listTerminals(machine);
-    return Promise.all(listed.map((t) => this.getTerminal(t.address)));
   }
 
   override async sendText(address: string, text: string): Promise<void> {

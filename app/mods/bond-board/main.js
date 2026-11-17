@@ -1086,8 +1086,18 @@ export default class BondBoard extends View {
         .child(div().w(90).child(this.field("Timeout min", input("timeout"), e.timeout))),
       this.field("Agente", h_flex().gap(6).flex_wrap()
         .children(AGENTS.map((a) => this.choice(`agent-${a}`, a, this.agent === a, () => { this.agent = a; }))), e.agent),
-      this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
-        .children(TEAM_ENGINES.map((e) => this.choice(`engine-${e.id}`, e.label, this.team_engine === e.id, () => { this.team_engine = e.id; }))), null),
+      ...(this.mode !== "repo"
+        ? [
+            this.field(
+              "Motor de equipo",
+              h_flex()
+                .gap(6)
+                .flex_wrap()
+                .children(TEAM_ENGINES.map((e) => this.choice(`engine-${e.id}`, e.label, this.team_engine === e.id, () => { this.team_engine = e.id; }))),
+              null
+            ),
+          ]
+        : []),
       this.field("Descripción", area("description", 56), null),
       this.field("Encargo al agente", area("prompt", 56), null),
       this.field("Verificación", area("verify", 44), e.verify),
