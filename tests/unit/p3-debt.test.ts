@@ -82,7 +82,8 @@ class P3TestDocker extends DockerClient {
   override async injectStdin(
     _containerName: string,
     _command: string[],
-    _input: string,
+    _inputData: string,
+    _user?: string,
     _timeoutMs?: number
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     return { stdout: '', stderr: '', exitCode: 0 };
@@ -424,7 +425,8 @@ base = "main"
         override async injectStdin(
     _containerName: string,
     _command: string[],
-    _input: string,
+    _inputData: string,
+    _user?: string,
     _timeoutMs?: number
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     return { stdout: '', stderr: '', exitCode: 0 };
