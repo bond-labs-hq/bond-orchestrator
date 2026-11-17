@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-bond-app-p5-montaje-del-hub-en-el-contenedor-con-un-clon-por-repo-por-stdin-y-analisis-antes-del-equipo"
 title: "bond-app P5: montaje del hub en el contenedor con un clon por repo por stdin y analisis antes del equipo"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "aceptamos la 1"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

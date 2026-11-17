@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-p6-colores-de-la-web-ajustados-a-aa-en-la-app-acento-claro-0369a1-dim-mas-claro-en-oscuro"
 title: "P6: colores de la web ajustados a AA en la app (acento claro #0369a1, dim más claro en oscuro)"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "aceptamos la 1"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

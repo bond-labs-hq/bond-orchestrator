@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-p6-tema-de-bond-en-dos-ficheros-bond-light-bond-dark-con-colores-propios-bond-en-el-tema"
 title: "P6: tema de bond en dos ficheros (bond-light, bond-dark) con colores propios bond_* en el tema"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "aceptamos la 1"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

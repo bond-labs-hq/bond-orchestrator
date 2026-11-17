@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-p6-lanzador-bond-opcional-en-xdg-sin-tocar-herdr-app-el-icono-de-la-ventana-sigue-siendo-el-de-herdr-app"
 title: "P6: lanzador «bond» opcional en XDG sin tocar herdr-app; el icono de la ventana sigue siendo el de herdr-app"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "aceptamos la 1"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

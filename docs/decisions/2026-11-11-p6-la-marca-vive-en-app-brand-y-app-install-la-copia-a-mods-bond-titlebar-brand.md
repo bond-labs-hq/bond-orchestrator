@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-p6-la-marca-vive-en-app-brand-y-app-install-la-copia-a-mods-bond-titlebar-brand"
 title: "P6: la marca vive en app/brand y app:install la copia a mods/bond-titlebar/brand"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "aceptamos la 1"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

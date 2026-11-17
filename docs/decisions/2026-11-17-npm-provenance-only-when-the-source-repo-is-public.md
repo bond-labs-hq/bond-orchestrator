@@ -1,11 +1,11 @@
 ---
 id: "2026-11-17-npm-provenance-only-when-the-source-repo-is-public"
 title: "npm provenance only when the source repo is public"
-status: "proposed"
+status: "accepted"
 date: "2026-11-17"
 decided_by: "agent:pi/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "aceptamos la 1"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:

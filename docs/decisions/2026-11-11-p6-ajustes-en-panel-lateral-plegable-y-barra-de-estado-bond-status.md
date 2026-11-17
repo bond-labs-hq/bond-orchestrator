@@ -1,11 +1,11 @@
 ---
 id: "2026-11-11-p6-ajustes-en-panel-lateral-plegable-y-barra-de-estado-bond-status"
 title: "P6: Ajustes en panel lateral plegable y barra de estado bond-status"
-status: "proposed"
+status: "accepted"
 date: "2026-11-11"
 decided_by: "agent:claude/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "aceptamos la 1"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:
