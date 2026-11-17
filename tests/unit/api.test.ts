@@ -272,21 +272,31 @@ describe('HTTP REST API & SSE', () => {
     assert.strictEqual(trans2.status, 200);
     assert.strictEqual(trans2.body.state, 'running');
 
-    // Valid transition running -> verifying
+    // Valid transition running -> blocked
     const trans3 = await request(`/api/v1/runs/${runId}/transition`, {
       method: 'POST',
-      body: { state: 'verifying' },
+      body: { state: 'blocked' },
     });
     assert.strictEqual(trans3.status, 200);
-    assert.strictEqual(trans3.body.state, 'verifying');
+    assert.strictEqual(trans3.body.state, 'blocked');
 
-    // Valid transition verifying -> pr_ready
+    // Valid transition blocked -> running
     const trans4 = await request(`/api/v1/runs/${runId}/transition`, {
       method: 'POST',
-      body: { state: 'pr_ready' },
+      body: { state: 'running' },
     });
     assert.strictEqual(trans4.status, 200);
-    assert.strictEqual(trans4.body.state, 'pr_ready');
+    assert.strictEqual(trans4.body.state, 'running');
+
+    // D1: transitions that skip verification or PR are rejected with 400
+    for (const disallowed of ['verifying', 'finished', 'pr_ready']) {
+      const rej = await request(`/api/v1/runs/${runId}/transition`, {
+        method: 'POST',
+        body: { state: disallowed },
+      });
+      assert.strictEqual(rej.status, 400);
+      assert.match(rej.body.error, /verification or PR/);
+    }
   });
 
   it('returns 400 for validation errors and 500 for infrastructure errors on start (L1)', async () => {
@@ -359,15 +369,15 @@ describe('HTTP REST API & SSE', () => {
     });
     const run = orchestrator.createRun(ticket.id);
 
-    // Invalid: ready -> pr_ready
+    // Invalid: ready -> running (not allowed by state machine, but not a skip-delivery state)
     const res = await request(`/api/v1/runs/${run.id}/transition`, {
       method: 'POST',
-      body: { state: 'pr_ready' },
+      body: { state: 'running' },
     });
     assert.strictEqual(res.status, 400);
-    assert.ok(res.body.error.includes("Invalid state transition from 'ready' to 'pr_ready'"));
+    assert.ok(res.body.error.includes("Invalid state transition from 'ready' to 'running'"));
     assert.strictEqual(res.body.from, 'ready');
-    assert.strictEqual(res.body.to, 'pr_ready');
+    assert.strictEqual(res.body.to, 'running');
 
     // Run remains in 'ready'
     const fetched = orchestrator.runRepo.get(run.id)!;

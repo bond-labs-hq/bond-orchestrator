@@ -135,10 +135,16 @@ export class RunRepository {
     }
 
     const activeTime = applyActiveTimeTransition(existing, newState, updates);
+    // LOW-5: the reason for blocked is cleared when leaving that state
+    const failureReason = expectedOldState === 'blocked' && newState !== 'blocked'
+      ? (updates.failure_reason !== undefined ? updates.failure_reason : null)
+      : (updates.failure_reason !== undefined ? updates.failure_reason : existing.failure_reason);
+
     const merged = {
       ...existing,
       ...updates,
       state: newState,
+      failure_reason: failureReason,
       active_ms: activeTime.active_ms,
       last_active_at: activeTime.last_active_at,
       updated_at: updates.updated_at || new Date().toISOString(),

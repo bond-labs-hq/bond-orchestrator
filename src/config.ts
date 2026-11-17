@@ -38,6 +38,8 @@ export interface AppConfig {
   analysisCommand: string[] | 'off' | null;
   /** P5: time limit of the hub agent's answer. */
   analysisTimeoutMs: number;
+  /** D2: growing backoff delays between push/PR retries (default: [1000, 2000], up to 3 attempts). */
+  deliveryRetryDelaysMs: number[];
 }
 
 export function parseAnalysisCommand(raw: string | undefined): string[] | 'off' | null {
@@ -135,6 +137,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     verifyTimeoutMs: 10 * 60 * 1000,
     analysisCommand: parseAnalysisCommand(process.env.BOND_APP_ANALYSIS_COMMAND),
     analysisTimeoutMs: 5 * 60 * 1000,
+    deliveryRetryDelaysMs: [1000, 2000],
     ...overrides,
   };
 }

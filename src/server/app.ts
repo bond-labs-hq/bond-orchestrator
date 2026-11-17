@@ -413,6 +413,14 @@ export function createServer(orchestrator: Orchestrator): Server {
           sendJson(400, { error: "'state' is required" });
           return;
         }
+        // D1: /transition only allows cancel and transitions that do not skip verification or PR
+        const DISALLOWED_STATES = new Set<RunState>(['finished', 'pr_ready', 'verifying']);
+        if (DISALLOWED_STATES.has(newState)) {
+          sendJson(400, {
+            error: `Transition to '${newState}' is not allowed: /transition only allows cancel and transitions that do not skip verification or PR (D1)`,
+          });
+          return;
+        }
         const run = await orchestrator.transitionRun(runId, newState, reason);
         sendJson(200, run);
         return;

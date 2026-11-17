@@ -82,8 +82,13 @@ export class GitHubClient {
     }
     if (created.status === 422) {
       const q = `?head=${encodeURIComponent(`${owner}:${opts.head}`)}&base=${encodeURIComponent(opts.base)}&state=open`;
-      const existing = await this.call(token, 'GET', `/repos/${owner}/${repo}/pulls${q}`);
-      const list = (existing.data as Array<{ number: number; html_url: string }>) ?? [];
+      let existing = await this.call(token, 'GET', `/repos/${owner}/${repo}/pulls${q}`);
+      let list = (existing.data as Array<{ number: number; html_url: string }>) ?? [];
+      if (!Array.isArray(list) || list.length === 0) {
+        const q2 = `?head=${encodeURIComponent(opts.head)}&base=${encodeURIComponent(opts.base)}&state=open`;
+        existing = await this.call(token, 'GET', `/repos/${owner}/${repo}/pulls${q2}`);
+        list = (existing.data as Array<{ number: number; html_url: string }>) ?? [];
+      }
       if (existing.status === 200 && Array.isArray(list) && list.length > 0) {
         return { number: list[0].number, url: list[0].html_url, created: false };
       }

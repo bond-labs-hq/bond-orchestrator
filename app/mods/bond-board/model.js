@@ -49,6 +49,37 @@ export function hubInfo(ticket, run) {
   };
 }
 
+/**
+ * P5 (B-2): the push destinations fixed by hub.toml for an existing hub:
+ * the session repos and the hub itself with their URLs and base branches.
+ */
+export function hubPushDestinations(ticket, run) {
+  if (!ticket?.hub_url) return [];
+  const analysis = run?.hub_analysis ?? null;
+  const list = [];
+  if (analysis?.repos?.length) {
+    for (const r of analysis.repos) {
+      if (r && typeof r === "object") {
+        const name = r.name || (r.url ? shortRepo(r.url).split("/").pop() : "repo");
+        const url = r.url || null;
+        const base = r.base || "main";
+        list.push({ name, url, base });
+      }
+    }
+  } else if (ticket?.repos?.length) {
+    for (const r of ticket.repos) {
+      if (r && typeof r === "object") {
+        const name = r.name || (r.url ? shortRepo(r.url).split("/").pop() : "repo");
+        const url = r.url || null;
+        const base = r.base_branch || r.base || "main";
+        list.push({ name, url, base });
+      }
+    }
+  }
+  list.push({ name: "hub", url: ticket.hub_url, base: ticket.hub_base || "main", hub: true });
+  return list;
+}
+
 /** P5: the hub analysis for the card: status, gaps (with their fix) and notes. */
 export function analysisInfo(run) {
   const a = run?.hub_analysis;
@@ -132,6 +163,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
     const hcInfo = terminal ? agentStatus[terminal] ?? null : null;
     const hub = hubInfo(t, run);
     const analysis = analysisInfo(run);
+    const destinations = hubPushDestinations(t, run);
     const hubBlocked = Boolean(run && run.state === "blocked" && run.failure_reason === "hub_incomplete");
     // D23: every live run card offers «Shell del contenedor» and shows the docker exec command
     const isLive = Boolean(run && (
@@ -149,6 +181,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       repo: hub ? `${hub.label} · ${hub.repos.length} repos` : shortRepo(t.repo_url),
       hub,
       analysis,
+      destinations,
       deliveries: repoDeliveries(run),
       branch: t.target_branch || `feat/${t.id}`,
       agent: t.agent || "pi",

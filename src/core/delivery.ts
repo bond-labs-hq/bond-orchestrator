@@ -64,21 +64,41 @@ export function bundlePathFor(name: string): string {
 /** Where the runner leaves the bundle of the run's branch for the root push. */
 export const BUNDLE_PATH = '/tmp/bond-delivery.bundle';
 
+/** Exit codes of COMMIT_SCRIPT the orchestrator maps to a run outcome. */
+export const COMMIT_EXIT = { treeChanged: 9 } as const;
+
+/**
+ * Runs as `runner` in the clone before verification to capture the working tree sha (MEDIUM-2).
+ * Args: directory (default /workspace/repo).
+ */
+export const TREE_SCRIPT = [
+  'set -eu',
+  'cd "${1:-/workspace/repo}"',
+  'git -c core.hooksPath=/dev/null add -A',
+  'echo "tree=$(git write-tree)"',
+].join('\n');
+
 /**
  * Runs as `runner` in the clone. Args: target branch, commit message, author name, author
- * email. Commits whatever the agent left (hooks off), refuses if the clone is not on the
- * run's branch, bundles that branch and prints its head sha. Nothing it prints decides
- * what is pushed (review HIGH-1: the agent controls the clone and /tmp): root checks the
- * bundle against this sha and measures the branch against the real base from GitHub.
+ * email, clone directory (optional), bundle path (optional), expected tree sha (optional, MEDIUM-2).
+ * Commits whatever the agent left (hooks off), refuses if the clone is not on the
+ * run's branch or if the tree changed after verification, bundles that branch and prints its head sha.
+ * Nothing it prints decides what is pushed (review HIGH-1: the agent controls the clone and /tmp):
+ * root checks the bundle against this sha and measures the branch against the real base from GitHub.
  */
 export const COMMIT_SCRIPT = [
   'set -eu',
   // P5: $5 is the clone (a hub repo's worktree) and $6 the bundle; the single repo's by default.
+  // MEDIUM-2: $7 is the expected tree sha from before verification.
   'cd "${5:-/workspace/repo}"',
   `bundle="\${6:-${BUNDLE_PATH}}"`,
   'cur=$(git symbolic-ref --quiet --short HEAD || true)',
   'if [ "$cur" != "$1" ]; then echo "the clone is on \'$cur\', not on the run branch \'$1\'" >&2; exit 3; fi',
   'git -c core.hooksPath=/dev/null add -A',
+  'if [ -n "${7:-}" ]; then',
+  '  cur_tree=$(git write-tree)',
+  `  if [ "$cur_tree" != "$7" ]; then echo "commit failed: working tree changed after verification ($cur_tree != $7)" >&2; exit ${COMMIT_EXIT.treeChanged}; fi`,
+  'fi',
   'if ! git diff --cached --quiet; then',
   '  git -c core.hooksPath=/dev/null -c user.name="$3" -c user.email="$4" commit -q --no-verify -m "$2"',
   'fi',

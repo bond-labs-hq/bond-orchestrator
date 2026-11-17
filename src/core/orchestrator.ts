@@ -18,12 +18,14 @@ import {
   assertPushTarget,
   bundlePathFor,
   BUNDLE_PATH,
+  COMMIT_EXIT,
   COMMIT_SCRIPT,
   PUSH_EXIT,
   PUSH_SCRIPT,
   PushNotAllowedError,
   pullRequestBody,
   tail,
+  TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
 import { HUB_DIR, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
@@ -675,7 +677,7 @@ export class Orchestrator {
     validateTransition(from, to);
     const { updated, run } = this.runRepo.updateStateConditionally(runId, from, to, {
       ...extra,
-      failure_reason: reason !== undefined ? reason : undefined,
+      failure_reason: reason !== undefined ? reason : (from === 'blocked' && to !== 'blocked' ? null : undefined),
     });
     if (!updated || !run) return false;
     this.ticketRepo.updateStatus(run.ticket_id, to);
@@ -945,6 +947,41 @@ export class Orchestrator {
     return p;
   }
 
+  /**
+   * D2: Retry a delivery step (push, PR) up to 3 times with growing backoff.
+   * If exhausted, throws the last error so delivery blocks with the failure reason.
+   */
+  private async retryDeliveryStep<T>(
+    stepName: string,
+    run: Run,
+    fn: (attempt: number) => Promise<T>,
+    delays: number[] = this.config.deliveryRetryDelaysMs ?? [1000, 2000],
+    shouldRetry: (err: unknown) => boolean = () => true
+  ): Promise<T> {
+    let attempt = 1;
+    const maxAttempts = delays.length + 1;
+    while (true) {
+      try {
+        return await fn(attempt);
+      } catch (err) {
+        if (attempt >= maxAttempts || !shouldRetry(err)) {
+          throw err;
+        }
+        const delayMs = delays[attempt - 1] ?? 1000;
+        this.agentEvent(run, `delivery.${stepName}_retry`, {
+          attempt,
+          maxAttempts,
+          delayMs,
+          error: String((err as Error).message || err).slice(0, 200),
+        });
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+        attempt++;
+      }
+    }
+  }
+
   private async runDelivery(runId: string): Promise<Run> {
     const run = this.runRepo.get(runId)!;
     const ticket = this.ticketRepo.get(run.ticket_id);
@@ -958,6 +995,20 @@ export class Orchestrator {
     const ctr = run.container_name;
     try {
       // 1. Verification (criterion 3): every command must pass, as runner, in the clone.
+      // MEDIUM-2: capture working tree before running verification commands
+      let expectedTree = '';
+      if (ticket.verify_commands.length > 0) {
+        const treeRes = await this.dockerClient.exec(
+          ctr,
+          ['sh', '-c', TREE_SCRIPT, 'runner-tree', '/workspace/repo'],
+          'runner',
+          30_000
+        );
+        if (treeRes.exitCode === 0) {
+          expectedTree = /tree=([0-9a-f]{40})\b/.exec(treeRes.stdout)?.[1] || '';
+        }
+      }
+
       const verification: string[] = [];
       for (const cmd of ticket.verify_commands) {
         let res: { stdout: string; stderr: string; exitCode: number };
@@ -991,6 +1042,9 @@ export class Orchestrator {
           `${ticket.title}\n\nbond-app run ${runId} (ticket ${ticket.id})`,
           login || 'bond-app',
           login ? `${login}@users.noreply.github.com` : 'bond-app@localhost',
+          '/workspace/repo',
+          BUNDLE_PATH,
+          expectedTree,
         ],
         'runner',
         120_000
@@ -1006,23 +1060,66 @@ export class Orchestrator {
       // 3. Push only the ticket's branch to the ticket's repo (criterion 2). Root decides
       // on the exact object pushed: it is the committed head, adds commits to the real base
       // from GitHub and changes nothing under .github/workflows (review HIGH-1).
+      // D2: push retries up to 3 times with growing backoff; exhausted -> blocked.
       const token = this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
       if (!token) throw new GitHubCredentialMissingError();
-      const pushed = await this.pushRunBranch(runId, ticket.repo_url, ticket.target_branch, headSha, token);
+      const shouldRetryPush = (err: unknown) => {
+        const msg = String((err as Error).message || err);
+        return !msg.includes('nothing to deliver') && !msg.includes('.github/workflows') && !msg.includes('does not match the committed head');
+      };
+      const pushed = await this.retryDeliveryStep(
+        'push',
+        run,
+        () => this.pushRunBranch(runId, ticket.repo_url, ticket.target_branch, headSha, token),
+        this.config.deliveryRetryDelaysMs,
+        shouldRetryPush
+      );
       if (pushed === 'nothing_to_deliver') {
         this.agentEvent(run, 'delivery.no_changes', { branch: ticket.target_branch });
         return await this.terminateRun(runId, 'failed', 'no_changes');
       }
+      // LOW-4: record pushed branch immediately so a cancel between push and PR leaves branch linked
+      this.runRepo.update(runId, {
+        repo_states: {
+          [ticket.repo_url]: {
+            url: ticket.repo_url,
+            base: ticket.base_branch,
+            branch: ticket.target_branch,
+            status: 'pushed',
+            sha: headSha,
+          },
+        },
+      });
       if (!stillVerifying()) return current();
 
-      // 4. The pull request, with the ticket summary (criterion 1).
-      const pr = await this.github.openPullRequest(token, ticket.repo_url, {
-        head: ticket.target_branch,
-        base: ticket.base_branch,
-        title: ticket.title,
-        body: pullRequestBody(ticket, run, verification),
+      // 4. The pull request, with the ticket summary (criterion 1 & D2).
+      // D2: PR retries up to 3 times with growing backoff; an existing PR is linked.
+      const pr = await this.retryDeliveryStep(
+        'pr',
+        run,
+        () => this.github.openPullRequest(token, ticket.repo_url, {
+          head: ticket.target_branch,
+          base: ticket.base_branch,
+          title: ticket.title,
+          body: pullRequestBody(ticket, run, verification),
+        }),
+        this.config.deliveryRetryDelaysMs
+      );
+      this.runRepo.update(runId, {
+        pr_url: pr.url,
+        pr_number: pr.number,
+        repo_states: {
+          [ticket.repo_url]: {
+            url: ticket.repo_url,
+            base: ticket.base_branch,
+            branch: ticket.target_branch,
+            status: 'pr_opened',
+            sha: headSha,
+            pr_url: pr.url,
+            pr_number: pr.number,
+          },
+        },
       });
-      this.runRepo.update(runId, { pr_url: pr.url, pr_number: pr.number });
       if (!stillVerifying()) {
         // Cancelled while the PR was being opened: keep its link, but the run is over.
         this.agentEvent(run, 'delivery.pr_after_cancel', { pr_url: pr.url });
@@ -1505,11 +1602,25 @@ export class Orchestrator {
 
     try {
       // 1. Verification in each repo still to deliver (criterion 3 of P4, per repo).
+      // MEDIUM-2: capture working tree before running verification commands
+      const expectedTrees: Record<string, string> = {};
       const verification: string[] = [];
       const secs = Math.max(1, Math.floor(this.config.verifyTimeoutMs / 1000));
       for (const t of targets.filter((x) => !x.hub && !done(x.key))) {
         const wt = await session.worktreeOf(t.dir, branch);
         if (!wt) continue;
+        if (ticket.verify_commands.length > 0) {
+          const treeRes = await this.dockerClient.exec(
+            run.container_name,
+            ['sh', '-c', TREE_SCRIPT, 'runner-tree', wt],
+            'runner',
+            30_000
+          );
+          if (treeRes.exitCode === 0) {
+            const tree = /tree=([0-9a-f]{40})\b/.exec(treeRes.stdout)?.[1];
+            if (tree) expectedTrees[t.key] = tree;
+          }
+        }
         for (const cmd of ticket.verify_commands) {
           let res: { stdout: string; stderr: string; exitCode: number };
           try {
@@ -1555,7 +1666,7 @@ export class Orchestrator {
                   `${ticket.title}\n\nbond-app run ${runId} (ticket ${ticket.id})`,
                   login || 'bond-app',
                   login ? `${login}@users.noreply.github.com` : 'bond-app@localhost',
-                  wt, bundle,
+                  wt, bundle, expectedTrees[t.key] || '',
                 ],
                 'runner',
                 120_000
@@ -1570,7 +1681,17 @@ export class Orchestrator {
               sha = await session.bundleBranch(t.dir, branch, bundle);
             }
             if (!stillVerifying()) return current();
-            const pushed = await this.pushBundle(run, t.url, branch, bundle, sha, t.base, token);
+            const shouldRetryPush = (err: unknown) => {
+              const msg = String((err as Error).message || err);
+              return !msg.includes('nothing to deliver') && !msg.includes('.github/workflows') && !msg.includes('does not match the committed head');
+            };
+            const pushed = await this.retryDeliveryStep(
+              `push_${t.key}`,
+              run,
+              () => this.pushBundle(run, t.url, branch, bundle, sha, t.base, token),
+              this.config.deliveryRetryDelaysMs,
+              shouldRetryPush
+            );
             st.sha = sha;
             if (pushed === 'nothing_to_deliver') {
               st.status = 'no_changes';
@@ -1583,12 +1704,17 @@ export class Orchestrator {
           }
           if (!stillVerifying()) return current();
           const others = targets.filter((o) => o !== t).map(nameOf);
-          const pr = await this.github.openPullRequest(token, t.url, {
-            head: branch,
-            base: t.base,
-            title: ticket.title,
-            body: pullRequestBody(ticket, run, verification, { base: t.base, others }),
-          });
+          const pr = await this.retryDeliveryStep(
+            `pr_${t.key}`,
+            run,
+            () => this.github.openPullRequest(token, t.url, {
+              head: branch,
+              base: t.base,
+              title: ticket.title,
+              body: pullRequestBody(ticket, run, verification, { base: t.base, others }),
+            }),
+            this.config.deliveryRetryDelaysMs
+          );
           st.status = 'pr_opened';
           st.pr_url = pr.url;
           st.pr_number = pr.number;
@@ -2962,7 +3088,7 @@ fi
 
     const oldState = run.state;
     const updates: Partial<Run> = {
-      failure_reason: reason || undefined,
+      failure_reason: reason !== undefined ? (reason || null) : (oldState === 'blocked' && newState !== 'blocked' ? null : undefined),
     };
     if (newState === 'running' && !run.started_at) {
       updates.started_at = new Date().toISOString();

@@ -374,7 +374,7 @@ export default class BondBoard extends View {
   openLaunch(card) {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 460,
-      props: { view: "launch", ticket: this.ticketOf(card), runs: this.runs },
+      props: { view: "launch", ticket: this.ticketOf(card), runs: this.runs, destinations: card.destinations },
     });
   }
 
@@ -388,7 +388,7 @@ export default class BondBoard extends View {
   openDeliver(card) {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 460,
-      props: { view: "deliver", runId: card.run.id, title: card.title, branch: card.branch, repo: card.repo },
+      props: { view: "deliver", runId: card.run.id, title: card.title, branch: card.branch, repo: card.repo, destinations: card.destinations },
     });
   }
 
@@ -1215,8 +1215,15 @@ export default class BondBoard extends View {
         : ready
           ? div().text_size(11.5).text_color(t.dim).child(`El clon usa la sesión de GitHub${gh.login ? ` de ${gh.login}` : ""} guardada en Ajustes; llega al contenedor por stdin.`)
           : div().text_size(12).text_color(t.blocked).child("No hay credencial de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y vuelve a lanzar.");
+      const destLines = (p.destinations?.length || 0) > 0 ? [
+        div().text_size(11.5).text_color(t.dim).child("Destinos de push (hub.toml):"),
+        ...p.destinations.map((d) =>
+          div().text_size(11.5).text_color(t.muted).child(`• ${d.name}: ${d.url || "(sin remoto)"} (base ${d.base})`)
+        ),
+      ] : [];
       return this.renderDialog(`Lanzar «${ticket.title ?? ""}»`, [
         div().text_size(12.5).text_color(t.muted).child(launchSummary(ticket)),
+        ...destLines,
         ghLine,
       ], [
         this.button("dlg-cancel", "Volver", "plain", () => closeOverlay(p.overlay)),
@@ -1287,9 +1294,17 @@ export default class BondBoard extends View {
       ]);
     }
     if (this.view === "deliver") {
+      const destLines = (p.destinations?.length || 0) > 0 ? [
+        div().text_size(11.5).text_color(t.dim).child("Destinos de push (hub.toml):"),
+        ...p.destinations.map((d) =>
+          div().text_size(11.5).text_color(t.muted).child(`• ${d.name}: ${d.url || "(sin remoto)"} (base ${d.base})`)
+        ),
+      ] : [
+        div().text_size(11.5).text_color(t.dim).child(`Rama ${p.branch ?? "?"} → ${p.repo ?? "?"} (solo esa rama y ese repo).`),
+      ];
       return this.renderDialog(`Entregar «${p.title ?? ""}»`, [
         div().text_size(12.5).text_color(t.muted).child("Se ejecutan los comandos de verificación del ticket; si pasan, se hace commit de lo que dejó el agente, se empuja la rama y se abre el PR (en un run con hub, en cada repo con cambios y en el hub si cambió)."),
-        div().text_size(11.5).text_color(t.dim).child(`Rama ${p.branch ?? "?"} → ${p.repo ?? "?"} (solo esa rama y ese repo).`),
+        ...destLines,
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
         this.button("dlg-deliver", this.busy ? "Entregando…" : "Entregar", "primary", (cx) => this.deliver(cx)),
