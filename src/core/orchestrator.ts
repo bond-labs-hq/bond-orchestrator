@@ -503,7 +503,8 @@ export class Orchestrator {
           try {
             // Criterion 4: sweep networks with grace period, matching orphan container policy
             const insp = await this.dockerClient.inspectNetwork(n.name);
-            if (insp && typeof insp.Created === 'string') {
+            if (!insp) continue;
+            if (typeof insp.Created === 'string') {
               const createdTime = new Date(insp.Created).getTime();
               if (Date.now() - createdTime <= gracePeriodMs) {
                 continue;
@@ -2010,8 +2011,8 @@ export class Orchestrator {
     if (cmd) return [...cmd];
     // Hub agent runs read-only pi in print mode regardless of the ticket's agent (P3 criterion 5)
     const argv = ['pi', '-p', '--no-session', '--no-approve', '--tools', 'read,grep,find,ls'];
-    // Review L-4: same model check as the team's.
-    if (ticket.model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(ticket.model)) argv.push('--model', ticket.model);
+    // Review L-4 / M-4: pass model only when ticket.agent is pi
+    if (ticket.agent === 'pi' && ticket.model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(ticket.model)) argv.push('--model', ticket.model);
     return argv;
   }
 
@@ -2737,59 +2738,63 @@ fi
       startError = err;
       throw err;
     } finally {
-      this.startingRuns.delete(runId);
-      if (startError) {
-        this.runTokens.delete(runId);
-        this.mountFailures.delete(runId);
-        this.analysisNotes.delete(runId);
-        // M-D: Teardown resources unconditionally in finally
-        try {
-          await this.teardownRunResources(runId, containerName);
-        } catch {
-          // teardown failure sets cleanup_pending in DB
-        }
-
-        // L2: Wait for in-flight termination so we do not race with concurrent cancelRun
-        while (this.inFlightTerminations.has(runId)) {
-          await new Promise((r) => setTimeout(r, 20));
-        }
-
-        // L2: Mark run failed if not already terminal, preserving any concurrent cancellation reason
-        const latest = this.runRepo.get(runId);
-        if (latest && latest.state !== 'failed' && latest.state !== 'pr_ready') {
-          const oldState = latest.state;
-          const failureReason =
-            this.cancellationRequested.has(runId)
-              ? 'cancelled'
-              : startError instanceof ValidationError
-                ? 'validation_error'
-                : startError instanceof HubMountError
-                  ? 'hub_mount_failed'
-                  : 'container_error';
-          if (startError instanceof HubMountError) {
-            this.agentEvent(latest, 'hub.mount_failed', { error: startError.message.slice(0, 300) });
+      try {
+        if (startError) {
+          this.runTokens.delete(runId);
+          this.mountFailures.delete(runId);
+          this.analysisNotes.delete(runId);
+          // M-D: Teardown resources unconditionally in finally
+          try {
+            await this.teardownRunResources(runId, containerName);
+          } catch {
+            // teardown failure sets cleanup_pending in DB
           }
-          const { updated } = this.runRepo.updateStateConditionally(
-            runId,
-            oldState,
-            'failed',
-            {
-              failure_reason: failureReason,
-              finished_at: new Date().toISOString(),
+
+          // L2: Wait for in-flight termination so we do not race with concurrent cancelRun
+          while (this.inFlightTerminations.has(runId)) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+
+          // L2: Mark run failed if not already terminal, preserving any concurrent cancellation reason
+          const latest = this.runRepo.get(runId);
+          if (latest && latest.state !== 'failed' && latest.state !== 'pr_ready') {
+            const oldState = latest.state;
+            const failureReason =
+              this.cancellationRequested.has(runId)
+                ? 'cancelled'
+                : startError instanceof ValidationError
+                  ? 'validation_error'
+                  : startError instanceof HubMountError
+                    ? 'hub_mount_failed'
+                    : 'container_error';
+            if (startError instanceof HubMountError) {
+              this.agentEvent(latest, 'hub.mount_failed', { error: startError.message.slice(0, 300) });
             }
-          );
-          if (updated) {
-            this.ticketRepo.updateStatus(ticket.id, 'failed');
-            this.eventBus.publish(runId, ticket.id, 'run.state_changed', {
-              run_id: runId,
-              ticket_id: ticket.id,
-              old_state: oldState,
-              new_state: 'failed',
-              reason: failureReason,
-              timestamp: Date.now(),
-            });
+            const { updated } = this.runRepo.updateStateConditionally(
+              runId,
+              oldState,
+              'failed',
+              {
+                failure_reason: failureReason,
+                finished_at: new Date().toISOString(),
+              }
+            );
+            if (updated) {
+              this.ticketRepo.updateStatus(ticket.id, 'failed');
+              this.eventBus.publish(runId, ticket.id, 'run.state_changed', {
+                run_id: runId,
+                ticket_id: ticket.id,
+                old_state: oldState,
+                new_state: 'failed',
+                reason: failureReason,
+                timestamp: Date.now(),
+              });
+            }
           }
         }
+      } finally {
+        this.startingRuns.delete(runId);
+        this.cancellationRequested.delete(runId);
       }
     }
   }
@@ -2872,7 +2877,6 @@ fi
       throw new NotFoundError(`Run '${runId}' not found`);
     }
 
-    this.cancellationRequested.add(runId);
     const t0 = Date.now();
 
     // If run is already in terminal state, teardown and return current run without overwriting state/reason (L1, L2)
@@ -2881,11 +2885,18 @@ fi
       return { durationMs: Date.now() - t0, run: this.runRepo.get(runId)! };
     }
 
-    const updated = await this.terminateRun(runId, 'failed', reason);
-    return {
-      durationMs: Date.now() - t0,
-      run: updated,
-    };
+    this.cancellationRequested.add(runId);
+    try {
+      const updated = await this.terminateRun(runId, 'failed', reason);
+      return {
+        durationMs: Date.now() - t0,
+        run: updated,
+      };
+    } finally {
+      if (!this.startingRuns.has(runId)) {
+        this.cancellationRequested.delete(runId);
+      }
+    }
   }
 
   /**
@@ -3177,7 +3188,9 @@ fi
       return this.runRepo.get(runId)!;
     } finally {
       this.inFlightTerminations.delete(runId);
-      this.cancellationRequested.delete(runId);
+      if (!this.startingRuns.has(runId)) {
+        this.cancellationRequested.delete(runId);
+      }
     }
   }
 

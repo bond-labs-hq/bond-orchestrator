@@ -246,6 +246,8 @@ describe('P3: robustez del orquestador y tests', () => {
           body: JSON.stringify({ title: largeString }),
         });
         assert.strictEqual(resLarge.status, 413);
+        const jsonLarge = await resLarge.json() as { error: string };
+        assert.match(jsonLarge.error, /Payload too large/);
       } finally {
         server.close();
       }
@@ -415,9 +417,33 @@ base = "main"
         },
       });
 
-      // Calling nudgeRun with invalid repo name or _hub_:
+      // Intercept hubSessionOf to verify missing list in unblockHub
+      let capturedMissing: Set<string> | undefined;
+      const origHubSessionOf = (orch as any).hubSessionOf.bind(orch);
+      (orch as any).hubSessionOf = (r: Run) => {
+        const session = origHubSessionOf(r);
+        session.readHubToml = async () => ({
+          hub: { name: 'test-hub' },
+          repos: [
+            { name: '../evil', path: 'repos/../evil', url: 'https://github.com/org/evil.git', base: 'main', link: 'symlink' },
+            { name: '_hub_', path: 'repos/_hub_', url: 'https://github.com/org/_hub_.git', base: 'main', link: 'symlink' },
+            { name: 'good-repo', path: 'repos/good-repo', url: 'https://github.com/org/good-repo.git', base: 'main', link: 'symlink' },
+          ],
+        });
+        session.runner = async () => ({ stdout: '', stderr: '', exitCode: 1 });
+        session.mountRepos = async (_hub: any, _token: any, only?: Set<string>) => {
+          capturedMissing = only;
+          return { inaccessible: {} };
+        };
+        return session;
+      };
+
       const updated = await orch.nudgeRun(run.id, 'repo: ../evil: no accesible; repo: _hub_: no accesible; repo: good-repo: ok');
       assert.strictEqual(updated.state, 'analyzing');
+      assert.ok(capturedMissing, 'mountRepos must have been called with missing repos');
+      assert.strictEqual(capturedMissing.has('../evil'), false, '../evil must NOT be in missing list');
+      assert.strictEqual(capturedMissing.has('_hub_'), false, '_hub_ must NOT be in missing list');
+      assert.strictEqual(capturedMissing.has('good-repo'), true, 'good-repo must be in missing list');
     });
 
     it('check() in HubSession uses teamAgent default returning "pi"', async () => {
@@ -497,6 +523,99 @@ base = "main"
       assert.strictEqual(argv[0], 'pi');
       assert.ok(argv.includes('-p'));
       assert.ok(argv.includes('--no-approve'));
+    });
+
+    it('M-4: analysisArgv passes model only when ticket.agent is pi', () => {
+      const db = initDatabase(':memory:');
+      const ticketRepo = new TicketRepository(db);
+      const runRepo = new RunRepository(db);
+      const settingsRepo = new SettingsRepository(db);
+      settingsRepo.setGitHubCredential(VALID_TOKEN, 'testuser');
+      const eventRepo = new EventRepository(db);
+      const eventBus = new EventBus(eventRepo);
+      const orch = new Orchestrator(
+        ticketRepo,
+        runRepo,
+        settingsRepo,
+        eventBus,
+        new P3TestDocker(),
+        loadConfig({ analysisCommand: undefined }),
+        undefined,
+        new FakeHcClient(),
+        new GitHubClient()
+      );
+
+      // Non-pi ticket (e.g. claude) with model
+      const claudeTicket = ticketRepo.create({
+        id: 't-claude-model',
+        title: 'Claude Ticket with Model',
+        repo_url: 'https://github.com/org/repo.git',
+        agent: 'claude',
+        model: 'claude-3-5-sonnet-20241022',
+      });
+      const claudeArgv = (orch as any).analysisArgv(claudeTicket) as string[];
+      assert.ok(Array.isArray(claudeArgv));
+      assert.strictEqual(claudeArgv[0], 'pi');
+      assert.strictEqual(claudeArgv.includes('--model'), false, 'Non-pi ticket model must not be passed to pi');
+
+      // Pi ticket with model
+      const piTicket = ticketRepo.create({
+        id: 't-pi-model',
+        title: 'Pi Ticket with Model',
+        repo_url: 'https://github.com/org/repo.git',
+        agent: 'pi',
+        model: 'llamaswap/flash-halogen',
+      });
+      const piArgv = (orch as any).analysisArgv(piTicket) as string[];
+      assert.ok(Array.isArray(piArgv));
+      assert.strictEqual(piArgv[0], 'pi');
+      assert.ok(piArgv.includes('--model'), 'Pi ticket model must be passed to pi');
+      const modelIdx = piArgv.indexOf('--model');
+      assert.strictEqual(piArgv[modelIdx + 1], 'llamaswap/flash-halogen');
+    });
+
+    it('B-3: periodic network sweep skips deletion when inspectNetwork returns null', async () => {
+      const db = initDatabase(':memory:');
+      const ticketRepo = new TicketRepository(db);
+      const runRepo = new RunRepository(db);
+      const settingsRepo = new SettingsRepository(db);
+      const eventRepo = new EventRepository(db);
+      const eventBus = new EventBus(eventRepo);
+
+      class NetworkTestDocker extends P3TestDocker {
+        public removedNetNames: string[] = [];
+        override async listManagedNetworks(_instanceId: string) {
+          return [{ name: 'bond-net-orphaned', id: 'net-1', runId: 'run-gone' }];
+        }
+        override async inspectNetwork(_networkName: string) {
+          // Transient Docker error returning null
+          return null;
+        }
+        override async removeNetwork(networkName: string) {
+          this.removedNetNames.push(networkName);
+        }
+      }
+
+      const docker = new NetworkTestDocker();
+      const orch = new Orchestrator(
+        ticketRepo,
+        runRepo,
+        settingsRepo,
+        eventBus,
+        docker,
+        loadConfig({ reconcileIntervalMs: 0 }),
+        undefined,
+        new FakeHcClient(),
+        new GitHubClient()
+      );
+
+      const res = await orch.reconcile({ boot: false });
+      assert.strictEqual(
+        docker.removedNetNames.includes('bond-net-orphaned'),
+        false,
+        'Network must not be removed when inspectNetwork returns null'
+      );
+      assert.strictEqual(res.orphanedNetworksRemoved.includes('bond-net-orphaned'), false);
     });
   });
 
@@ -675,6 +794,84 @@ Let me know if you need more details.`;
       } catch (err: any) {
         assert.strictEqual(err.status, 9);
       }
+    });
+
+    it('A-1: COMMIT_SCRIPT seeds temp index from HEAD so tracked files matching .gitignore are not dropped (with and without verify_commands)', () => {
+      const dir = makeTempDir();
+      execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+      execFileSync('git', ['-C', dir, 'config', 'user.name', 'Test']);
+      execFileSync('git', ['-C', dir, 'config', 'user.email', 'test@example.com']);
+
+      // 1. Initial commit with tracked logs/app.log and README.md
+      fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'logs', 'app.log'), 'initial log content\n');
+      fs.writeFileSync(path.join(dir, 'README.md'), 'initial readme\n');
+      execFileSync('git', ['-C', dir, 'add', '.']);
+      execFileSync('git', ['-C', dir, 'commit', '-qm', 'initial commit']);
+
+      // 2. Add .gitignore ignoring *.log
+      fs.writeFileSync(path.join(dir, '.gitignore'), '*.log\n');
+      execFileSync('git', ['-C', dir, 'add', '.gitignore']);
+      execFileSync('git', ['-C', dir, 'commit', '-qm', 'add gitignore']);
+
+      // Verify logs/app.log is tracked in HEAD
+      const headFilesBefore = execFileSync('git', ['-C', dir, 'ls-tree', '-r', '--name-only', 'HEAD'], { encoding: 'utf8' }).trim().split('\n');
+      assert.ok(headFilesBefore.includes('logs/app.log'), 'logs/app.log must be tracked in HEAD');
+
+      // --- Part 1: WITH verify_commands ($7 passed) ---
+      // Agent modifies README.md
+      fs.writeFileSync(path.join(dir, 'README.md'), 'updated readme with verify\n');
+
+      // Capture working tree with TREE_SCRIPT
+      const treeOut = execFileSync('sh', ['-c', TREE_SCRIPT, 'runner-tree', dir], { encoding: 'utf8' });
+      const verifiedTreeMatch = /tree=([0-9a-f]{40})\b/.exec(treeOut);
+      assert.ok(verifiedTreeMatch, 'TREE_SCRIPT captured tree sha');
+      const verifiedTree = verifiedTreeMatch[1];
+
+      // Delivery commit with verifiedTree as $7
+      const bundlePath1 = path.join(dir, 'test-with-verify.bundle');
+      execFileSync('sh', [
+        '-c',
+        COMMIT_SCRIPT,
+        'bond-commit',
+        'main',
+        'feat: delivery with verify',
+        'Test User',
+        'test@example.com',
+        dir,
+        bundlePath1,
+        verifiedTree,
+      ]);
+
+      // Assert commit succeeded (no exit 9) and retained logs/app.log
+      const filesInCommitWithVerify = execFileSync('git', ['-C', dir, 'ls-tree', '-r', '--name-only', 'HEAD'], { encoding: 'utf8' }).trim().split('\n');
+      assert.ok(filesInCommitWithVerify.includes('logs/app.log'), 'logs/app.log must remain in commit with verify_commands');
+      const logContentWithVerify = execFileSync('git', ['-C', dir, 'show', 'HEAD:logs/app.log'], { encoding: 'utf8' });
+      assert.strictEqual(logContentWithVerify, 'initial log content\n');
+
+      // --- Part 2: WITHOUT verify_commands ($7 omitted / empty) ---
+      // Agent modifies README.md again
+      fs.writeFileSync(path.join(dir, 'README.md'), 'updated readme without verify\n');
+
+      const bundlePath2 = path.join(dir, 'test-without-verify.bundle');
+      execFileSync('sh', [
+        '-c',
+        COMMIT_SCRIPT,
+        'bond-commit',
+        'main',
+        'feat: delivery without verify',
+        'Test User',
+        'test@example.com',
+        dir,
+        bundlePath2,
+        '', // empty $7: no verify_commands
+      ]);
+
+      // Assert commit succeeded and retained logs/app.log
+      const filesInCommitWithoutVerify = execFileSync('git', ['-C', dir, 'ls-tree', '-r', '--name-only', 'HEAD'], { encoding: 'utf8' }).trim().split('\n');
+      assert.ok(filesInCommitWithoutVerify.includes('logs/app.log'), 'logs/app.log must remain in commit without verify_commands');
+      const logContentWithoutVerify = execFileSync('git', ['-C', dir, 'show', 'HEAD:logs/app.log'], { encoding: 'utf8' });
+      assert.strictEqual(logContentWithoutVerify, 'initial log content\n');
     });
   });
 });

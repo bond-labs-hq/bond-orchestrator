@@ -87,8 +87,14 @@ export const COMMIT_EXIT = { treeChanged: 9 } as const;
 export const TREE_SCRIPT = [
   'set -eu',
   'cd "${1:-/workspace/repo}"',
-  'git -c core.hooksPath=/dev/null add -A',
-  'echo "tree=$(git write-tree)"',
+  'tmp_index=$(mktemp)',
+  'rm -f "$tmp_index"',
+  'trap \'rm -f "$tmp_index"\' EXIT',
+  'if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then',
+  '  GIT_INDEX_FILE="$tmp_index" git read-tree HEAD',
+  'fi',
+  'GIT_INDEX_FILE="$tmp_index" git -c core.hooksPath=/dev/null add -A',
+  'echo "tree=$(GIT_INDEX_FILE="$tmp_index" git write-tree)"',
 ].join('\n');
 
 /**
@@ -99,8 +105,8 @@ export const TREE_SCRIPT = [
  * Nothing it prints decides what is pushed (review HIGH-1: the agent controls the clone and /tmp):
  * root checks the bundle against this sha and measures the branch against the real base from GitHub.
  *
- * M-2: Uses an isolated temporary index (GIT_INDEX_FILE) and `git commit-tree` so the shared
- * .git/index cannot interfere.
+ * M-2: Uses an isolated temporary index (GIT_INDEX_FILE) seeded from HEAD and `git commit-tree`
+ * so the shared .git/index cannot interfere.
  */
 export const COMMIT_SCRIPT = [
   'set -eu',
@@ -113,6 +119,9 @@ export const COMMIT_SCRIPT = [
   'tmp_index=$(mktemp)',
   'rm -f "$tmp_index"',
   'trap \'rm -f "$tmp_index"\' EXIT',
+  'if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then',
+  '  GIT_INDEX_FILE="$tmp_index" git read-tree HEAD',
+  'fi',
   'GIT_INDEX_FILE="$tmp_index" git -c core.hooksPath=/dev/null add -A',
   'cur_tree=$(GIT_INDEX_FILE="$tmp_index" git write-tree)',
   'if [ -n "${7:-}" ]; then',

@@ -187,8 +187,7 @@ export function createServer(orchestrator: Orchestrator): Server {
           const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base', 'repo_agents'].filter((k) => body[k] !== undefined);
           const active = orchestrator.runRepo.listActive().find((r) => r.ticket_id === ticketId);
           if (pinned.length > 0 && active) {
-            sendJson(409, { error: `Cannot change ${pinned.join(', ')} while run '${active.id}' is active` });
-            return;
+            throw new ConflictError(`Cannot change ${pinned.join(', ')} while run '${active.id}' is active`);
           }
           try {
             const updated = orchestrator.ticketRepo.update(ticketId, body);
@@ -586,8 +585,8 @@ export function createServer(orchestrator: Orchestrator): Server {
       // Not found
       sendJson(404, { error: 'Not found' });
     } catch (err: unknown) {
-      if (err instanceof RebuildInProgressError) {
-        sendJson(409, { error: err.message });
+      if (err instanceof RebuildInProgressError || err instanceof ConflictError) {
+        sendJson(409, { error: (err as Error).message });
         return;
       }
       if (err instanceof InvalidVersionError || err instanceof JsonParseError || err instanceof ValidationError) {
@@ -604,6 +603,7 @@ export function createServer(orchestrator: Orchestrator): Server {
       }
       if (err instanceof PayloadTooLargeError) {
         sendJson(413, { error: (err as Error).message });
+        req.destroy();
         return;
       }
       if (err instanceof NotFoundError) {
