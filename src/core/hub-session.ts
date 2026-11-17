@@ -7,6 +7,7 @@
  * origin refs) and a symlinked repo by pointing the container's .bond/hub.local.toml at
  * its clone; then `bond hub sync --yes` and `bond hub check --json` do the rest.
  */
+import path from 'node:path';
 import type { DockerClient } from '../runner/docker-client.ts';
 import type { HcClient } from '../runner/hc-client.ts';
 import {
@@ -436,14 +437,25 @@ export class HubSession {
   }
 
   /**
-   * P1 criterion 6: Check whether a `bond team` command is currently executing in the container
-   * so fallback does not compete with the leader and restoreDefaultAgent does not race.
+   * P1 criterion 6 & A-1: Check whether a real `bond team` command is currently executing
+   * in the container by scanning `/proc/<pid>/cmdline` and checking argv elements, so
+   * fallback does not compete with the leader and restoreDefaultAgent does not race.
+   *
+   * Note (A-1): We scan argv elements (some argv[i] whose basename is 'bond' followed by
+   * argv[i+1] === 'team', or basename 'bond-team'), never matching on free substrings
+   * of the command line, because the leader process (exec pi "$(cat orchestrator-prompt.txt)")
+   * carries the prompt in its argv which literally contains "bond team '<branch>'".
+   *
+   * Fail-open design (M-2): If docker.exec fails or times out (e.g. docker daemon under load
+   * or container unreachable), this returns `false` rather than blocking launches, allowing
+   * recovery to proceed.
    */
   async isTeamCommandRunning(): Promise<boolean> {
     try {
-      const res = await this.runner(['sh', '-c', 'pgrep -f "[b]ond team" || pgrep -f "[b]ond-team" || false'], 5_000);
+      const res = await this.runner(['node', '-e', CHECK_TEAM_RUNNING_SCRIPT], 5_000);
       return res.exitCode === 0 && Boolean(res.stdout.trim());
     } catch {
+      // Fail-open (M-2): On docker execution error, assume not running to prevent hanging launches
       return false;
     }
   }
@@ -804,6 +816,51 @@ export async function proposeUrls(
     }
   }
   return out;
+}
+
+export const CHECK_TEAM_RUNNING_SCRIPT = `
+const fs = require('fs');
+const path = require('path');
+try {
+  const pids = fs.readdirSync('/proc').filter((p) => /^\\d+$/.test(p));
+  for (const pid of pids) {
+    if (Number(pid) === process.pid) continue;
+    try {
+      const raw = fs.readFileSync('/proc/' + pid + '/cmdline');
+      if (!raw || raw.length === 0) continue;
+      const parts = raw.toString('utf8').split('\\0').filter(Boolean);
+      for (let i = 0; i < parts.length; i++) {
+        const base = path.basename(parts[i]).replace(/\\.[cm]?js$/, '');
+        if (base === 'bond-team') {
+          process.stdout.write('running\\n');
+          process.exit(0);
+        }
+        if (base === 'bond' && parts[i + 1] === 'team') {
+          process.stdout.write('running\\n');
+          process.exit(0);
+        }
+      }
+    } catch {}
+  }
+} catch {}
+process.exit(1);
+`.trim().replace(/\n\s*/g, ' ');
+
+/**
+ * P1 criterion 6 & A-1: Evaluates whether a process's argv elements represent
+ * a real `bond team` invocation, rather than substring matching the whole command line.
+ */
+export function isBondTeamArgv(argv: string[]): boolean {
+  for (let i = 0; i < argv.length; i++) {
+    const base = path.basename(argv[i]).replace(/\.[cm]?js$/, '');
+    if (base === 'bond-team') {
+      return true;
+    }
+    if (base === 'bond' && argv[i + 1] === 'team') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export type { HubProbe };

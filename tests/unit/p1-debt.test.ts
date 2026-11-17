@@ -12,7 +12,7 @@ import { Orchestrator, ValidationError } from '../../src/core/orchestrator.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { loadConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
-import { HubSession } from '../../src/core/hub-session.ts';
+import { HubSession, isBondTeamArgv } from '../../src/core/hub-session.ts';
 import { HcClient } from '../../src/runner/hc-client.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -390,6 +390,59 @@ describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
   });
 
   describe('Criterion 6: M-3 de P7 fallback de launchTeam no compite con líder y restoreDefaultAgent no compite', () => {
+    it('isBondTeamArgv (A-1): leader argv with orchestrator prompt does not match, but real bond team does', () => {
+      // 1. Leader process: started with `exec pi "$(cat prompt)"` where prompt text
+      // mentions `bond team '<branch>'` instructions. Must NOT count as running bond team.
+      const leaderPrompt = [
+        'You are the hub orchestrator agent for this ticket.',
+        'Ticket story: Improve team reliability',
+        'Instructions:',
+        '1. Open the work team by running:',
+        "   bond team 'feat/branch' --repos repo-a,repo-b --no-table",
+        '2. Distribute tasks using bond team prompt',
+        "3. Coordinate repo agents via 'bond team status'",
+      ].join('\n\n');
+
+      const leaderArgvDirect = ['pi', leaderPrompt];
+      assert.strictEqual(isBondTeamArgv(leaderArgvDirect), false, 'Leader argv with prompt text must not match');
+
+      const leaderArgvNode = ['node', '/usr/local/bin/pi', leaderPrompt];
+      assert.strictEqual(isBondTeamArgv(leaderArgvNode), false, 'Node-wrapped leader argv must not match');
+
+      // 2. Real bond team invocations:
+      // a) Direct binary
+      assert.strictEqual(isBondTeamArgv(['bond', 'team', 'feat/branch']), true, 'Direct bond team must match');
+      assert.strictEqual(isBondTeamArgv(['/usr/local/bin/bond', 'team', 'feat/branch', '--engine', 'hc']), true);
+      // b) Node-invoked script (as installed globally via npm in runner/Dockerfile)
+      assert.strictEqual(isBondTeamArgv(['node', '/usr/local/bin/bond', 'team', 'feat/branch']), true, 'Node-invoked bond team must match');
+      assert.strictEqual(isBondTeamArgv(['node', '/usr/local/lib/node_modules/@jmanuelcorral/bond/bin/bond', 'team', 'feat/branch']), true);
+      // c) bond.js / bond.mjs variant
+      assert.strictEqual(isBondTeamArgv(['node', '/usr/local/bin/bond.js', 'team', 'feat/branch']), true);
+      // d) bond-team binary variant
+      assert.strictEqual(isBondTeamArgv(['bond-team', 'feat/branch']), true);
+      assert.strictEqual(isBondTeamArgv(['/usr/local/bin/bond-team', 'feat/branch']), true);
+
+      // 3. Negative controls: other processes
+      assert.strictEqual(isBondTeamArgv(['node', 'server.js']), false);
+      assert.strictEqual(isBondTeamArgv(['sh', '-c', 'echo hello']), false);
+      assert.strictEqual(isBondTeamArgv(['node', '/usr/local/bin/bond', 'status']), false);
+    });
+
+    it('isTeamCommandRunning (M-2): fails open on docker execution errors instead of throwing', async () => {
+      const { docker, hcClient } = setup();
+      const machine = 'bond-failopen-test';
+      await hcClient.addMachine(machine, 'test-ctr');
+
+      // Docker client rejects with timeout or daemon error
+      docker.exec = async () => {
+        throw new Error('docker exec timed out after 5000ms');
+      };
+
+      const session = new HubSession(docker, 'test-ctr', hcClient, machine);
+      const isRunning = await session.isTeamCommandRunning();
+      assert.strictEqual(isRunning, false, 'Must fail-open (return false) on docker errors');
+    });
+
     it('does not run fallback bond team while leader is currently running bond team', async () => {
       const { docker, hcClient } = setup();
       const machine = 'bond-compete-test';
@@ -401,9 +454,9 @@ describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
       docker.exec = async (_ctr, cmd) => {
         executedCommands.push(cmd);
         const cmdStr = cmd.join(' ');
-        if (cmdStr.includes('pgrep')) {
+        if (cmdStr.includes('CHECK_TEAM_RUNNING') || cmdStr.includes('/proc') || cmdStr.includes('node -e')) {
           return {
-            stdout: isBondTeamProcessRunning ? '12345\n' : '',
+            stdout: isBondTeamProcessRunning ? 'running\n' : '',
             stderr: '',
             exitCode: isBondTeamProcessRunning ? 0 : 1,
           };
@@ -460,12 +513,12 @@ describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
 
       docker.exec = async (_ctr, cmd) => {
         const cmdStr = cmd.join(' ');
-        if (cmdStr.includes('pgrep')) {
+        if (cmdStr.includes('CHECK_TEAM_RUNNING') || cmdStr.includes('/proc') || cmdStr.includes('node -e')) {
           processChecks++;
           const running = processChecks <= 2;
-          callOrder.push(`pgrep:running=${running}`);
+          callOrder.push(`procCheck:running=${running}`);
           return {
-            stdout: running ? '12345\n' : '',
+            stdout: running ? 'running\n' : '',
             stderr: '',
             exitCode: running ? 0 : 1,
           };
@@ -497,11 +550,11 @@ describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
         { waitMs: 50, pollMs: 10 }
       );
 
-      // Verify restoreDefaultAgent occurred AFTER pgrep reported running=false
+      // Verify restoreDefaultAgent occurred AFTER procCheck reported running=false
       const restoreIdx = callOrder.indexOf('restoreDefaultAgent');
       assert.ok(restoreIdx >= 0, 'restoreDefaultAgent must be called');
-      const lastPgrepBeforeRestore = callOrder.slice(0, restoreIdx).filter((c) => c.startsWith('pgrep:')).pop();
-      assert.strictEqual(lastPgrepBeforeRestore, 'pgrep:running=false', 'restoreDefaultAgent must only run after bond team has stopped');
+      const lastCheckBeforeRestore = callOrder.slice(0, restoreIdx).filter((c) => c.startsWith('procCheck:')).pop();
+      assert.strictEqual(lastCheckBeforeRestore, 'procCheck:running=false', 'restoreDefaultAgent must only run after bond team has stopped');
     });
   });
 });
