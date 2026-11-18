@@ -25,6 +25,7 @@ import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
+  cleanRepoChips,
 } from "./model.js";
 import { stateColor, UI } from "./brand.js";
 
@@ -42,34 +43,6 @@ function spanishStateLabel(col, status) {
   if (s === "finished" || s === "pr_ready") return "● TERMINADO";
   if (s === "error" || s === "failed") return "● ERROR";
   return `● ${s.toUpperCase()}`;
-}
-
-function cleanRepoChips(repos, hubName = "") {
-  if (!Array.isArray(repos) || repos.length === 0) return [];
-  const names = repos.map((r) =>
-    String(typeof r === "object" ? (r?.name || r?.url || "") : (r ?? "")).split("/").pop().replace(/\.git$/, "")
-  ).filter(Boolean);
-  if (names.length > 1) {
-    const hubClean = String(hubName).split("/").pop().replace(/\.git$/, "").replace(/-hub$/, "");
-    if (hubClean) {
-      const parts = hubClean.split("-");
-      for (let i = parts.length; i >= 1; i--) {
-        const p = parts.slice(0, i).join("-") + "-";
-        if (names.every((n) => n.startsWith(p) && n.length > p.length)) {
-          return names.map((n) => n.slice(p.length));
-        }
-      }
-    }
-    const first = names[0];
-    const parts = first.split("-");
-    if (parts.length >= 3) {
-      const p = parts.slice(0, -2).join("-") + "-";
-      if (p.length > 0 && names.every((n) => n.startsWith(p) && n.length > p.length)) {
-        return names.map((n) => n.slice(p.length));
-      }
-    }
-  }
-  return names;
 }
 
 export default class BondBoard extends View {
@@ -145,8 +118,15 @@ export default class BondBoard extends View {
     }
 
     // The text filter is typed here; repo and agent come from the picker (FILTER_KEY).
-    this.search = InputState.new({ placeholder: "Buscar ticket o rama..." });
-    this.search.on("change", (_e, cx) => cx.notify());
+    const filter = shared(FILTER_KEY) ?? {};
+    const initialText = String(filter.text ?? shared("bond.search") ?? "");
+    this.search = InputState.new({ value: initialText, placeholder: "Buscar ticket o rama..." });
+    this.search.on("change", (_e, cx) => {
+      const val = this.search.value();
+      setShared("bond.search", val);
+      setShared(FILTER_KEY, { ...(shared(FILTER_KEY) ?? {}), text: val });
+      cx.notify();
+    });
     this.tickets = [];
     this.runs = [];
     this.agentStatus = {};
@@ -159,10 +139,17 @@ export default class BondBoard extends View {
     // after a dialog of this mod launched, cancelled or deleted a run (it bumps the shared marker).
     cx.timer.every(1000, (cx) => {
       const marker = shared(REFRESH_KEY) ?? null;
+      let dirty = false;
       if (marker !== this.seenRefresh) {
         this.seenRefresh = marker;
         this.refresh(cx);
       }
+      const currentText = (shared(FILTER_KEY) ?? {}).text ?? shared("bond.search");
+      if (currentText !== undefined && currentText !== this.search.value()) {
+        this.search.set_value(String(currentText ?? ""));
+        dirty = true;
+      }
+      if (dirty) cx.notify();
     });
   }
 
@@ -693,7 +680,7 @@ export default class BondBoard extends View {
             .child(
               h_flex().gap(4).items_center().truncate()
                 .child(div().text_color(t.dim).child("hub:"))
-                .child(div().text_color(t.accent).truncate().child(hubLabel))
+                .child(div().text_color(t.accent).truncate().child(hubLabel.replace(/^hub\s+/i, "")))
             )
             .when(hubRepos.length > 0, (sub) =>
               sub.child(
@@ -797,7 +784,8 @@ export default class BondBoard extends View {
       .items_center()
       .justify_center()
       .rounded(UI.radius)
-      .border_1()
+      .border_2()
+      .border_dashed()
       .border_color(t.border)
       .text_center()
       .font_family(UI.fontSans)
@@ -899,16 +887,25 @@ export default class BondBoard extends View {
             .child(String(card.branch))
         )
       )
-      .when(Boolean(card.repo), (el) =>
-        el.child(
+      .when(Boolean(card.repo), (el) => {
+        let repoText = "";
+        if (card.hub) {
+          const raw = (card.hub && Array.isArray(card.hub.repos)) ? card.hub.repos : [];
+          const rawLabel = String(card.hub.label || card.hub.url || (typeof card.hub === "string" ? card.hub : "hub"));
+          const chips = cleanRepoChips(raw, rawLabel);
+          repoText = chips.length > 0 ? `· repos: ${chips.join(", ")}` : `· hub: ${rawLabel.replace(/^hub\s+/i, "")}`;
+        } else {
+          repoText = `· repo: ${String(card.repo)}`;
+        }
+        return el.child(
           div()
             .text_size(UI.text.small)
             .font_family("JetBrains Mono")
             .text_color(t.dim)
             .truncate()
-            .child(`· repos: ${String(card.repo)}`)
-        )
-      )
+            .child(repoText)
+        );
+      })
       // Copyable docker exec command pill (D23)
       .when(Boolean(card.containerCommand), (el) =>
         el.child(
@@ -1021,7 +1018,10 @@ export default class BondBoard extends View {
     const filter = shared(FILTER_KEY) ?? {};
     const sharedSearch = shared("bond.search");
     const inputSearch = this.search?.value?.() ?? "";
-    const searchVal = (sharedSearch ? sharedSearch : inputSearch).trim();
+    const activeSearch = (typeof filter.text === "string" && filter.text.length > 0)
+      ? filter.text
+      : (inputSearch.length > 0 ? inputSearch : (sharedSearch ? String(sharedSearch) : ""));
+    const searchVal = activeSearch.trim();
     const shown = filterCards(cards, { repo: filter.repo, agent: filter.agent, text: searchVal });
     const columns = groupByColumn(shown);
 

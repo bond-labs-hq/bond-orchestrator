@@ -163,10 +163,11 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     ]);
   });
 
-  it('falls back to the API run state when hc gives no agent status', () => {
+  it('falls back to the API run state when hc gives no agent status (no "vivo sin estado")', () => {
     const run = runs[0];
     assert.strictEqual(model.agentStateLabel(run, null), 'run: running');
-    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: null }), 'agente: vivo (sin estado)');
+    assert.strictEqual(model.agentStateLabel(run, { state: 'live', status: null }), 'run: running');
+    assert.notStrictEqual(model.agentStateLabel(run, { state: 'live', status: null }), 'agente: vivo (sin estado)');
     assert.strictEqual(model.agentStateLabel(run, { state: 'finished', status: null }), 'agente: terminó');
     assert.strictEqual(model.agentStateLabel(null, null), 'sin run');
   });

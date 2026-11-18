@@ -190,6 +190,27 @@ describe('npm run app:install (P3)', () => {
     assert.strictEqual(fs.existsSync(target), false, 'nothing written at the link target');
     fs.rmSync(desktop);
 
+    // P4 criterion 3: intermediate directories of XDG paths that are symlinks are rejected
+    const appDir = path.join(dataHome, 'applications');
+    fs.rmSync(appDir, { recursive: true, force: true });
+    const targetDir = path.join(tmp, 'elsewhere-applications');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.symlinkSync(targetDir, appDir);
+    res = run('--skip-version-check', '--launcher', '--force');
+    assert.notStrictEqual(res.status, 0);
+    assert.match(res.stderr, /applications is a symlink: not writing through it/);
+    fs.rmSync(appDir);
+
+    const iconsDir = path.join(dataHome, 'icons');
+    fs.rmSync(iconsDir, { recursive: true, force: true });
+    const targetIcons = path.join(tmp, 'elsewhere-icons');
+    fs.mkdirSync(targetIcons, { recursive: true });
+    fs.symlinkSync(targetIcons, iconsDir);
+    res = run('--skip-version-check', '--launcher', '--force');
+    assert.notStrictEqual(res.status, 0);
+    assert.match(res.stderr, /icons is a symlink: not writing through it/);
+    fs.rmSync(iconsDir);
+
     // A data dir a .desktop file would need escaped.
     const odd = spawnSync(process.execPath, [script, '--skip-version-check', '--launcher'], {
       env: { ...process.env, HERDR_APP_HOME: home, XDG_DATA_HOME: path.join(tmp, 'a%d"b') },

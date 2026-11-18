@@ -32,20 +32,33 @@ function findNode(node, id) {
   return null;
 }
 
+const FILTER_KEY = "bond.board.filter";
+
 export default class BondTitlebar extends View {
   init(_props, cx) {
-    this.search = InputState.new({ placeholder: "Buscar ticket o rama..." });
+    const filter = shared(FILTER_KEY) ?? {};
+    const initialSearch = String(filter.text ?? shared("bond.search") ?? "");
+    this.search = InputState.new({ value: initialSearch, placeholder: "Buscar ticket o rama..." });
     this.search.on("change", (_e, cx) => {
-      setShared("bond.search", this.search.value());
+      const val = this.search.value();
+      setShared("bond.search", val);
+      setShared(FILTER_KEY, { ...(shared(FILTER_KEY) ?? {}), text: val });
       cx.notify();
     });
     this.seenStats = null;
     cx.timer.every(1000, (cx) => {
       const stats = shared("bond.board_stats");
+      let dirty = false;
       if (stats !== this.seenStats) {
         this.seenStats = stats;
-        cx.notify();
+        dirty = true;
       }
+      const currentSearch = (shared(FILTER_KEY) ?? {}).text ?? shared("bond.search");
+      if (currentSearch !== undefined && currentSearch !== this.search.value()) {
+        this.search.set_value(String(currentSearch ?? ""));
+        dirty = true;
+      }
+      if (dirty) cx.notify();
     });
   }
 

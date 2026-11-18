@@ -23,6 +23,37 @@ export function shortRepo(url) {
 }
 
 /**
+ * Strips common prefix shared with the hub or among repos, without shortening down to bare numbers.
+ */
+export function cleanRepoChips(repos, hubName = "") {
+  if (!Array.isArray(repos) || repos.length === 0) return [];
+  const names = repos.map((r) =>
+    String(typeof r === "object" ? (r?.name || r?.url || "") : (r ?? "")).split("/").pop().replace(/\.git$/, "")
+  ).filter(Boolean);
+  if (names.length > 1) {
+    const hubClean = String(hubName).split("/").pop().replace(/\.git$/, "").replace(/-hub$/, "");
+    if (hubClean) {
+      const parts = hubClean.split("-");
+      for (let i = parts.length; i >= 1; i--) {
+        const p = parts.slice(0, i).join("-") + "-";
+        if (names.every((n) => n.startsWith(p) && n.length > p.length && !/^\d+$/.test(n.slice(p.length)))) {
+          return names.map((n) => n.slice(p.length));
+        }
+      }
+    }
+    const first = names[0];
+    const parts = first.split("-");
+    if (parts.length >= 3) {
+      const p = parts.slice(0, -2).join("-") + "-";
+      if (p.length > 0 && names.every((n) => n.startsWith(p) && n.length > p.length && !/^\d+$/.test(n.slice(p.length)))) {
+        return names.map((n) => n.slice(p.length));
+      }
+    }
+  }
+  return names;
+}
+
+/**
  * P5: where a ticket works, for the card: its hub (existing, or one the run creates from
  * its repos) and the session's repos (from the run's analysis once there is one).
  */
@@ -255,7 +286,6 @@ export function agentStateLabel(run, hcInfo) {
   const status = statusText(hcInfo?.status);
   if (status) return `agente: ${AGENT_STATUS[status] ?? status}`;
   if (hcInfo?.state === "finished") return "agente: terminó";
-  if (hcInfo?.state === "live") return "agente: vivo (sin estado)";
   if (run.state === "queued") return "arrancando…";
   if (run.state === "analyzing") return "analizando el hub…";
   if (run.state === "waiting") return run.failure_reason ? String(run.failure_reason) : "esperando respuesta…";

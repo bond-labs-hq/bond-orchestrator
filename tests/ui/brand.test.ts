@@ -196,6 +196,38 @@ describe('brand.js and the P6 models', () => {
     assert.deepStrictEqual(opts.repos, ['org/api', 'org/hub', 'org/web'], 'one format, no duplicates');
   });
 
+  it('text filter in shared filter state filters cards like repo and agent (P4 criterion 2)', () => {
+    const cs = cards();
+    const filter = { repo: null, agent: null, text: 'login' };
+    const shown = board.filterCards(cs, filter);
+    assert.deepStrictEqual(shown.map((c: { id: string }) => c.id), ['a']);
+    // persisting text alongside repo and agent
+    const combined = { repo: 'org/api', agent: 'pi', text: 'team' };
+    const shownCombined = board.filterCards(cs, combined);
+    assert.deepStrictEqual(shownCombined.map((c: { id: string }) => c.id), ['c']);
+  });
+
+  it('cleanRepoChips strips common prefix without shortening down to bare numbers (P4 criterion 1)', () => {
+    assert.deepStrictEqual(
+      board.cleanRepoChips(['bond-app-sandbox-2', 'bond-app-sandbox-3'], 'jmanuelcorral/bond-app-sandbox-hub'),
+      ['sandbox-2', 'sandbox-3'],
+      'does not strip down to bare numbers "2", "3"'
+    );
+    assert.deepStrictEqual(
+      board.cleanRepoChips(['repo-1', 'repo-2'], 'repo-hub'),
+      ['repo-1', 'repo-2'],
+      'leaves repo-1, repo-2 when prefix would leave bare numbers'
+    );
+    assert.deepStrictEqual(
+      board.cleanRepoChips(['my-app-worker-1', 'my-app-worker-2'], 'my-app-hub'),
+      ['worker-1', 'worker-2']
+    );
+    assert.deepStrictEqual(
+      board.cleanRepoChips([{ name: 'front' }, { name: 'back' }], 'hub'),
+      ['front', 'back']
+    );
+  });
+
   it('validates a new ticket for each mode and builds the API body', () => {
     const base = { title: 'Arreglar login', agent: 'pi', budget: '2', timeout: '30' };
     let r = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', base: 'main', verify: 'npm test\n\n npm run lint ' });

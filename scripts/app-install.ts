@@ -300,15 +300,34 @@ function isSymlink(file: string): boolean {
   }
 }
 
+/** All intermediate directories from dataDir down to filePath (inclusive). */
+function intermediateDirsOf(filePath: string, dataDir: string): string[] {
+  const dirs: string[] = [];
+  const resolvedDataDir = path.resolve(dataDir);
+  let d = path.dirname(path.resolve(filePath));
+  while (d.startsWith(resolvedDataDir)) {
+    dirs.push(d);
+    if (d === resolvedDataDir) break;
+    d = path.dirname(d);
+  }
+  return dirs;
+}
+
 /** Is `file` the exact copy --launcher wrote? */
-function ours(file: string, manifest: Record<string, string>): boolean {
-  return !isSymlink(file) && fs.existsSync(file) && manifest[file] === sha256(file);
+function ours(file: string, manifest: Record<string, string>, dataDir?: string): boolean {
+  if (isSymlink(file)) return false;
+  if (dataDir) {
+    for (const dir of intermediateDirsOf(file, dataDir)) {
+      if (isSymlink(dir)) return false;
+    }
+  }
+  return fs.existsSync(file) && manifest[file] === sha256(file);
 }
 
 /**
  * Refuse before writing: an unsafe data dir (it goes into a .desktop file and a sh script),
- * a symlink at any of our paths, or a file there that is not the copy bond-app wrote
- * (someone else's, or edited: --force replaces an edited one).
+ * a symlink at any of our paths or their intermediate directories, or a file there that is not
+ * the copy bond-app wrote (someone else's, or edited: --force replaces an edited one).
  */
 function checkLauncher(dataDir: string, force: boolean): void {
   if (!/^[A-Za-z0-9/._ -]+$/.test(dataDir)) {
@@ -316,11 +335,19 @@ function checkLauncher(dataDir: string, force: boolean): void {
   }
   const p = launcherPaths(dataDir);
   const manifest = readManifest(dataDir);
-  for (const file of [p.desktop, p.icon, p.script, manifestPath(dataDir), path.dirname(p.script)]) {
+  const filesToCheck = [p.desktop, p.icon, p.script, manifestPath(dataDir)];
+  const checkedDirs = new Set<string>();
+  for (const file of filesToCheck) {
+    for (const dir of intermediateDirsOf(file, dataDir)) {
+      if (!checkedDirs.has(dir)) {
+        checkedDirs.add(dir);
+        if (isSymlink(dir)) throw new Error(`${dir} is a symlink: not writing through it`);
+      }
+    }
     if (isSymlink(file)) throw new Error(`${file} is a symlink: not writing through it`);
   }
   for (const file of [p.desktop, p.icon, p.script]) {
-    if (fs.existsSync(file) && !force && !ours(file, manifest)) {
+    if (fs.existsSync(file) && !force && !ours(file, manifest, dataDir)) {
       throw new Error(`${file} exists and is not the copy bond-app wrote (edited, or someone else's): use --force to replace it`);
     }
   }
@@ -405,7 +432,7 @@ export function removeLauncher(dataDir: string): { removed: string[]; kept: stri
   const removed: string[] = [];
   const kept: string[] = [];
   for (const file of [p.desktop, p.icon, p.script]) {
-    if (ours(file, manifest)) {
+    if (ours(file, manifest, dataDir)) {
       fs.rmSync(file);
       removed.push(file);
     } else if (fs.existsSync(file) || isSymlink(file)) {
