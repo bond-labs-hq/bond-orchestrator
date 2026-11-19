@@ -15,7 +15,7 @@ import {
 import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubApiError } from '../runner/github-client.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
-import { isValidAgent, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
+import { isValidAgent, isSetupAgent, SETUP_AGENTS, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
 
 export function createServer(orchestrator: Orchestrator): Server {
   return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -644,6 +644,40 @@ export function createServer(orchestrator: Orchestrator): Server {
         if (method === 'DELETE') {
           orchestrator.settingsRepo.deleteGitHubCredential();
           sendJson(200, orchestrator.settingsRepo.getGitHubSummary());
+          return;
+        }
+      }
+
+      // W-P1 (wizard): aggregated setup state. GET says what is missing; PUT stores the
+      // agent selection and setup_done (only via an explicit write). No credentials here:
+      // the aggregate only says whether each piece is configured (D13 summaries).
+      if (pathname === '/api/v1/setup') {
+        if (method === 'GET') {
+          sendJson(200, await orchestrator.getSetupState());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson();
+          const selection: { agents_selected?: string[]; setup_done?: boolean } = {};
+          if (body.agents_selected !== undefined) {
+            const sel: unknown = body.agents_selected;
+            if (!Array.isArray(sel) || sel.some((a) => typeof a !== 'string' || !isSetupAgent(a))) {
+              sendJson(400, {
+                error: `'agents_selected' must be a list of the agents the image supports: ${SETUP_AGENTS.join(', ')}`,
+              });
+              return;
+            }
+            selection.agents_selected = [...new Set(sel as string[])];
+          }
+          if (body.setup_done !== undefined) {
+            if (typeof body.setup_done !== 'boolean') {
+              sendJson(400, { error: "'setup_done' must be a boolean" });
+              return;
+            }
+            selection.setup_done = body.setup_done;
+          }
+          orchestrator.saveSetup(selection);
+          sendJson(200, await orchestrator.getSetupState());
           return;
         }
       }

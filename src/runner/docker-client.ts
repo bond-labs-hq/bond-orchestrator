@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import type { RunnerImageInfo } from '../types.ts';
+import { parseRunnerManifest } from '../core/setup.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -387,6 +389,33 @@ export class DockerClient {
         return null;
       }
       throw err;
+    }
+  }
+
+  /**
+   * W-P1 (wizard): is the runner image there, and which agents does it bake? Presence is
+   * a plain `docker image inspect`; the agent list comes from the /opt/runner-agents
+   * manifest (image plan P1) read without booting the image's entrypoint: a throwaway
+   * `docker run --rm --network none --entrypoint cat` that no process of a run lives in.
+   * An older image without the manifest reports present with no agents. Never logs the
+   * manifest content; the manifest carries no secrets by design.
+   */
+  async inspectRunnerImage(image: string): Promise<RunnerImageInfo> {
+    try {
+      await execFileAsync('docker', ['image', 'inspect', image, '--format', '{{.Id}}'], { timeout: 20_000 });
+    } catch {
+      return { present: false };
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        'docker',
+        ['run', '--rm', '--network', 'none', '--entrypoint', 'cat', image, '/opt/runner-agents'],
+        { timeout: 30_000, maxBuffer: 256 * 1024 }
+      );
+      const agents = parseRunnerManifest(stdout);
+      return agents.length > 0 ? { present: true, agents } : { present: true };
+    } catch {
+      return { present: true };
     }
   }
 }

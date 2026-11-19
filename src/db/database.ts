@@ -103,6 +103,14 @@ export function initDatabase(dbPath: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    -- W-P1 (wizard): key/value store for the orchestrator's own setup state
+    -- (agents_selected, setup_done). Small strings only; never credentials.
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_runs_ticket_id ON runs(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_runs_state ON runs(state);
     CREATE INDEX IF NOT EXISTS idx_events_run_id ON events(run_id);

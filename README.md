@@ -32,6 +32,17 @@ hay credencial y su login). Lanzar un run no pide token: usa ese, que llega al c
 por stdin. Sin credencial, el lanzamiento se rechaza y el diálogo lo dice. Si gh no tiene
 sesión, «Iniciar sesión» abre una pestaña con `gh auth login --web`.
 
+**Estado de configuración (W-P1, wizard):** `GET /api/v1/setup` responde el agregado
+`{ complete, setup_done, agents_selected, agents: [{agent, configured}], github:
+{configured, login}, image: {present, agents?} }`: la selección de agentes y si el asistente
+ya terminó (`setup_done`, solo se escribe con `PUT /api/v1/setup`), si cada agente del script
+de imagen (pi, claude, codex, copilot, agy — D-W3) tiene credencial, la sesión de gh y el
+estado de la imagen runner (`docker image inspect`; los agentes horneados salen del manifiesto
+`/opt/runner-agents` cuando existe). `complete` es gh con credencial + al menos un agente con
+credencial + imagen presente; se recalcula en cada llamada, sin reiniciar. `PUT /api/v1/setup`
+valida `agents_selected` (solo esos cinco; desconocido → 400) y `setup_done`; nunca viajan
+credenciales por aquí. El agregado no contiene secretos (D13).
+
 **Fin del run y entrega (P7):** el run pasa de `running` a **Finished** cuando el agente
 termina con código 0, o por entrega explícita. El contenedor Docker y la sesión de herdr
 permanecen vivos. La entrega (crear PR) ya no es automática: el usuario la solicita a través

@@ -42,6 +42,18 @@ export function isValidAgent(agent: string): agent is SupportedAgent {
   return (SUPPORTED_AGENTS as readonly string[]).includes(agent);
 }
 
+/**
+ * Wizard plan (D-W3, image plan D-B): the agents runner/setup.sh can bake into the image,
+ * which are the ones the setup wizard offers and `agents_selected` validates against.
+ * opencode/crush/coding-by-stdin are not selectable yet.
+ */
+export const SETUP_AGENTS = ['pi', 'claude', 'codex', 'copilot', 'agy'] as const;
+export type SetupAgent = (typeof SETUP_AGENTS)[number];
+
+export function isSetupAgent(agent: string): agent is SetupAgent {
+  return (SETUP_AGENTS as readonly string[]).includes(agent);
+}
+
 export function validateBranchName(name: string): boolean {
   if (!name || typeof name !== 'string') return false;
   const trimmed = name.trim();
@@ -301,6 +313,24 @@ export interface GitHubCredentialSummary {
   configured: boolean;
   login?: string;
   updated_at?: string;
+}
+
+/** W-P1: what the API says about the runner image (presence and, when the image carries
+ * the /opt/runner-agents manifest, the agents baked into it). */
+export interface RunnerImageInfo {
+  present: boolean;
+  agents?: string[];
+}
+
+/** W-P1: the aggregated setup state the wizard and the Ajustes panel read. */
+export interface SetupState {
+  /** gh configured + at least one agent with credential + runner image present. */
+  complete: boolean;
+  setup_done: boolean;
+  agents_selected: string[];
+  agents: Array<{ agent: string; configured: boolean }>;
+  github: { configured: boolean; login?: string };
+  image: RunnerImageInfo;
 }
 
 /** gh / GitHub tokens: gho_…, ghp_…, github_pat_… — one word, no whitespace. */

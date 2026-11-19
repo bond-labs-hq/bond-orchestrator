@@ -124,4 +124,49 @@ export class SettingsRepository {
   deleteGitHubCredential(): boolean {
     return this.db.prepare('DELETE FROM github_credential WHERE id = 1').run().changes > 0;
   }
+
+  // --- W-P1: setup state (wizard) -----------------------------------------------------
+  // A small key/value store of the orchestrator's own configuration state. Only the
+  // selection and the setup_done flag live here; credentials stay in their own tables.
+
+  getSetting(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as
+      | { value?: string }
+      | undefined;
+    return row?.value !== undefined ? String(row.value) : null;
+  }
+
+  setSetting(key: string, value: string): void {
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(key, value, now);
+  }
+
+  /** The stored wizard state; unset means nothing selected and the wizard has not run. */
+  getSetupSelection(): { setup_done: boolean; agents_selected: string[] } {
+    const setupDone = this.getSetting('setup_done') === 'true';
+    let agentsSelected: string[] = [];
+    const raw = this.getSetting('agents_selected');
+    if (raw !== null) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) agentsSelected = parsed.map((a) => String(a));
+      } catch {
+        // a corrupted value reads as "nothing selected"; PUT overwrites it.
+      }
+    }
+    return { setup_done: setupDone, agents_selected: agentsSelected };
+  }
+
+  /** Persists only the fields given (setup_done only via an explicit write, W-P1). */
+  saveSetupSelection(selection: { agents_selected?: string[]; setup_done?: boolean }): void {
+    if (selection.agents_selected !== undefined) {
+      this.setSetting('agents_selected', JSON.stringify(selection.agents_selected));
+    }
+    if (selection.setup_done !== undefined) {
+      this.setSetting('setup_done', selection.setup_done ? 'true' : 'false');
+    }
+  }
 }

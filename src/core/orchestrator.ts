@@ -28,6 +28,7 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
+import { buildSetupState } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
   validateGitHubUrl,
@@ -42,6 +43,8 @@ import {
   type RunState,
   type FailureReason,
   type TeamStatusRow,
+  type RunnerImageInfo,
+  type SetupState,
 } from '../types.ts';
 import type { AppConfig } from '../config.ts';
 
@@ -3214,6 +3217,33 @@ fi
     } finally {
       this.rebuildInFlight = false;
     }
+  }
+
+  /**
+   * W-P1 (wizard): the aggregated setup state — selection, per-agent credentials, the gh
+   * session and the runner image. Recomputed on every call (a stored credential shows up
+   * without a restart); a docker that is not there or fails reads as image absent.
+   */
+  async getSetupState(): Promise<SetupState> {
+    let image: RunnerImageInfo;
+    try {
+      image = await this.dockerClient.inspectRunnerImage(this.config.runnerImage);
+    } catch {
+      image = { present: false };
+    }
+    const selection = this.settingsRepo.getSetupSelection();
+    return buildSetupState({
+      setup_done: selection.setup_done,
+      agents_selected: selection.agents_selected,
+      credentials: this.settingsRepo.listSummaries(),
+      github: this.settingsRepo.getGitHubSummary(),
+      image,
+    });
+  }
+
+  /** W-P1: persists the wizard's selection; only the given fields change (validated by the API). */
+  saveSetup(selection: { agents_selected?: string[]; setup_done?: boolean }): void {
+    this.settingsRepo.saveSetupSelection(selection);
   }
 
   /**
