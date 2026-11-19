@@ -533,6 +533,35 @@ export async function createTicket(api, body) {
   return api("/tickets", { method: "POST", body });
 }
 
+/**
+ * Plan bond-app-nuevo-ticket (P2): issues to link a ticket to — the ones assigned to the
+ * user on the provider (open; `ready` first). The backend answers `github_not_configured`
+ * when there is no session, and `github_api_error` when the provider refuses.
+ */
+export async function listAssignedIssues(api, provider = "github") {
+  return api(`/issues/assigned?provider=${encodeURIComponent(provider)}`);
+}
+
+/** Paso 1 de la búsqueda combinada: repos por nombre (buscador de GitHub). */
+export async function searchRepos(api, term) {
+  return api(`/repos/search?provider=github&q=${encodeURIComponent(term)}`);
+}
+
+/** Paso 2: issues abiertas de un repo (ready primero, las asignadas a mí después). */
+export async function listRepoIssues(api, owner, repo) {
+  return api(`/issues/repo?provider=github&owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`);
+}
+
+/** D1: the id the backend will give the ticket for this issue (`gh-<owner>-<repo>-<n>`). */
+export function issueTicketId(issue) {
+  const url = String(issue?.url ?? "").trim();
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)(?:[#?].*)?$/.exec(url);
+  if (!m) return null;
+  const slug = (s) => s.replace(/[^A-Za-z0-9_.-]/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  const id = `gh-${slug(m[1])}-${slug(m[2])}-${m[3]}`.replace(/\.{2,}/g, "-");
+  return id.length <= 80 ? id : null;
+}
+
 /** P7: Delete ticket and tear down all associated resources (container, network, machine, worktrees, branches). */
 export async function deleteTicket(api, ticketId, force = false) {
   const query = force ? "?force=true" : "";

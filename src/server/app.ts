@@ -181,6 +181,61 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
+      // Plan bond-app-nuevo-ticket (P2): primer paso de la búsqueda combinada del diálogo —
+      // repos por nombre (buscador de GitHub), con la misma sesión de gh de Ajustes.
+      if (pathname === '/api/v1/repos/search' && method === 'GET') {
+        const q = String(parsedUrl.searchParams.get('q') || '').trim();
+        if (!q) {
+          sendJson(400, { error: 'q_required' });
+          return;
+        }
+        const ghToken = orchestrator.settingsRepo.getGitHubToken();
+        if (!ghToken) {
+          sendJson(409, { error: 'github_not_configured' });
+          return;
+        }
+        try {
+          const repos = await orchestrator.github.searchRepos(ghToken, q);
+          sendJson(200, { ok: true, provider: 'github', repos });
+        } catch (err: unknown) {
+          const status = err instanceof GitHubApiError ? err.status : 0;
+          if (status === 401 || status === 403 || status === 404) {
+            sendJson(409, { error: 'github_not_configured' });
+          } else {
+            sendJson(502, { error: 'github_api_error', detail: (err as Error).message });
+          }
+        }
+        return;
+      }
+
+      // Segundo paso: issues abiertas de un repo (ready primero, las mías asignadas después).
+      if (pathname === '/api/v1/issues/repo' && method === 'GET') {
+        const owner = String(parsedUrl.searchParams.get('owner') || '');
+        const repo = String(parsedUrl.searchParams.get('repo') || '');
+        if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
+          sendJson(400, { error: 'repo_invalid' });
+          return;
+        }
+        const ghToken = orchestrator.settingsRepo.getGitHubToken();
+        if (!ghToken) {
+          sendJson(409, { error: 'github_not_configured' });
+          return;
+        }
+        try {
+          const summary = orchestrator.settingsRepo.getGitHubSummary();
+          const issues = await orchestrator.github.listRepoIssues(ghToken, owner, repo, summary.login ?? null);
+          sendJson(200, { ok: true, provider: 'github', owner, repo, issues });
+        } catch (err: unknown) {
+          const status = err instanceof GitHubApiError ? err.status : 0;
+          if (status === 401 || status === 403 || status === 404) {
+            sendJson(409, { error: 'github_not_configured' });
+          } else {
+            sendJson(502, { error: 'github_api_error', detail: (err as Error).message });
+          }
+        }
+        return;
+      }
+
       const ticketPreviewMatch = pathname.match(/^\/api\/v1\/tickets\/([^/]+)\/delete_preview$/);
       if (ticketPreviewMatch && method === 'GET') {
         const ticketId = ticketPreviewMatch[1];

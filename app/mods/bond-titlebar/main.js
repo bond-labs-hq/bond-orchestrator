@@ -13,6 +13,10 @@ import { run, theme, layout, window as win, shared, setShared, openOverlay } fro
 import { logo, UI, stateColor, isDark } from "./brand.js";
 
 const ICONS = "mods/bond-titlebar";
+// Costes fuera por defecto (decisión 2026-11-19); mismo flag que CONFIG.costs en
+// los mods de API — los mods no comparten carpeta, así que se duplica (como brand.js).
+// Cuando haya configuración en Ajustes, esto será ese valor.
+const COSTS = false;
 const LOGO_H = 16; // isotype height
 
 // A control inside the draggable bar: its presses are its own, not the window's.
@@ -149,16 +153,19 @@ export default class BondTitlebar extends View {
           )
           .child(div().text_color(t.border).child("|"))
           .child(countsBlock)
-          .child(div().text_color(t.border).child("|"))
-          .child(
-            h_flex().gap(3).items_center()
-              .child(div().text_color(t.muted).child("Gasto:"))
-              .child(hasStats
-                ? h_flex().gap(3).items_center()
-                  .child(div().font_semibold().text_color(t.working).child(costText))
-                  .child(div().text_color(t.dim).text_size(UI.text.tiny).child(budgetText))
-                : div().text_color(t.dim).child("—"))
-          )
+          // Gasto fuera por defecto (CONFIG.costs): el orquestador registra costes,
+          // pero la UI no los muestra hasta que una configuración lo active.
+          .when(COSTS, (el) => el
+            .child(div().text_color(t.border).child("|"))
+            .child(
+              h_flex().gap(3).items_center()
+                .child(div().text_color(t.muted).child("Gasto:"))
+                .child(hasStats
+                  ? h_flex().gap(3).items_center()
+                    .child(div().font_semibold().text_color(t.working).child(costText))
+                    .child(div().text_color(t.dim).text_size(UI.text.tiny).child(budgetText))
+                  : div().text_color(t.dim).child("—"))
+            ))
       )
       .child(div().flex_1())
       // Right: Search, Nuevo Ticket, Theme Switcher & Settings

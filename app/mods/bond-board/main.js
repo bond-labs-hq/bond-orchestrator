@@ -21,11 +21,12 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
 import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
+import { CONFIG } from "./config.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
-  cleanRepoChips,
+  cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues,
 } from "./model.js";
 import { stateColor, UI } from "./brand.js";
 
@@ -102,17 +103,31 @@ export default class BondBoard extends View {
       this.errors = {};
       this.fields = {
         title: InputState.new({ placeholder: "título del ticket" }),
-        issue: InputState.new({ placeholder: "https://github.com/org/repo/issues/123" }),
+        issue: InputState.new({ placeholder: "https://github.com/org/repo/issues/123 (o pulsa Buscar)" }),
         repo: InputState.new({ placeholder: "https://github.com/org/repo" }),
         repos: TextareaState.new({ placeholder: "un repo por línea: https://github.com/org/repo [agente]" }),
         hub: InputState.new({ placeholder: "https://github.com/org/hub" }),
         base: InputState.new({ placeholder: "rama base (opcional: main)" }),
         budget: InputState.new({ value: "2" }),
         timeout: InputState.new({ value: "30" }),
-        description: TextareaState.new({ placeholder: "qué hay que hacer (va al PR)" }),
-        prompt: TextareaState.new({ placeholder: "encargo al agente (opcional)" }),
-        verify: TextareaState.new({ placeholder: "comandos de verificación, uno por línea (opcional)" }),
       };
+      // Plan bond-app-nuevo-ticket (P2): la issue se busca, no se pega (D2/D4). Jira hasta P3.
+      this.issueProvider = "github";
+      this.pickedIssue = null;
+      this.issuePanel = null;
+      this.issues = null;
+      this.issuesLoading = false;
+      this.issuesError = null;
+      this.issueQuery = InputState.new({ placeholder: "filtrar por título…" });
+      this.issueQuery.on("change", (_e, cx) => cx.notify());
+      this.issueRepo = null;
+      this.repoQuery = InputState.new({ placeholder: "buscar repo…" });
+      this.repoQuery.on("change", (_e, cx) => cx.notify());
+      this.assignedPool = null;
+      this.poolLoading = false;
+      this.repoResults = [];
+      this.reposLoading = false;
+      this.reposError = null;
       this.fields.title.focus();
       return;
     }
@@ -311,7 +326,6 @@ export default class BondBoard extends View {
     const check = validateNewTicket({
       title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
       base: v("base"), agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
-      description: v("description"), prompt: v("prompt"), verify: v("verify"),
     });
     this.errors = check.errors;
     this.error = null;
@@ -345,6 +359,11 @@ export default class BondBoard extends View {
   key(e, cx) {
     if (e.key === "escape") {
       closeOverlay(props().overlay);
+      cx.stop_propagation();
+    }
+    // Enter en el panel de repos busca en GitHub sin salir del teclado.
+    if (e.key === "enter" && this.view === "create" && this.issuePanel === "repos") {
+      this.searchReposOn(cx);
       cx.stop_propagation();
     }
   }
@@ -519,6 +538,16 @@ export default class BondBoard extends View {
   }
 
   selectCard(card, cx) {
+    // Un ticket Ready sin run no tiene sesión propia: no se salta a ninguna consola
+    // (antes caía en el espacio que estuviera seleccionado, que no era el suyo);
+    // el clic abre el lanzador, que es la acción de un Ready (D4).
+    if (!card.run) {
+      this.selectedCardId = card.id;
+      setShared(SELECTED_TICKET_KEY, card.id);
+      if (cx) cx.notify();
+      this.openLaunch(card);
+      return;
+    }
     this.selectedCardId = card.id;
     setShared(SELECTED_RUN_KEY, card.run?.id ?? null);
     setShared(SELECTED_TICKET_KEY, card.id);
@@ -702,21 +731,22 @@ export default class BondBoard extends View {
       )
       // Agent & state
       .child(dim(`${card.agent || "agente"} · ${card.agentState || "listo"}`))
-      // Metrics bar: Cost + Time
-      .child(
+      // Metrics bar: Cost + Time. Los costes están desactivados por defecto
+      // (CONFIG.costs); el tiempo se sigue mostrando si hay run.
+      .when(CONFIG.costs || Boolean(time), (bar) => bar.child(
         h_flex().items_center().justify_between().p(5).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("JetBrains Mono").text_size(UI.text.small)
-          .child(
+          .when(CONFIG.costs, (el) => el.child(
             h_flex().gap(3).items_center()
               .child(div().text_color(t.dim).child("Gasto:"))
               .child(div().font_semibold().text_color(t.working).child(money))
               .child(div().text_color(t.dim).text_size(UI.text.tiny).child(budget))
-          )
+          ))
           .when(Boolean(time), (el) =>
             el.child(
               div().text_color(t.bond_waiting ?? t.blocked).font_medium().child(String(time))
             )
           )
-      )
+      ))
       // Diagnostic box with motivo: and bond hub check:
       .when(Boolean(card.failureReason) || Boolean(card.hub && card.analysis), (el) =>
         el.child(
@@ -750,7 +780,8 @@ export default class BondBoard extends View {
       .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) => el.child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.accent).truncate().child(String(`PR #${card.prNumber} · ${card.prUrl}`))))
       // Footer
       .child(
-        div().pt(2).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).text_right().child("Haz clic para abrir sesión y consola")
+        div().pt(2).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).text_right()
+          .child(card.run ? "Haz clic para abrir sesión y consola" : "Haz clic para lanzar")
       );
 
     return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radiusLg).overflow_hidden()
@@ -1117,6 +1148,156 @@ export default class BondBoard extends View {
       .child(label);
   }
 
+  // Plan bond-app-nuevo-ticket (P2): búsqueda combinada en el diálogo. Paso 1: repos —
+  // los de tus issues asignadas, y búsqueda por nombre en GitHub (buscar + Buscar/Enter).
+  // Paso 2: issues abiertas del repo elegido (ready primero, luego las tuyas).
+  ghErrorText(e) {
+    const msg = String(e?.message ?? e);
+    return msg === "github_not_configured"
+      ? "No hay sesión de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y reintenta."
+      : msg === "github_api_error" || msg.startsWith("HTTP")
+        ? "GitHub no responde ahora mismo; reintenta."
+        : msg;
+  }
+
+  searchIssues(cx) {
+    this.issuePanel = "repos";
+    this.loadPool(cx);
+    if (String(this.repoQuery.value() ?? "").trim()) this.searchReposOn(cx);
+    else cx.notify();
+  }
+
+  loadPool(cx) {
+    if (this.assignedPool || this.poolLoading) { cx.notify(); return; }
+    this.poolLoading = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const data = await listAssignedIssues(api, this.issueProvider);
+        this.assignedPool = Array.isArray(data?.issues) ? data.issues : [];
+      } catch (e) {
+        this.reposError = this.ghErrorText(e);
+      } finally {
+        this.poolLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  searchReposOn(cx) {
+    const term = String(this.repoQuery.value() ?? "").trim();
+    if (!term || this.reposLoading) return;
+    this.reposLoading = true;
+    this.reposError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const data = await searchRepos(api, term);
+        this.repoResults = (Array.isArray(data?.repos) ? data.repos : []).map((r) => ({ key: String(r.full_name) }));
+      } catch (e) {
+        this.reposError = this.ghErrorText(e);
+      } finally {
+        this.reposLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  pickRepo(key, cx) {
+    this.issueRepo = key;
+    this.issuePanel = "issues";
+    this.issues = null;
+    this.issuesLoading = true;
+    this.issuesError = null;
+    cx.notify();
+    const [owner, repo] = String(key).split("/");
+    cx.spawn(async (cx) => {
+      try {
+        const data = await listRepoIssues(api, owner, repo);
+        this.issues = Array.isArray(data?.issues) ? data.issues : [];
+      } catch (e) {
+        this.issuesError = this.ghErrorText(e);
+      } finally {
+        this.issuesLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  pickIssue(it) {
+    this.pickedIssue = it;
+    this.issuePanel = null;
+    this.fields.issue.set_value(it.url ?? "");
+    if (it.title) this.fields.title.set_value(it.title); // D4: automático y editable
+    if (this.mode === "repo" && it.owner && it.repo) {
+      this.fields.repo.set_value(`https://github.com/${it.owner}/${it.repo}`);
+    }
+    this.errors = {};
+  }
+
+  useIssueUrl() {
+    const url = String(this.fields.issue.value() ?? "").trim();
+    if (!url) {
+      this.errors = { ...this.errors, issue: "Pega antes la URL de la issue" };
+      return;
+    }
+    this.pickedIssue = { url, title: "", manual: true };
+    this.issuePanel = null;
+    this.errors = {};
+  }
+
+  clearIssue() {
+    this.pickedIssue = null;
+    this.fields.issue.set_value("");
+  }
+
+  // Repos con issues tuyas abiertas (pool asignado), ready primero; base del paso 1.
+  issueRepoGroups() {
+    const map = new Map();
+    for (const it of this.assignedPool ?? []) {
+      const key = `${it.owner}/${it.repo}`;
+      const g = map.get(key) ?? { key, n: 0, ready: 0 };
+      g.n += 1;
+      if (it.ready) g.ready += 1;
+      map.set(key, g);
+    }
+    return [...map.values()].sort((a, b) => b.ready - a.ready || b.n - a.n || a.key.localeCompare(b.key));
+  }
+
+  // Los de tus issues asignadas primero; debajo, los golpes de la búsqueda en GitHub.
+  issueRepoChoices() {
+    const local = this.issueRepoGroups();
+    const seen = new Set(local.map((g) => g.key));
+    const remote = (this.repoResults ?? [])
+      .filter((r) => r.key.includes("/") && !seen.has(r.key))
+      .map((r) => ({ key: r.key, n: 0, ready: 0, remote: true }));
+    return [...local, ...remote];
+  }
+
+  repoRow(g) {
+    const t = theme();
+    return h_flex().id(`iss-repo-${g.key.replace("/", "-")}`).h(26).px(8).gap(6).items_center()
+      .rounded(UI.radius).text_size(12).font_family("JetBrains Mono").cursor_pointer()
+      .text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => this.pickRepo(g.key, cx))
+      .child(div().flex_1().truncate().child(g.key))
+      .when(Boolean(g.remote), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child("GitHub")))
+      .when(!g.remote && g.ready > 0, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child(`ready ${g.ready}`)))
+      .when(!g.remote, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child(`${g.n} ${g.n === 1 ? "issue" : "issues"}`)));
+  }
+
+  issueRow(it) {
+    const t = theme();
+    return h_flex().id(`iss-row-${it.owner}-${it.repo}-${it.number}`).h(26).px(8).gap(6).items_center()
+      .rounded(UI.radius).text_size(12).font_family("JetBrains Mono").cursor_pointer()
+      .text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.pickIssue(it); cx.notify(); })
+      .child(div().w(12).text_center().text_color(it.ready ? t.accent : t.dim).child(it.ready ? "✓" : "#"))
+      .child(div().w(46).text_color(t.dim).child(`#${it.number}`))
+      .child(div().flex_1().truncate().child(String(it.title ?? "")))
+      .when(Boolean(it.ready), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child("ready")));
+  }
+
   renderCreate(p) {
     const t = theme();
     const e = this.errors ?? {};
@@ -1129,35 +1310,92 @@ export default class BondBoard extends View {
       : this.mode === "list"
         ? this.field("Repos (se crea un hub con ellos)", area("repos", 70), e.repos)
         : this.field("Hub existente", input("hub"), e.hub);
-    return this.renderDialog("Nuevo ticket", [
+
+    // Panel de búsqueda combinada: primero repos, luego las issues del repo elegido.
+    // Filtro «contiene»: cada palabra escrita debe aparecer (en cualquier orden); los
+    // separadores no importan — «bond app» encuentra «bond-app».
+    const lq = (s) => String(s ?? "").trim().toLowerCase();
+    const has = (text, words) => words.every((w) => String(text).toLowerCase().includes(w));
+    const rq = lq(this.repoQuery.value()).split(/\s+/).filter(Boolean);
+    const iq = lq(this.issueQuery.value()).split(/\s+/).filter(Boolean);
+    const repos = this.issueRepoChoices().filter((g) => has(g.key, rq));
+    const shown = (this.issues ?? [])
+      .filter((it) => `${it.owner}/${it.repo}` === this.issueRepo)
+      .filter((it) => has(`${it.title} #${it.number}`, iq));
+    const withStatus = (el, loading, error, loadingText, tag) => el
+      .when(Boolean(loading), (x) => x.child(div().px(6).py(2).text_size(UI.text.small).text_color(t.dim).child(String(loadingText))))
+      .when(Boolean(error), (x) => x.child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(String(error)))
+        .when(String(error).includes("Ajustes"), (y) => y.child(this.button(`iss-open-settings-${tag}`, "Abrir Ajustes", "plain", () => run("layout.toggle", { id: "settings" }))))));
+    const urlRow = h_flex().gap(6).items_center()
+      .child(div().flex_1().child(Input.new(this.fields.issue).h(26).px(8).rounded(UI.radius).border_1()
+        .border_color(e.issue ? t.blocked : t.input).bg(t.background).text_size(11)))
+      .child(this.button("iss-use-url", "Usar URL", "plain", () => this.useIssueUrl()));
+    let panel = null;
+    if (this.issuePanel === "repos") {
+      panel = withStatus(v_flex().id("iss-repos-panel").gap(6).p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().child(Input.new(this.repoQuery).h(26).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .child(this.button("iss-repo-go", this.reposLoading ? "Buscando…" : "Buscar", "plain", (cx) => this.searchReposOn(cx))))
+        .child(v_flex().max_h(170).overflow_y_scrollbar().gap(1)
+          .when(!this.reposLoading && !this.poolLoading && !this.reposError && repos.length === 0, (el) => el.child(
+            div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(rq.length ? "Ningún repo coincide; pulsa Buscar para mirar en GitHub" : "No tienes issues asignadas abiertas")))
+          .children(repos.map((g) => this.repoRow(g))))
+        .child(urlRow),
+        this.reposLoading || this.poolLoading, this.reposError,
+        this.reposLoading ? "Buscando repositorios en GitHub…" : "Buscando tus issues asignadas…", "repos");
+    } else if (this.issuePanel === "issues") {
+      panel = withStatus(v_flex().id("iss-issues-panel").gap(6).p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+        .child(h_flex().gap(6).items_center()
+          .child(this.button("iss-back-repos", "←", "plain", () => { this.issuePanel = "repos"; }))
+          .child(div().text_size(12).font_medium().child(String(this.issueRepo ?? "")))
+          .child(div().flex_1())
+          .child(div().w(220).child(Input.new(this.issueQuery).h(26).px(8).rounded(UI.radius).border_1()
+            .border_color(t.input).bg(t.background).text_size(12))))
+        .child(v_flex().max_h(170).overflow_y_scrollbar().gap(1)
+          .when(!this.issuesLoading && !this.issuesError && shown.length === 0, (el) => el.child(
+            div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(iq.length ? "Ninguna issue coincide" : "Sin issues abiertas en este repo")))
+          .children(shown.map((it) => this.issueRow(it))))
+        .child(urlRow),
+        this.issuesLoading, this.issuesError, "Buscando issues del repo…", "issues");
+    }
+    const badge = this.pickedIssue ? (() => {
+      const id = issueTicketId(this.pickedIssue);
+      const text = this.pickedIssue.manual
+        ? `issue enlazada → ${this.pickedIssue.url}`
+        : `issue enlazada → ${id ?? this.pickedIssue.url}${id ? ` · rama feat/${id}` : ""} · ${String(this.pickedIssue.title ?? "")}`;
+      return div().id("iss-picked").px(8).py(5).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+        .text_size(UI.text.tiny).text_color(t.muted).child(text);
+    })() : null;
+
+    // El panel va justo debajo de la fila de Buscar, no al pie del diálogo.
+    const body = [
       this.field("Título", input("title"), e.title),
-      this.field("Historia de usuario (URL de GitHub Issue, opcional)", input("issue"), e.issue),
+      this.field("Historia de usuario (issue)", h_flex().gap(6).flex_wrap().items_center()
+        .child(this.choice("iss-provider-github", "GitHub", this.issueProvider === "github", () => { this.issueProvider = "github"; }))
+        .child(this.choice("iss-provider-jira", "Jira (después)", false, () => { this.errors = { ...this.errors, issue: "Jira llega en su fase del plan" }; }))
+        .child(this.button("iss-search", this.issuesLoading ? "Buscando…" : "Buscar", "plain", (cx) => this.searchIssues(cx)))
+        .when(Boolean(this.pickedIssue), (el) => el.child(this.button("iss-clear", "quitar", "plain", () => this.clearIssue()))), e.issue),
+    ];
+    if (badge) body.push(badge);
+    if (panel) body.push(panel);
+    body.push(
       this.field("Dónde trabaja", h_flex().gap(6).flex_wrap()
         .children(TICKET_MODES.map((m) => this.choice(`mode-${m.id}`, m.label, this.mode === m.id, () => { this.mode = m.id; }))), null),
       where,
       h_flex().gap(10)
         .child(div().flex_1().child(this.field(this.mode === "hub" ? "Rama base del hub" : "Rama base", input("base"), e.base)))
-        .child(div().w(90).child(this.field("Tope USD", input("budget"), e.budget)))
+        .when(CONFIG.costs, (el) => el.child(div().w(90).child(this.field("Tope USD", input("budget"), e.budget))))
         .child(div().w(90).child(this.field("Timeout min", input("timeout"), e.timeout))),
       this.field("Agente", h_flex().gap(6).flex_wrap()
         .children(AGENTS.map((a) => this.choice(`agent-${a}`, a, this.agent === a, () => { this.agent = a; }))), e.agent),
-      ...(this.mode !== "repo"
-        ? [
-            this.field(
-              "Motor de equipo",
-              h_flex()
-                .gap(6)
-                .flex_wrap()
-                .children(TEAM_ENGINES.map((e) => this.choice(`engine-${e.id}`, e.label, this.team_engine === e.id, () => { this.team_engine = e.id; }))),
-              null
-            ),
-          ]
-        : []),
-      this.field("Descripción", area("description", 56), null),
-      this.field("Encargo al agente", area("prompt", 56), null),
-      this.field("Verificación", area("verify", 44), e.verify),
-      div().text_size(UI.text.small).text_color(t.dim).child("El ticket queda en Ready: no arranca hasta que lo lances (D4)."),
-    ], [
+    );
+    if (this.mode !== "repo") {
+      body.push(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
+        .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null));
+    }
+    body.push(div().text_size(UI.text.small).text_color(t.dim).child("El ticket queda en Ready: no arranca hasta que lo lances (D4)."));
+    return this.renderDialog("Nuevo ticket", body, [
       this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
       this.button("dlg-create", this.busy ? "Creando…" : "Crear ticket", "primary", (cx) => this.create(cx)),
     ]);

@@ -601,8 +601,86 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['const stats = shared("bond.board_stats") ?? null;', 'const stats = { total: 3, counts: { ready: 1, running: 1, waiting: 0, finished: 0, error: 1 }, cost: 1.5, budget: 5 };'],
     ]));
     assert.match(barUpSpec, /check passed/);
-    assert.ok(barUpSpec.includes('3 tickets') && barUpSpec.includes('$1.50'), 'stats render');
+    assert.ok(barUpSpec.includes('3 tickets'), 'stats render');
+    assert.ok(!barUpSpec.includes('$1.50'), 'costes ocultos por defecto (CONFIG.costs)');
     assert.ok(!/text "—"/.test(barUpSpec), 'no dashes with stats');
+  });
+
+  it('nuevo ticket por issue: sin descripción/encargo/verificación, con búsqueda, badge y aviso de Ajustes (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const checkSpec = (dir: string) =>
+      execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 60_000,
+      });
+    const patch = (name: string, replacements: Array<[string, string]>) => {
+      const dir = path.join(scratch, `bond-board-${name}`);
+      fs.cpSync(path.join(modsDir, 'bond-board'), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      let patched = fs.readFileSync(main, 'utf8');
+      patched = patched.replace('this.view = p.view ?? "board";', 'this.view = "create";');
+      for (const [find, replace] of replacements) {
+        assert.ok(patched.includes(find), `bond-board ${name}: '${find}' found`);
+        patched = patched.replace(find, replace);
+      }
+      fs.writeFileSync(main, patched);
+      return dir;
+    };
+
+    // 1. El diálogo ya no pide descripción, encargo ni verificación, y ofrece Buscar.
+    const plain = checkSpec(patch('create-no-fields', []));
+    assert.match(plain, /check passed/);
+    assert.ok(!plain.includes('Descripción') && !plain.includes('Encargo') && !plain.includes('Verificación'), 'campos fuera');
+    assert.ok(plain.includes('Historia de usuario (issue)') && plain.includes('Buscar'), 'proveedor y Buscar');
+    assert.ok(!plain.includes('Tope USD'), 'tope USD oculto con costes fuera');
+
+    // 2. Issue elegida: badge con el id derivado y la rama (D1/D4).
+    const picked = checkSpec(patch('create-picked', [
+      ['this.pickedIssue = null;', 'this.pickedIssue = { url: "https://github.com/org/repo/issues/42", owner: "org", repo: "repo", number: 42, title: "Haz esto", ready: true };'],
+    ]));
+    assert.match(picked, /check passed/);
+    assert.ok(picked.includes('gh-org-repo-42') && picked.includes('rama feat/gh-org-repo-42'), 'badge id+rama');
+
+    // 3. Búsqueda combinada: primero los repos con issues asignadas, ready primero.
+    const ISSUES = `[{ url: "https://github.com/org/repo/issues/42", number: 42, owner: "org", repo: "repo", title: "Preparar el informe", ready: true, labels: ["ready"] }, { url: "https://github.com/other/repo/issues/7", number: 7, owner: "other", repo: "repo", title: "Pulir borde", ready: false, labels: [] }]`;
+    const reposPanel = checkSpec(patch('create-search-repos', [
+      ['this.issuePanel = null;', 'this.issuePanel = "repos";'],
+      ['this.assignedPool = null;', `this.assignedPool = ${ISSUES};`],
+      ['this.repoResults = [];', 'this.repoResults = [{ key: "fluzo-labs/common-skills" }];'],
+    ]));
+    assert.match(reposPanel, /check passed/);
+    assert.ok(reposPanel.includes('iss-repo-org-repo') && reposPanel.includes('iss-repo-other-repo'), 'filas de repo');
+    assert.ok(reposPanel.indexOf('org/repo') < reposPanel.indexOf('other/repo'), 'ready primero');
+    assert.ok(reposPanel.includes('iss-repo-fluzo-labs-common-skills'), 'golpes de la búsqueda en GitHub');
+    assert.ok(!reposPanel.includes('Preparar el informe'), 'las issues no se listan hasta elegir repo');
+
+    // 3b. chosen repo: only its issues, ready marked, back to repos.
+    const issuesPanel = checkSpec(patch('create-search-issues', [
+      ['this.issuePanel = null;', 'this.issuePanel = "issues";'],
+      ['this.issueRepo = null;', 'this.issueRepo = "org/repo";'],
+      ['this.issues = null;', `this.issues = ${ISSUES};`],
+    ]));
+    assert.match(issuesPanel, /check passed/);
+    assert.ok(issuesPanel.includes('iss-row-org-repo-42') && issuesPanel.includes('Preparar el informe'), 'fila de issue');
+    assert.ok(!issuesPanel.includes('Pulir borde'), 'solo las issues del repo elegido');
+    assert.ok(issuesPanel.includes('iss-back-repos') && issuesPanel.includes('ready'), 'volver a repos y marca ready');
+
+    // 4. Sin sesión de GitHub: aviso con acceso a Ajustes.
+    const noSess = checkSpec(patch('create-search-no-session', [
+      ['this.issuePanel = null;', 'this.issuePanel = "repos";'],
+      ['this.reposError = null;', 'this.reposError = "No hay sesión de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y reintenta.";'],
+    ]));
+    assert.match(noSess, /check passed/);
+    assert.ok(noSess.includes('conéctala en Ajustes') && noSess.includes('Abrir Ajustes'), 'aviso y acceso a Ajustes');
+
+    // 5. Clic en un Ready sin run: abre el lanzador, nunca salta a una consola ajenca.
+    const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
+    assert.match(boardSrc, /if \(!card\.run\) \{[\s\S]{0,260}?this\.openLaunch\(card\);\n      return;/, 'ready sin run abre el lanzador');
+    assert.match(boardSrc, /Haz clic para lanzar/, 'pista de la tarjeta Ready');
   });
 
   it('the launch dialog has no token field and settings never keep the gh token (D20)', () => {

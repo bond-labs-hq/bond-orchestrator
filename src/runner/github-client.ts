@@ -143,7 +143,10 @@ export class GitHubClient {
    * label and sorts first, then most recently updated. 401/403 read as a credential problem.
    */
   async listAssigned(token: string): Promise<AssignedIssue[]> {
-    const res = await this.call(token, 'GET', '/issues/assigned?state=open&per_page=100');
+    // REST root /issues: "issues assigned to the authenticated user" across repos
+    // (there is no /issues/assigned path on api.github.com; 404). PRs come mixed in
+    // and are filtered out below by the html_url shape.
+    const res = await this.call(token, 'GET', '/issues?state=open&per_page=100');
     if (res.status !== 200) {
       const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
       throw new GitHubApiError(`Failed to list assigned GitHub issues: ${msg}`, res.status);
@@ -169,6 +172,71 @@ export class GitHubClient {
       });
     }
     issues.sort((a, b) => (Number(b.ready) - Number(a.ready)) || String(b.updated_at).localeCompare(String(a.updated_at)));
+    return issues;
+  }
+
+  /**
+   * Plan bond-app-nuevo-ticket (P2, búsqueda combinada): repos por nombre (los públicos y
+   * los privados accesibles con el token). La búsqueda es el buscador de GitHub sobre el
+   * nombre/descripción; orden tal cual los devuelve GitHub (best match).
+   */
+  async searchRepos(token: string, term: string): Promise<Array<{ full_name: string; url: string }>> {
+    const res = await this.call(token, 'GET', `/search/repositories?q=${encodeURIComponent(term)}&per_page=20`);
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`Failed to search GitHub repositories: ${msg}`, res.status);
+    }
+    const items = Array.isArray((res.data as { items?: unknown })?.items)
+      ? ((res.data as { items: Array<Record<string, unknown>> }).items)
+      : [];
+    const repos: Array<{ full_name: string; url: string }> = [];
+    for (const row of items) {
+      const full = String(row?.full_name ?? '');
+      if (!full || !String(row?.html_url ?? '').startsWith('https://github.com/')) continue;
+      repos.push({ full_name: full, url: String(row.html_url) });
+    }
+    return repos;
+  }
+
+  /**
+   * Open issues of one repo (the second step of the combined search): all open issues,
+   * not only assigned ones — `ready` first, the ones assigned to `myLogin` next.
+   */
+  async listRepoIssues(token: string, owner: string, repo: string, myLogin?: string | null) {
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/issues?state=open&per_page=100`);
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`Failed to list repo issues: ${msg}`, res.status);
+    }
+    const rows = Array.isArray(res.data) ? (res.data as Array<Record<string, unknown>>) : [];
+    const login = String(myLogin ?? '').toLowerCase();
+    const issues: Array<AssignedIssue & { assigned_to_me: boolean }> = [];
+    for (const row of rows) {
+      const url = String(row?.html_url ?? '');
+      const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)$/.exec(url);
+      if (!m) continue; // pull requests ride /repos/.../issues too
+      const labels = Array.isArray(row?.labels)
+        ? (row.labels as Array<unknown>).map((l) => String((l as { name?: string })?.name ?? l ?? '')).filter(Boolean)
+        : [];
+      const assignees = Array.isArray(row?.assignees)
+        ? (row.assignees as Array<Record<string, unknown>>).map((a) => String(a?.login ?? '').toLowerCase())
+        : [];
+      issues.push({
+        url,
+        number: parseInt(m[3], 10),
+        owner: m[1],
+        repo: m[2],
+        title: String(row?.title ?? ''),
+        labels,
+        ready: labels.some((l) => l.toLowerCase() === 'ready'),
+        updated_at: String(row?.updated_at ?? ''),
+        assigned_to_me: Boolean(login) && assignees.includes(login),
+      });
+    }
+    issues.sort((a, b) =>
+      (Number(b.ready) - Number(a.ready))
+      || (Number(b.assigned_to_me) - Number(a.assigned_to_me))
+      || String(b.updated_at).localeCompare(String(a.updated_at)));
     return issues;
   }
 

@@ -129,6 +129,10 @@ function configJs(api: string, tokenFile: string | null): string {
     'export const CONFIG = {',
     `  api: ${JSON.stringify(api.replace(/\/+$/, ''))},`,
     `  tokenFile: ${JSON.stringify(tokenFile)},`,
+    '  // Gasto/costes fuera por defecto (decisión 2026-11-19): el orquestador sigue',
+    '  // registrando cost_usd, pero la UI no lo muestra hasta que una configuración',
+    '  // en Ajustes lo active. Entonces esto será el valor de esa configuración.',
+    '  costs: false,',
     '};',
     '',
   ].join('\n');
