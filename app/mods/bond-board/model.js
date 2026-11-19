@@ -572,3 +572,13 @@ export async function deleteTicket(api, ticketId, force = false) {
 export async function getDeletePreview(api, ticketId) {
   return api(`/tickets/${encodeURIComponent(ticketId)}/delete_preview`);
 }
+
+/**
+ * W-P2: does the board offer the setup wizard on load? Only when the orchestrator
+ * says the setup is not complete and the person has never finished the wizard
+ * (setup_done). With setup_done the wizard never bothers again; Ajustes is the
+ * permanent editor with «Reabrir asistente» (D-W2).
+ */
+export function needsWizard(state) {
+  return Boolean(state) && state.complete === false && state.setup_done === false;
+}

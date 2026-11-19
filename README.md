@@ -10,7 +10,9 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   lanzar y cancelar runs, selección de tarjeta para enfocar la consola inferior de herdr-app
   con la sesión activa (`terminal.show`), crear tickets con historia enlazada (GitHub issue),
   diálogo de borrado con comprobación de integración de rama remota, contadores y filtros.
-  `bond-settings` es el panel plegable de Ajustes (credenciales de agentes, GitHub y «Rebuild»).
+  `bond-settings` es el panel plegable de Ajustes: panel «Configuración» (estado del setup,
+  «Reabrir asistente»), credenciales de agentes, GitHub y «Rebuild», y la vista del asistente
+  de primera configuración (`view: "wizard"`, W-P2).
   `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Ajustes,
   arrastrable, con minimizar, maximizar y cerrar en Linux y Windows. `bond-status` es la barra
   de estado: API, GitHub, versiones y runs activos. Todo vive en `app/` y se instala con un
@@ -42,6 +44,17 @@ estado de la imagen runner (`docker image inspect`; los agentes horneados salen 
 credencial + imagen presente; se recalcula en cada llamada, sin reiniciar. `PUT /api/v1/setup`
 valida `agents_selected` (solo esos cinco; desconocido → 400) y `setup_done`; nunca viajan
 credenciales por aquí. El agregado no contiene secretos (D13).
+
+**Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
+`!complete && !setup_done`, `bond-board` abre una vez por sesión el overlay del asistente en
+`bond-settings`: paso 1 multiselección de los cinco agentes (se guarda con `PUT /setup`),
+paso 2 credenciales por agente elegido (el diálogo existente; «Finalizar» exige al menos una),
+paso 3 el bloque de gh tal cual, paso 4 estado de la imagen y rebuild — plano, anotado en
+pantalla, porque `/system/rebuild` aún no acepta la lista de agentes (P2 del plan de la
+imagen, no aceptada); al aceptarse, el paso enviará la selección. «Finalizar» escribe
+`setup_done` y el asistente no vuelve a salir; Esc lo cierra sin perder nada (todo vive en el
+orquestador). Ajustes muestra la sección «Configuración» con los huecos concretos y el botón
+«Reabrir asistente» siempre visible (D-W2).
 
 **Fin del run y entrega (P7):** el run pasa de `running` a **Finished** cuando el agente
 termina con código 0, o por entrega explícita. El contenedor Docker y la sesión de herdr

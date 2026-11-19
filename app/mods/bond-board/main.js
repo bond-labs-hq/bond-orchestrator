@@ -26,7 +26,7 @@ import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
-  cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues,
+  cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, needsWizard,
 } from "./model.js";
 import { stateColor, UI } from "./brand.js";
 
@@ -35,6 +35,8 @@ const REFRESH_KEY = "bond.board.refresh";
 const FILTER_KEY = "bond.board.filter";
 const SELECTED_RUN_KEY = "bond.selected_run";
 const SELECTED_TICKET_KEY = "bond.selected_ticket";
+// W-P2: the wizard is offered once per session (D-W2: afterwards it lives in Ajustes).
+let wizardOffered = false;
 
 function spanishStateLabel(col, status) {
   const s = String(status || col || "").toLowerCase();
@@ -165,6 +167,27 @@ export default class BondBoard extends View {
         dirty = true;
       }
       if (dirty) cx.notify();
+    });
+    this.checkSetup(cx);
+  }
+
+  // W-P2: first launch — GET /setup says the orchestrator is not configured and the
+  // wizard never finished, open the bond-settings wizard once per session. Everything
+  // the person does is stored in the orchestrator, so closing it with Esc loses nothing.
+  checkSetup(cx) {
+    cx.spawn(async () => {
+      if (wizardOffered) return;
+      try {
+        const state = await api("/setup");
+        if (!needsWizard(state)) return;
+        wizardOffered = true;
+        openOverlay({
+          mod: "bond-settings", kind: "dialog", modal: true, width: 560,
+          props: { view: "wizard", step: 1 },
+        });
+      } catch {
+        // no API: the board already shows its own «sin conexión» card.
+      }
     });
   }
 

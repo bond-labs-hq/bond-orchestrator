@@ -5,8 +5,13 @@
 // P6: a side panel of the bond layout that folds away (node `settings`, toggled from the
 // title bar or the status bar; its ✕ hides it). The versions moved to the status bar.
 //
+// W-P2: the setup wizard lives here too (D-W1): { view: "wizard", step } opened as an
+// overlay — 1 agents, 2 credentials, 3 GitHub, 4 image — and the panel gained a
+// «Configuración» section (GET/PUT /setup) with «Reabrir asistente» (D-W2).
+//
 // Props: none (the panel), or { view: "credential", agent, provider } /
-// { view: "rebuild" } when this mod is opened as a dialog by the panel itself.
+// { view: "rebuild" } / { view: "wizard", step } when this mod is opened as a
+// dialog or overlay by itself or by bond-board.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
@@ -36,6 +41,18 @@ export default class BondSettings extends View {
     this.github = null; // what the orchestrator has stored: { configured, login }
     this.ghLocal = null; // the host's gh session: { installed, login, ok }
     this.ghBusy = false;
+    this.setup = null; // W-P2 «Configuración»: el agregado de GET /setup
+    if (this.view === "wizard") {
+      // W-P2: the four wizard steps. Every piece of progress lives in the orchestrator
+      // (selection, credentials, gh), so Esc never loses anything: it reopens from
+      // Ajustes showing the real state (D-W2).
+      this.step = Math.min(4, Math.max(1, Number(p.step) || 1));
+      this.wizSelection = null; // what the user ticked in step 1; null until they touch it
+      this.rbBusy = false;
+      this.loadWizard(cx);
+      cx.timer.every(2000, (cx) => this.loadWizard(cx));
+      return;
+    }
     this.seenReload = shared(RELOAD_KEY) ?? null;
     this.load(cx);
     cx.timer.every(1000, (cx) => {
@@ -51,6 +68,24 @@ export default class BondSettings extends View {
   load(cx) {
     cx.spawn(async (cx) => {
       try {
+        this.creds = (await api("/settings/credentials")) ?? [];
+        this.github = (await api("/settings/github")) ?? { configured: false };
+        this.setup = (await api("/setup")) ?? null;
+        this.loadError = null;
+      } catch (e) {
+        this.loadError = String(e?.message ?? e);
+      }
+      this.ghLocal = await this.ghSession();
+      cx.notify();
+    });
+  }
+
+  // W-P2: the wizard re-reads everything it shows (the aggregate, the credential dates,
+  // gh), so a credential saved in its own dialog shows up here without reopening.
+  loadWizard(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        this.setup = (await api("/setup")) ?? null;
         this.creds = (await api("/settings/credentials")) ?? [];
         this.github = (await api("/settings/github")) ?? { configured: false };
         this.loadError = null;
@@ -189,6 +224,152 @@ export default class BondSettings extends View {
     });
   }
 
+  // ---- W-P2: wizard (D-W1) -----------------------------------------------------------
+
+  // What the orchestrator is missing; empty when complete. Used by the panel section and
+  // by step 4 so the person sees what «Finalizar» would be leaving pending.
+  pendingParts(s) {
+    if (!s) return ["sin datos del orquestador"];
+    const parts = [];
+    if (!s.agents_selected.length) parts.push("sin agentes elegidos");
+    if (!(s.agents ?? []).some((a) => a.configured)) parts.push("ningún agente con credencial");
+    if (!s.github?.configured) parts.push("GitHub");
+    if (!s.image?.present) parts.push("imagen del runner");
+    return parts;
+  }
+
+  selectedAgents() {
+    return this.wizSelection ?? (this.setup?.agents_selected ?? []);
+  }
+
+  anyCredential() {
+    return (this.setup?.agents ?? []).some((a) => a.configured);
+  }
+
+  toggleAgent(cx, name) {
+    const sel = [...this.selectedAgents()];
+    const i = sel.indexOf(name);
+    if (i >= 0) sel.splice(i, 1);
+    else sel.push(name);
+    this.wizSelection = sel;
+    this.error = null;
+    cx.notify();
+    // Criterio 2 del plan W-P2: cada clic guarda (PUT /setup), no esperar a finalizar;
+    // cerrar con Esc nunca pierde la selección.
+    if (!this.setup || this.busy) return;
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.setup = await api("/setup", { method: "PUT", body: { agents_selected: sel } });
+        this.wizSelection = null;
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      }
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  wizBack(cx) {
+    this.step = Math.max(1, this.step - 1);
+    this.error = null;
+    cx.notify();
+  }
+
+  wizNext(cx) {
+    if (this.busy || !this.setup) return;
+    if (this.step === 1) {
+      const sel = this.selectedAgents();
+      if (sel.length === 0) {
+        this.error = "Elige al menos un agente para continuar.";
+        cx.notify();
+        return;
+      }
+      // Criterio 2: la selección ya se guardó con cada clic; si alguno falló,
+      // se reintenta aquí antes de colar al paso 2.
+      if (this.wizSelection === null) {
+        this.step = 2;
+        this.error = null;
+        cx.notify();
+        return;
+      }
+      this.busy = true;
+      this.error = null;
+      cx.notify();
+      cx.spawn(async (cx) => {
+        try {
+          this.setup = await api("/setup", { method: "PUT", body: { agents_selected: sel } });
+          this.wizSelection = null;
+          this.step = 2;
+        } catch (e) {
+          this.error = String(e?.message ?? e);
+        }
+        this.busy = false;
+        cx.notify();
+      });
+      return;
+    }
+    if (this.step === 2 && !this.anyCredential()) {
+      // criterion 3: «Finalizar» exige al menos un agente con credencial; no dejar
+      // colar eso tan tarde.
+      this.error = "Finalizar exige al menos un agente con credencial: guarda una arriba.";
+      cx.notify();
+      return;
+    }
+    this.step = Math.min(4, this.step + 1);
+    this.error = null;
+    cx.notify();
+  }
+
+  wizFinish(cx) {
+    if (this.busy) return;
+    if (!this.anyCredential()) {
+      this.error = "Finalizar exige al menos un agente con credencial.";
+      cx.notify();
+      return;
+    }
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        // criterion 5: setup_done only via this explicit write (W-P1); the wizard never
+        // bothers again, Ajustes keeps showing and editing the state.
+        this.setup = await api("/setup", { method: "PUT", body: { setup_done: true } });
+        notify({ title: "Configuración guardada", body: "Ajustes siempre muestra y edita el estado.", level: "success" });
+        setShared(RELOAD_KEY, Date.now());
+        closeOverlay(props().overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // Step 4 rebuild: plain (POST /system/rebuild does not take an agent list until the
+  // image plan's P2 is accepted), and it keeps the wizard open to finish after.
+  wizRebuild(cx) {
+    if (this.rbBusy) return;
+    this.rbBusy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api("/system/rebuild", { method: "POST", body: {} });
+        notify({ title: "Imagen reconstruida", body: String(res?.image ?? ""), level: "success" });
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      }
+      this.rbBusy = false;
+      try {
+        this.setup = (await api("/setup")) ?? this.setup;
+      } catch {}
+      cx.notify();
+    });
+  }
+
   key(e, cx) {
     if (e.key === "escape") {
       closeOverlay(props().overlay);
@@ -202,6 +383,33 @@ export default class BondSettings extends View {
       .border_color(primary ? t.solid : t.border).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(UI.text.small).font_family("JetBrains Mono").font_medium()
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
+  }
+
+  // W-P2: «Configuración» in the Ajustes panel: the aggregated state at a glance, with
+  // «Reabrir asistente» always visible (D-W2). Each piece is edited by the sections below.
+  setupSection() {
+    const t = theme();
+    const s = this.setup;
+    const pend = this.pendingParts(s);
+    const mark = (name) => {
+      const a = s?.agents?.find((x) => x.agent === name);
+      return `${name}${a?.configured ? " ✓" : " ✗"}`;
+    };
+    return v_flex().gap(4)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child("CONFIGURACIÓN (W-P2)"))
+      .child(div().id("setup-status").text_size(11.5).font_semibold()
+        .text_color(!s ? t.dim : s.complete ? t.working : t.blocked)
+        .child(!s ? "Sin datos del orquestador" : s.complete ? "Configuración completa" : `Pendiente: ${pend.join(" · ")}`))
+      .when(Boolean(s), (el) => el
+        .child(div().text_size(11).text_color(t.dim)
+          .child(`Agentes elegidos: ${s.agents_selected.length ? s.agents_selected.map(mark).join("  ") : "ninguno"}`))
+        .child(div().text_size(11).text_color(t.dim).child(`Asistente: ${s.setup_done ? "terminado" : "sin terminar"}`)))
+      .child(h_flex().pt(2)
+        .child(this.button("wiz-reopen", "Reabrir asistente", false, () => openOverlay({
+          mod: "bond-settings", kind: "dialog", modal: true, width: 560,
+          props: { view: "wizard", step: 1 },
+        }))))
+      .child(div().text_size(11).text_color(t.dim).child("Cada pieza se edita abajo: gh, credenciales y rebuild."));
   }
 
   renderPanel() {
@@ -220,6 +428,7 @@ export default class BondSettings extends View {
         .child(div().id("settings-close").w(24).h(22).rounded(UI.radius).flex().items_center().justify_center()
           .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("layout.toggle", { id: "settings" })).child("✕")))
+      .child(this.setupSection())
       .child(this.githubSection())
       .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("CREDENCIALES DE AGENTES (D7)"))
       .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
@@ -244,9 +453,92 @@ export default class BondSettings extends View {
       .child(h_flex().pt(8).gap(8).justify_end().children(actions));
   }
 
+  // ---- W-P2: the wizard itself ---------------------------------------------------------
+
+  wizardStepBody() {
+    const t = theme();
+    if (!this.setup) return div().text_size(UI.text.small).text_color(t.muted).child("Comprobando estado de la configuración…");
+    if (this.step === 1) {
+      const sel = this.selectedAgents();
+      const rows = (this.setup.agents ?? []).map((a) =>
+        h_flex().id(`wiz-agent-${a.agent}`).gap(8).items_center().px(4).py(4).rounded(UI.radius).cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.toggleAgent(cx, a.agent))
+          .child(div().w(30).text_size(UI.text.body).text_color(sel.includes(a.agent) ? t.working : t.dim)
+            .child(sel.includes(a.agent) ? "[x]" : "[ ]"))
+          .child(div().text_size(UI.text.body).text_color(t.foreground).child(a.agent)));
+      return v_flex().gap(6)
+        .child(div().text_size(11.5).text_color(t.muted).child("Con qué agentes vas a trabajar. La imagen del runner soporta estos cinco; los demás entrarán cuando la imagen los soporte."))
+        .children(rows)
+        .child(div().text_size(11).text_color(t.dim).child("Aquí solo se guarda la selección; las credenciales son en el siguiente paso."));
+    }
+    if (this.step === 2) {
+      const s = this.setup;
+      const rows = (s.agents_selected ?? []).map((name) => {
+        const state = (s.agents ?? []).find((a) => a.agent === name);
+        const c = this.creds.find((x) => x.agent === name);
+        const configured = Boolean(state?.configured);
+        const bits = [c?.provider, c?.updated_at ? String(c.updated_at).slice(0, 10) : null].filter(Boolean);
+        const status = configured ? ["credencial", ...bits].join(" · ") : "sin credencial";
+        return h_flex().id(`wiz-cred-row-${name}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
+          .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(name))
+          .child(div().flex_1().text_size(UI.text.small).text_color(configured ? t.working : t.dim).truncate().child(status))
+          .child(this.button(`wiz-cred-${name}`, configured ? "Renovar" : "Iniciar", false, () => openOverlay({
+            mod: "bond-settings", kind: "dialog", modal: true, width: 480,
+            props: { view: "credential", agent: name, provider: c?.provider ?? "" },
+          })));
+      });
+      return v_flex().gap(6)
+        .child(div().text_size(11.5).text_color(t.muted).child("Inicia sesión con cada agente y pega aquí su config (D7). Hace falta al menos un agente con credencial para poder finalizar."))
+        .when(rows.length === 0, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child("No hay agentes elegidos: vuelve atrás y elige al menos uno.")))
+        .children(rows)
+        .when(!this.anyCredential(), (el) => el.child(div().text_size(11).text_color(t.blocked).child("Finalizar exige al menos un agente con credencial.")));
+    }
+    if (this.step === 3) {
+      return v_flex().gap(6)
+        .child(this.githubSection())
+        .child(div().text_size(11).text_color(t.dim).child("Sin GitHub no se podrán clonar los repos al lanzar tickets; puedes conectarlo luego desde Ajustes."));
+    }
+    const img = this.setup.image ?? {};
+    return v_flex().gap(6)
+      .child(div().text_size(11.5).text_color(t.muted).child("La imagen del runner se construye con «Rebuild», con las versiones fijadas de bond, hc y los agentes."))
+      .child(div().id("wiz-image-state").text_size(UI.text.small).font_semibold()
+        .text_color(img.present ? t.working : t.blocked)
+        .child(img.present ? `imagen presente${img.agents?.length ? ` · agentes en la imagen: ${img.agents.join(", ")}` : ""}` : "imagen ausente: «Rebuild» la construye"))
+      .child(div().text_size(11).text_color(t.muted)
+        .child("Nota: el orquestador aún no acepta la lista de agentes en el rebuild (eso es la P2 del plan de la imagen, aún no aceptada); este rebuild es plano, con las versiones fijadas del script."))
+      .child(h_flex().gap(6)
+        .child(this.button("wiz-rebuild", this.rbBusy ? "Reconstruyendo…" : "Rebuild", false, (cx) => this.wizRebuild(cx))))
+      .when(!this.setup.complete, (el) => el.child(div().text_size(11).text_color(t.dim).child(`Al finalizar quedará pendiente: ${this.pendingParts(this.setup).join(" · ")}. Podrás arreglarlo desde Ajustes.`)));
+  }
+
+  renderWizard() {
+    const t = theme();
+    const titles = ["agentes", "credenciales", "GitHub", "imagen"];
+    const steps = h_flex().gap(10).items_center()
+      .children(titles.map((title, i) => div().id(`wiz-step-${i + 1}`).text_size(UI.text.tiny).font_semibold()
+        .text_color(this.step === i + 1 ? t.accent : t.dim).child(`${i + 1} ${title}`)));
+    const actions = [];
+    if (this.step > 1) actions.push(this.button("wiz-back", "Atrás", false, (cx) => this.wizBack(cx)));
+    actions.push(this.step < 4
+      ? this.button("wiz-next", this.busy && this.step === 1 ? "Guardando…" : "Siguiente", true, (cx) => this.wizNext(cx))
+      : this.button("wiz-finish", this.busy ? "Guardando…" : "Finalizar", true, (cx) => this.wizFinish(cx)));
+    return v_flex().id("bond-wizard").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child("Asistente de configuración"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child(`PASO ${this.step} DE 4 · Esc`)))
+      .child(steps)
+      .child(this.wizardStepBody())
+      .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
+      .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
+      .child(h_flex().pt(8).gap(8).justify_end().children(actions))
+      .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Esc cierra sin perder lo guardado; «Reabrir asistente» en Ajustes abre de nuevo cuando quieras."));
+  }
+
   render() {
     const t = theme();
     const p = props() ?? {};
+    if (this.view === "wizard") return this.renderWizard();
     if (this.view === "credential") {
       return this.renderDialog(`Credencial de ${p.agent}`, [
         div().text_size(11.5).text_color(t.dim).child("Pega la config del agente tras iniciar sesión (D7). Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),

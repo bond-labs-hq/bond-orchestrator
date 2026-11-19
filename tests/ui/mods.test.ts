@@ -146,6 +146,14 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.deepStrictEqual(cols.find((c: { id: string }) => c.id === 'finished').cards.map((c: { id: string }) => c.id), ['t-pr']);
   });
 
+  it('W-P2: el wizard solo se ofrece con la configuración incompleta y sin terminar', () => {
+    assert.strictEqual(model.needsWizard({ complete: false, setup_done: false }), true);
+    assert.strictEqual(model.needsWizard({ complete: true, setup_done: false }), false, 'todo listo: no sale');
+    assert.strictEqual(model.needsWizard({ complete: false, setup_done: true }), false, 'setup_done: no molesta (D-W2)');
+    assert.strictEqual(model.needsWizard(null), false, 'sin datos: no sale');
+    assert.strictEqual(model.needsWizard({}), false, 'agregado raro: no sale');
+  });
+
   it('P4: «Entregar» and the nudge call their endpoints; an empty nudge is refused before any call', async () => {
     const calls: Array<[string, unknown]> = [];
     const api = async (p: string, opts: { method?: string; body?: unknown } = {}) => {
@@ -276,7 +284,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         ])};`],
          ['this.agentStatus = {};', 'this.agentStatus = { "bond-r-run/t1": { state: "live", status: "working" } };'],
          ['this.loaded = false;', 'this.loaded = true;'],
-         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer'],
+         ['    this.checkSetup(cx);\n', '']]],
       // Real-shaped hub runs (hub object without url, repos as objects, null fields)
       ['bond-board', {}, 'board-with-hub-runs',
         [['this.tickets = [];', `this.tickets = ${JSON.stringify([
@@ -329,7 +338,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         ])};`],
          ['this.agentStatus = {};', 'this.agentStatus = {};'],
          ['this.loaded = false;', 'this.loaded = true;'],
-         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer'],
+         ['    this.checkSetup(cx);\n', '']]],
       // P6: the new-ticket dialog (each mode, and with errors shown), the filter picker,
       // and the board filtered with folded columns.
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo', []],
@@ -342,14 +352,16 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         [['this.tickets = [];', `this.tickets = ${JSON.stringify(tickets)};`],
          ['this.runs = [];', `this.runs = ${JSON.stringify(runs)};`],
          ['this.loaded = false;', 'this.loaded = true; this.search.set_value("one");'],
-         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer'],
+         ['    this.checkSetup(cx);\n', '']]],
       // P7 criterion 10: session mode with collapsed bar showing active card and return button
       ['bond-board', {}, 'board-session-mode',
         [['this.tickets = [];', `this.tickets = ${JSON.stringify(tickets)};`],
          ['this.runs = [];', `this.runs = ${JSON.stringify(runs)};`],
          ['this.boardMode = "kanban";', 'this.boardMode = "session"; this.selectedCardId = "t-run";'],
          ['this.loaded = false;', 'this.loaded = true;'],
-         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+         ['    this.refresh(cx);\n    cx.timer', '    cx.timer'],
+         ['    this.checkSetup(cx);\n', '']]],
       ['bond-status', {}, 'status-up',
         [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs })}; return;`]]],
       ['bond-status', {}, 'status-down',
@@ -564,10 +576,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       return dir;
     };
     const noRefresh: [string, string] = ['    this.refresh(cx);\n    cx.timer', '    cx.timer'];
+    const noCheckSetup: [string, string] = ['    this.checkSetup(cx);\n', ''];
     const apiDown: [string, string] = ['this.apiError = null;', 'this.apiError = "fetching http://127.0.0.1:3000/api/v1/tickets failed: error sending request for url";'];
 
     // 1. Sin API desde el arranque: tarjeta dedicada, sin kanban de ceros; el crudo solo para revisar.
-    const downSpec = checkSpec(patch('bond-board', 'board-api-down', [apiDown, noRefresh]));
+    const downSpec = checkSpec(patch('bond-board', 'board-api-down', [apiDown, noRefresh, noCheckSetup]));
     assert.match(downSpec, /check passed/);
     assert.ok(downSpec.includes('Sin conexión con el orquestador'), 'api-down card');
     assert.ok(downSpec.includes('btn-api-retry'), 'retry button');
@@ -575,7 +588,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(!downSpec.includes('col-ready'), 'no kanban of fakes');
 
     // 2. Primer refresco en vuelo: cargando, no un tablero vacio.
-    const loadingSpec = checkSpec(patch('bond-board', 'board-loading', [noRefresh]));
+    const loadingSpec = checkSpec(patch('bond-board', 'board-loading', [noRefresh, noCheckSetup]));
     assert.match(loadingSpec, /check passed/);
     assert.ok(loadingSpec.includes('Cargando el tablero'), 'loading state');
     assert.ok(!loadingSpec.includes('col-ready'), 'no kanban while loading');
@@ -587,6 +600,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       apiDown,
       ['this.loaded = false;', 'this.loaded = true;'],
       noRefresh,
+      noCheckSetup,
     ]));
     assert.match(staleSpec, /check passed/);
     assert.ok(staleSpec.includes('Sin respuesta del orquestador'), 'compact banner');
@@ -681,6 +695,136 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
     assert.match(boardSrc, /if \(!card\.run\) \{[\s\S]{0,260}?this\.openLaunch\(card\);\n      return;/, 'ready sin run abre el lanzador');
     assert.match(boardSrc, /Haz clic para lanzar/, 'pista de la tarjeta Ready');
+  });
+
+  it('wizard W-P2: cuatro pasos (agentes, credenciales, gh, imagen con rebuild plano anotado), «Configuración» editable y disparador (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const checkSpec = (dir: string) =>
+      execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 60_000,
+      });
+    const settings = (name: string, replacements: Array<[string, string]>) => {
+      const dir = path.join(scratch, `bond-settings-${name}`);
+      fs.cpSync(path.join(modsDir, 'bond-settings'), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      let patched = fs.readFileSync(main, 'utf8');
+      for (const [find, replace] of replacements) {
+        assert.ok(patched.includes(find), `bond-settings ${name}: '${find}' found`);
+        patched = patched.replace(find, replace);
+      }
+      fs.writeFileSync(main, patched);
+      return dir;
+    };
+    const SETUP = (over: Record<string, unknown> = {}) => JSON.stringify({
+      complete: false,
+      setup_done: false,
+      agents_selected: ['pi', 'claude'],
+      agents: [
+        { agent: 'pi', configured: true },
+        { agent: 'claude', configured: false },
+        { agent: 'codex', configured: false },
+        { agent: 'copilot', configured: false },
+        { agent: 'agy', configured: false },
+      ],
+      github: { configured: false },
+      image: { present: false },
+      ...over,
+    });
+    const CREDS_PI = JSON.stringify([{ agent: 'pi', provider: 'anthropic', configured: true, updated_at: '2026-11-01T10:00:00Z' }]);
+    const forceSetup = (json: string): [string, string] => ['this.setup = null; // W-P2', `this.setup = ${json}; //`];
+    const toWizard = (step: number): Array<[string, string]> => [
+      ['this.view = p.view ?? "panel";', 'this.view = "wizard"; //'],
+      ['Number(p.step) || 1', String(step)],
+      ['      this.loadWizard(cx);\n      cx.timer.every(2000, (cx) => this.loadWizard(cx));\n', ''],
+    ];
+
+    // 1. Paso 1: multiselección de los cinco agentes del script de la imagen (D-W3),
+    //    con lo ya guardado en GET /setup marcado.
+    const s1 = checkSpec(settings('wizard-step1', [forceSetup(SETUP()), ...toWizard(1)]));
+    assert.match(s1, /check passed/);
+    assert.ok(s1.includes('PASO 1 DE 4'), 'cabecera del paso');
+    for (const a of ['pi', 'claude', 'codex', 'copilot', 'agy']) assert.ok(s1.includes(`wiz-agent-${a}`), `agente ${a}`);
+    assert.ok(s1.includes('[x]') && s1.includes('[ ]'), 'la selección guardada viene marcada');
+    assert.ok(s1.includes('las credenciales son en el siguiente paso'), 'pista del siguiente paso');
+
+    // 2. Paso 2: por agente elegido, estado («sin credencial» / «credencial · proveedor ·
+    //    fecha») y el diálogo de credencial existente; con uno con credencial, el paso colar.
+    const s2 = checkSpec(settings('wizard-step2', [forceSetup(SETUP()), ['this.creds = [];', `this.creds = ${CREDS_PI};`], ...toWizard(2)]));
+    assert.match(s2, /check passed/);
+    assert.ok(s2.includes('PASO 2 DE 4') && s2.includes('wiz-cred-pi') && s2.includes('wiz-cred-claude'));
+    assert.ok(s2.includes('credencial · anthropic · 2026-11-01') && s2.includes('sin credencial'), 'estado por agente');
+    assert.ok(!s2.includes('Finalizar exige al menos un agente con credencial'), 'con una credencial no hay aviso');
+
+    // 2b. Nadie con credencial: el aviso de «Finalizar exige…» a la vista.
+    const s2b = checkSpec(settings('wizard-step2-none', [
+      forceSetup(SETUP({ agents: [{ agent: 'codex', configured: false }] })),
+      ...toWizard(2),
+    ]));
+    assert.match(s2b, /check passed/);
+    assert.ok(s2b.includes('Finalizar exige al menos un agente con credencial'));
+
+    // 3. Paso 3: el bloque gh actual, tal cual (criterio 4).
+    const s3 = checkSpec(settings('wizard-step3', [
+      forceSetup(SETUP()),
+      ['this.ghLocal = null; //', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" }; //'],
+      ...toWizard(3),
+    ]));
+    assert.match(s3, /check passed/);
+    assert.ok(s3.includes('GITHUB (D20)') && s3.includes('Usar mi sesión de gh'), 'gh con sesión local lista');
+    assert.ok(s3.includes('puedes conectarlo luego desde Ajustes'));
+
+    // 4. Paso 4: estado de la imagen y rebuild plano anotado (la P2 del plan de la
+    //    imagen aún no acepta la lista de agentes en /system/rebuild).
+    const s4 = checkSpec(settings('wizard-step4', [forceSetup(SETUP()), ...toWizard(4)]));
+    assert.match(s4, /check passed/);
+    assert.ok(s4.includes('PASO 4 DE 4') && s4.includes('imagen ausente'));
+    assert.ok(s4.includes('P2 del plan de la imagen'), 'nota: rebuild plano mientras tanto');
+    assert.ok(s4.includes('Al finalizar quedará pendiente') && s4.includes('Finalizar'));
+
+    const s4b = checkSpec(settings('wizard-step4-image', [
+      forceSetup(SETUP({ complete: true, github: { configured: true, login: 'octo' }, image: { present: true, agents: ['pi', 'claude'] } })),
+      ...toWizard(4),
+    ]));
+    assert.match(s4b, /check passed/);
+    assert.ok(s4b.includes('imagen presente · agentes en la imagen: pi, claude'), 'manifiesto de la imagen');
+    assert.ok(!s4b.includes('Al finalizar quedará pendiente'), 'nada pendiente: sin aviso');
+
+    // 5. Esc cierra sin perder lo guardado (todo vive en el orquestador; D-W2) y la
+    //    selección se guarda con cada clic, no al finalizar (criterio 2).
+    const setSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
+    assert.ok(setSrc.includes('this.setup = await api("/setup", { method: "PUT", body: { agents_selected: sel } });'), 'cada clic guarda la selección');
+    assert.ok(setSrc.includes('id("bond-wizard").track_focus(this.handle).on_key_down'), 'el wizard escucha Esc');
+    assert.match(setSrc, /if \(e\.key === "escape"\) \{\n\s*closeOverlay\(props\(\)\.overlay\);/);
+    assert.ok(setSrc.includes('Esc cierra sin perder lo guardado'), 'lo dice en pantalla');
+
+    // 6. Disparador en bond-board: una vez por sesión, decide con needsWizard y abre el wizard.
+    const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
+    assert.match(boardSrc, /let wizardOffered = false/, 'una vez por sesión');
+    assert.match(boardSrc, /if \(wizardOffered\) return;/);
+    assert.match(boardSrc, /needsWizard\(state\)/);
+    assert.match(boardSrc, /this\.checkSetup\(cx\);/, 'el tablero lo comprueba al cargar');
+    assert.match(boardSrc, /view: "wizard", step: 1/, 'abre la vista wizard de bond-settings');
+
+    // 7. Panel «Configuración» de Ajustes: estado pendiente y «Reabrir asistente» siempre.
+    const noLoad: [string, string] = ['    this.load(cx);\n', ''];
+    const panelPending = checkSpec(settings('panel-setup-pending', [forceSetup(SETUP()), noLoad]));
+    assert.match(panelPending, /check passed/);
+    assert.ok(panelPending.includes('Pendiente: GitHub · imagen del runner'), 'los huecos concretos');
+    assert.ok(panelPending.includes('Agentes elegidos: pi ✓  claude ✗'), 'elección con estado por agente');
+    assert.ok(panelPending.includes('Asistente: sin terminar') && panelPending.includes('Reabrir asistente'));
+
+    const panelDone = checkSpec(settings('panel-setup-done', [
+      forceSetup(SETUP({ complete: true, setup_done: true, github: { configured: true, login: 'octo' }, image: { present: true } })),
+      noLoad,
+    ]));
+    assert.match(panelDone, /check passed/);
+    assert.ok(panelDone.includes('Configuración completa') && panelDone.includes('Asistente: terminado'));
+    assert.ok(panelDone.includes('Reabrir asistente'), 'el botón no depende del estado (D-W2)');
   });
 
   it('the launch dialog has no token field and settings never keep the gh token (D20)', () => {
