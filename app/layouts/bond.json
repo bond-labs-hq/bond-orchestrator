@@ -45,7 +45,7 @@
               "size": {
                 "weight": 3
               },
-              "min": 38,
+              "min": 240,
               "content": {
                 "mod": "bond-board"
               }

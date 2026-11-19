@@ -988,6 +988,47 @@ export default class BondBoard extends View {
       );
   }
 
+  // El orquestador nunca respondió: tarjeta centrada que explica cómo arreglarlo y permite
+  // reintentar ya; el error crudo queda pequeño y tenue, para revisar (decisión 2026-11-19).
+  renderApiDown() {
+    const t = theme();
+    return v_flex()
+      .id("bond-api-down")
+      .size_full()
+      .items_center()
+      .justify_center()
+      .p(10)
+      .bg(t.canvas)
+      .text_color(t.foreground)
+      .font_family("JetBrains Mono")
+      .child(
+        v_flex()
+          .w(520)
+          .max_w_full()
+          .p(24)
+          .gap(8)
+          .items_center()
+          .rounded(UI.radiusLg)
+          .bg(t.chrome)
+          .border_1()
+          .border_color(t.border)
+          .child(div().text_size(26).child("🔌"))
+          .child(div().text_size(UI.text.title + 2).font_semibold().child("Sin conexión con el orquestador"))
+          .child(div().text_size(UI.text.small).text_center().text_color(t.muted)
+            .child(`El tablero necesita la API local en ${apiUrl()}. Arranca «bond-app start» en una terminal.`))
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Se reintenta cada 3 segundos; al responder, el tablero solo se refresca."))
+          .child(this.button("btn-api-retry", "Reintentar", "primary", (cx) => this.refresh(cx)))
+          .child(div().pt(6).text_size(UI.text.tiny).text_center().text_color(t.dim).child(String(this.apiError ?? "")))
+      );
+  }
+
+  // Primer refresco en vuelo: nada de kanbanes falsos con ceros.
+  renderLoading() {
+    const t = theme();
+    return v_flex().id("bond-loading").size_full().items_center().justify_center().bg(t.canvas)
+      .child(div().font_family("JetBrains Mono").text_size(UI.text.small).text_color(t.dim).child("Cargando el tablero…"));
+  }
+
   renderBoard() {
     const t = theme();
     const cards = buildCards(this.tickets, this.runs, this.agentStatus);
@@ -1000,12 +1041,18 @@ export default class BondBoard extends View {
       totalCost += c.costUsd || 0;
       totalBudget += c.budgetUsd || 0;
     }
-    setShared("bond.board_stats", {
-      total: cards.length,
-      counts,
-      cost: totalCost,
-      budget: totalBudget,
-    });
+    // Las estadísticas solo se publican con carga real: sin ellas la barra de título
+    // muestra «—» en vez de mentir con ceros (decisión 2026-11-19).
+    if (this.loaded) {
+      setShared("bond.board_stats", {
+        total: cards.length,
+        counts,
+        cost: totalCost,
+        budget: totalBudget,
+      });
+    } else {
+      setShared("bond.board_stats", null);
+    }
 
     if (this.boardMode === "session" && this.selectedCardId) {
       const activeCard = cards.find((c) => c.id === this.selectedCardId);
@@ -1022,12 +1069,20 @@ export default class BondBoard extends View {
       ? filter.text
       : (inputSearch.length > 0 ? inputSearch : (sharedSearch ? String(sharedSearch) : ""));
     const searchVal = activeSearch.trim();
+    // El primer refresco no ha completado: no se finge un tablero vacio, se dice lo que pasa
+    // (decisión 2026-11-19).
+    if (!this.loaded) {
+      return this.apiError ? this.renderApiDown() : this.renderLoading();
+    }
+
     const shown = filterCards(cards, { repo: filter.repo, agent: filter.agent, text: searchVal });
     const columns = groupByColumn(shown);
 
     return v_flex().id("bond-board").size_full().p(10).gap(8).bg(t.canvas).text_color(t.foreground)
-      .when(Boolean(this.apiError), (el) => el.child(div().p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
-        .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.blocked).child(`No hay respuesta de ${apiUrl()}: ${this.apiError}`)))
+      // La API cae tras haber cargado: se conserva el último kanban; el aviso no lleva el crudo.
+      .when(Boolean(this.apiError), (el) => el.child(div().px(10).py(6).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
+        .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.blocked)
+        .child(`Sin respuesta del orquestador (${apiUrl()}); se reintenta cada 3 s`)))
       .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_stretch().overflow_x_scrollbar()
         .children(columns.map((col) => this.column(col))));
   }

@@ -97,11 +97,32 @@ export default class BondTitlebar extends View {
     const l = logo(t);
     const wordH = LOGO_H * 0.8;
 
-    const stats = (shared("bond.board_stats") ?? {}) || {};
-    const totalTickets = Number(stats.total ?? 0);
-    const counts = stats.counts ?? { ready: 0, running: 0, waiting: 0, finished: 0, error: 0 };
-    const costText = `$${Number(stats.cost ?? 0).toFixed(2)}`;
-    const budgetText = `/ $${Number(stats.budget ?? 0).toFixed(2)}`;
+    const stats = shared("bond.board_stats") ?? null;
+    // Sin una carga exitosa no hay estadísticas: «—», nunca ceros que parecen reales
+    // (decisión 2026-11-19).
+    const hasStats = Boolean(stats);
+    const totalTickets = Number(stats?.total ?? 0);
+    const counts = stats?.counts ?? { ready: 0, running: 0, waiting: 0, finished: 0, error: 0 };
+    const costText = `$${Number(stats?.cost ?? 0).toFixed(2)}`;
+    const budgetText = `/ $${Number(stats?.budget ?? 0).toFixed(2)}`;
+    const countsBlock = hasStats
+      ? h_flex().gap(6).items_center()
+          .child(h_flex().items_center().gap(2)
+            .child(div().size(5).rounded(3).bg(stateColor(t, "ready")))
+            .child(div().text_color(counts.ready > 0 ? stateColor(t, "ready") : t.dim).child(String(counts.ready ?? 0))))
+          .child(h_flex().items_center().gap(2)
+            .child(div().size(5).rounded(3).bg(stateColor(t, "running")))
+            .child(div().text_color(counts.running > 0 ? stateColor(t, "running") : t.dim).child(String(counts.running ?? 0))))
+          .child(h_flex().items_center().gap(2)
+            .child(div().size(5).rounded(3).bg(stateColor(t, "waiting")))
+            .child(div().font_semibold().text_color(counts.waiting > 0 ? stateColor(t, "waiting") : t.dim).child(`${counts.waiting ?? 0} wait`)))
+          .child(h_flex().items_center().gap(2)
+            .child(div().size(5).rounded(3).bg(stateColor(t, "finished")))
+            .child(div().text_color(counts.finished > 0 ? stateColor(t, "finished") : t.dim).child(String(counts.finished ?? 0))))
+          .when(Boolean(counts.error), (el) => el.child(h_flex().items_center().gap(2)
+            .child(div().size(5).rounded(3).bg(stateColor(t, "error")))
+            .child(div().text_color(stateColor(t, "error")).child(String(counts.error ?? 0)))))
+      : div().px(2).text_color(t.dim).child("—");
 
     return h_flex().id("bond-titlebar").size_full().items_center().bg(t.chrome).px(10).gap(8)
       .border_b(1).border_color(t.border).font_family("JetBrains Mono")
@@ -122,45 +143,21 @@ export default class BondTitlebar extends View {
           .child(
             h_flex().gap(3).items_center()
               .child(div().text_color(t.muted).child("Tablero:"))
-              .child(div().font_bold().font_family(UI.fontSans).text_color(t.foreground).child(`${totalTickets} tickets`))
+              .child(hasStats
+                ? div().font_bold().font_family(UI.fontSans).text_color(t.foreground).child(`${totalTickets} tickets`)
+                : div().font_bold().font_family(UI.fontSans).text_color(t.dim).child("—"))
           )
           .child(div().text_color(t.border).child("|"))
-          .child(
-            h_flex().gap(6).items_center()
-              .child(
-                h_flex().items_center().gap(2)
-                  .child(div().size(5).rounded(3).bg(stateColor(t, "ready")))
-                  .child(div().text_color(counts.ready > 0 ? stateColor(t, "ready") : t.dim).child(String(counts.ready ?? 0)))
-              )
-              .child(
-                h_flex().items_center().gap(2)
-                  .child(div().size(5).rounded(3).bg(stateColor(t, "running")))
-                  .child(div().text_color(counts.running > 0 ? stateColor(t, "running") : t.dim).child(String(counts.running ?? 0)))
-              )
-              .child(
-                h_flex().items_center().gap(2)
-                  .child(div().size(5).rounded(3).bg(stateColor(t, "waiting")))
-                  .child(div().font_semibold().text_color(counts.waiting > 0 ? stateColor(t, "waiting") : t.dim).child(`${counts.waiting ?? 0} wait`))
-              )
-              .child(
-                h_flex().items_center().gap(2)
-                  .child(div().size(5).rounded(3).bg(stateColor(t, "finished")))
-                  .child(div().text_color(counts.finished > 0 ? stateColor(t, "finished") : t.dim).child(String(counts.finished ?? 0)))
-              )
-              .when(Boolean(counts.error), (el) =>
-                el.child(
-                  h_flex().items_center().gap(2)
-                    .child(div().size(5).rounded(3).bg(stateColor(t, "error")))
-                    .child(div().text_color(stateColor(t, "error")).child(String(counts.error ?? 0)))
-                )
-              )
-          )
+          .child(countsBlock)
           .child(div().text_color(t.border).child("|"))
           .child(
             h_flex().gap(3).items_center()
               .child(div().text_color(t.muted).child("Gasto:"))
-              .child(div().font_semibold().text_color(t.working).child(costText))
-              .child(div().text_color(t.dim).text_size(UI.text.tiny).child(budgetText))
+              .child(hasStats
+                ? h_flex().gap(3).items_center()
+                  .child(div().font_semibold().text_color(t.working).child(costText))
+                  .child(div().text_color(t.dim).text_size(UI.text.tiny).child(budgetText))
+                : div().text_color(t.dim).child("—"))
           )
       )
       .child(div().flex_1())

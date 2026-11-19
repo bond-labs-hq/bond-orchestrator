@@ -540,6 +540,71 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     }
   });
 
+  it('primer arranque: sin API tarjeta dedicada, en vuelo loading, caída tras cargar kanban con aviso; barra sin estadísticas con «—» (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const checkSpec = (dir: string) =>
+      execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 60_000,
+      });
+    const patch = (mod: string, name: string, replacements: Array<[string, string]>) => {
+      const dir = path.join(scratch, `${mod}-${name}`);
+      fs.cpSync(path.join(modsDir, mod), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      let patched = fs.readFileSync(main, 'utf8');
+      for (const [find, replace] of replacements) {
+        assert.ok(patched.includes(find), `${mod} ${name}: '${find}' found`);
+        patched = patched.replace(find, replace);
+      }
+      fs.writeFileSync(main, patched);
+      return dir;
+    };
+    const noRefresh: [string, string] = ['    this.refresh(cx);\n    cx.timer', '    cx.timer'];
+    const apiDown: [string, string] = ['this.apiError = null;', 'this.apiError = "fetching http://127.0.0.1:3000/api/v1/tickets failed: error sending request for url";'];
+
+    // 1. Sin API desde el arranque: tarjeta dedicada, sin kanban de ceros; el crudo solo para revisar.
+    const downSpec = checkSpec(patch('bond-board', 'board-api-down', [apiDown, noRefresh]));
+    assert.match(downSpec, /check passed/);
+    assert.ok(downSpec.includes('Sin conexión con el orquestador'), 'api-down card');
+    assert.ok(downSpec.includes('btn-api-retry'), 'retry button');
+    assert.ok(downSpec.includes('bond-app start'), 'says how to fix it');
+    assert.ok(!downSpec.includes('col-ready'), 'no kanban of fakes');
+
+    // 2. Primer refresco en vuelo: cargando, no un tablero vacio.
+    const loadingSpec = checkSpec(patch('bond-board', 'board-loading', [noRefresh]));
+    assert.match(loadingSpec, /check passed/);
+    assert.ok(loadingSpec.includes('Cargando el tablero'), 'loading state');
+    assert.ok(!loadingSpec.includes('col-ready'), 'no kanban while loading');
+
+    // 3. La API cae tras cargar: se conserva el kanban con aviso compacto, sin el crudo.
+    const staleSpec = checkSpec(patch('bond-board', 'board-api-stale', [
+      ['this.tickets = [];', `this.tickets = ${JSON.stringify(tickets)};`],
+      ['this.runs = [];', `this.runs = ${JSON.stringify(runs)};`],
+      apiDown,
+      ['this.loaded = false;', 'this.loaded = true;'],
+      noRefresh,
+    ]));
+    assert.match(staleSpec, /check passed/);
+    assert.ok(staleSpec.includes('Sin respuesta del orquestador'), 'compact banner');
+    assert.ok(staleSpec.includes('col-ready'), 'last board kept');
+    assert.ok(!staleSpec.includes('error sending request'), 'no raw error on the banner');
+
+    // 4. Barra de título: sin estadísticas «—»; con ellas, los números de siempre.
+    const barDownSpec = checkSpec(patch('bond-titlebar', 'titlebar-no-stats', []));
+    assert.match(barDownSpec, /check passed/);
+    assert.ok(barDownSpec.includes('Tablero:') && /text "—"/.test(barDownSpec), 'dashes without stats');
+    const barUpSpec = checkSpec(patch('bond-titlebar', 'titlebar-with-stats', [
+      ['const stats = shared("bond.board_stats") ?? null;', 'const stats = { total: 3, counts: { ready: 1, running: 1, waiting: 0, finished: 0, error: 1 }, cost: 1.5, budget: 5 };'],
+    ]));
+    assert.match(barUpSpec, /check passed/);
+    assert.ok(barUpSpec.includes('3 tickets') && barUpSpec.includes('$1.50'), 'stats render');
+    assert.ok(!/text "—"/.test(barUpSpec), 'no dashes with stats');
+  });
+
   it('the launch dialog has no token field and settings never keep the gh token (D20)', () => {
     const board = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
     assert.ok(!/set_masked|github_pat|github_token/.test(board), 'no token field anywhere on the board');
@@ -625,6 +690,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.strictEqual(settings?.hidden, true);
     assert.deepStrictEqual(find(layout, 'agents')?.content, { mod: 'bond-agents' });
     assert.deepStrictEqual((find(layout, 'board')?.size as { weight: number }).weight, 3);
+    // El kanban no puede aplastarse hasta desaparecer (decisión 2026-11-19).
+    assert.ok(Number(find(layout, 'board')?.min) >= 240, 'board min keeps the kanban usable');
     assert.deepStrictEqual((find(layout, 'main')?.size as { weight: number }).weight, 3);
     assert.strictEqual(find(layout, 'console')?.hidden, true, 'console starts collapsed/hidden in kanban mode');
     // P7: board and console split is resizable without fixed px blocking dragging
