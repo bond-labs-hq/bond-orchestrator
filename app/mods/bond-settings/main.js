@@ -9,6 +9,11 @@
 // overlay — 1 agents, 2 credentials, 3 GitHub, 4 image — and the panel gained a
 // «Configuración» section (GET/PUT /setup) with «Reabrir asistente» (D-W2).
 //
+// W-P3: pi's credential dialog is a builder, not a JSON paste: «modelo local /
+// OpenAI-compatible» asks provider name, base URL, optional API key and model ids and
+// builds the models.json itself (pi-models.js); the full-JSON paste stays as «modo
+// avanzado», and any pasted JSON is parsed before saving.
+//
 // Props: none (the panel), or { view: "credential", agent, provider } /
 // { view: "rebuild" } / { view: "wizard", step } when this mod is opened as a
 // dialog or overlay by itself or by bond-board.
@@ -17,6 +22,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui
 import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
 import { api } from "./api.js";
 import { UI } from "./brand.js";
+import { buildPiModelsDoc, validateConfigJson } from "./pi-models.js";
 
 const RELOAD_KEY = "bond.settings.reload";
 
@@ -28,10 +34,21 @@ export default class BondSettings extends View {
     this.error = null;
     this.handle = cx.focus_handle();
     if (this.view === "credential") {
+      // W-P3: pi gets the provider builder by default (the user rejected making people
+      // hand-write models.json); the raw JSON paste stays as «modo avanzado». The other
+      // agents only have the paste, as before.
+      this.isPi = p.agent === "pi";
+      this.advanced = !this.isPi;
+      this.piName = InputState.new({ placeholder: "sin espacios; p. ej. lan u ollama", value: p.provider ?? "" });
+      this.piUrl = InputState.new({ placeholder: "p. ej. http://192.168.1.20:11434/v1" });
+      this.piKey = InputState.new({ placeholder: "vacío si el endpoint no la pide" });
+      this.piModels = TextareaState.new({ placeholder: "un id por línea; p. ej. qwen2.5-coder:7b" });
+      this.piModels.set_rows(4);
       this.provider = InputState.new({ placeholder: "proveedor (opcional)", value: p.provider ?? "" });
       this.config = TextareaState.new({ placeholder: "config JSON del agente: sustituye a la anterior" });
       this.config.set_rows(8);
-      this.config.focus();
+      if (this.advanced) this.config.focus();
+      else this.piName.focus();
       return;
     }
     if (this.view === "rebuild") return;
@@ -179,11 +196,39 @@ export default class BondSettings extends View {
   saveCredential(cx) {
     if (this.busy) return;
     const p = props();
-    const configJson = this.config.value().trim();
-    if (!configJson) {
-      this.error = "La config no puede estar vacía.";
-      cx.notify();
-      return;
+    let configJson;
+    let provider;
+    if (this.isPi && !this.advanced) {
+      // W-P3: the builder produces the very document PUT /settings/credentials/pi
+      // already accepts; nothing goes to the network here — an unreachable LAN URL is
+      // saved as entered.
+      const built = buildPiModelsDoc({
+        name: this.piName.value(),
+        baseUrl: this.piUrl.value(),
+        apiKey: this.piKey.value(),
+        modelsText: this.piModels.value(),
+      });
+      if (built.error) {
+        this.error = built.error;
+        cx.notify();
+        return;
+      }
+      configJson = built.configJson;
+      provider = built.name;
+    } else {
+      configJson = this.config.value().trim();
+      if (!configJson) {
+        this.error = "La config no puede estar vacía.";
+        cx.notify();
+        return;
+      }
+      const badJson = validateConfigJson(configJson); // criterion 4: invalid JSON never leaves the dialog
+      if (badJson) {
+        this.error = badJson;
+        cx.notify();
+        return;
+      }
+      provider = this.provider.value().trim() || undefined;
     }
     this.busy = true;
     this.error = null;
@@ -192,7 +237,7 @@ export default class BondSettings extends View {
       try {
         await api(`/settings/credentials/${encodeURIComponent(p.agent)}`, {
           method: "PUT",
-          body: { config_json: configJson, provider: this.provider.value().trim() || undefined },
+          body: { config_json: configJson, provider },
         });
         notify({ title: `Credencial de ${p.agent} guardada`, level: "success" });
         setShared(RELOAD_KEY, Date.now());
@@ -490,6 +535,7 @@ export default class BondSettings extends View {
       });
       return v_flex().gap(6)
         .child(div().text_size(11.5).text_color(t.muted).child("Inicia sesión con cada agente y pega aquí su config (D7). Hace falta al menos un agente con credencial para poder finalizar."))
+        .child(div().text_size(11).text_color(t.dim).child("pi no necesita escribir JSON: «Iniciar» abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional y modelos); la config completa se sigue pudiendo pegar en «modo avanzado»."))
         .when(rows.length === 0, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child("No hay agentes elegidos: vuelve atrás y elige al menos uno.")))
         .children(rows)
         .when(!this.anyCredential(), (el) => el.child(div().text_size(11).text_color(t.blocked).child("Finalizar exige al menos un agente con credencial.")));
@@ -535,10 +581,52 @@ export default class BondSettings extends View {
       .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Esc cierra sin perder lo guardado; «Reabrir asistente» en Ajustes abre de nuevo cuando quieras."));
   }
 
+  // W-P3: the pi credential dialog, built from the four fields (pi-models.js makes the
+  // models.json); «modo avanzado» swaps to the full-JSON paste from W-P2.
+  renderPiCredential(p) {
+    const t = theme();
+    const label = (txt) => div().text_size(11).font_semibold().text_color(t.muted).child(txt);
+    const input = (state) => Input.new(state).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5);
+    if (this.advanced) {
+      return this.renderDialog(`Credencial de ${p.agent}`, [
+        div().text_size(11.5).text_color(t.dim).child("Modo avanzado: pega el models.json completo del agente (D7). Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),
+        Input.new(this.provider).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
+        Textarea.new(this.config).h(150).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
+      ], [
+        this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
+        this.button("cred-mode", "Usar el formulario", false, (cx) => this.toggleMode(cx)),
+        this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
+      ]);
+    }
+    return this.renderDialog("Credencial de pi · modelo local / OpenAI-compatible", [
+      div().text_size(11.5).text_color(t.dim).child("Pi se conecta a un endpoint compatible (Ollama, LM Studio, vLLM, una LAN…). El wizard monta el models.json por ti; no se comprueba la red: se guarda tal cual."),
+      label("NOMBRE DEL PROVIDER"),
+      input(this.piName),
+      label("BASE URL"),
+      input(this.piUrl),
+      div().text_size(11).text_color(t.dim).child("Si no le pones ruta, se añade /v1 (donde suelen servir estos servidores)."),
+      label("API KEY (OPCIONAL)"),
+      input(this.piKey),
+      label("MODELOS (IDS, UNO POR LÍNEA)"),
+      Textarea.new(this.piModels).h(88).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
+    ], [
+      this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
+      this.button("cred-mode", "Modo avanzado: pegar JSON", false, (cx) => this.toggleMode(cx)),
+      this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
+    ]);
+  }
+
+  toggleMode(cx) {
+    this.advanced = !this.advanced;
+    this.error = null;
+    cx.notify();
+  }
+
   render() {
     const t = theme();
     const p = props() ?? {};
     if (this.view === "wizard") return this.renderWizard();
+    if (this.view === "credential" && this.isPi) return this.renderPiCredential(p);
     if (this.view === "credential") {
       return this.renderDialog(`Credencial de ${p.agent}`, [
         div().text_size(11.5).text_color(t.dim).child("Pega la config del agente tras iniciar sesión (D7). Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),

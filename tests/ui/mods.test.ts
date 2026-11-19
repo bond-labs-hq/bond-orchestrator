@@ -841,6 +841,67 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(!/this\.[A-Za-z]+ = r\.stdout|console\.log|localStorage|setShared\([^)]*stdout/.test(settings), 'the token is not kept on the view, logged or stored');
   });
 
+  it('wizard W-P3: constructor de providers de pi — formulario de cuatro campos, modo avanzado JSON y validación (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const checkSpec = (dir: string) =>
+      execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 60_000,
+      });
+    const settings = (name: string, fixedProps: Record<string, unknown>, replacements: Array<[string, string]>) => {
+      const dir = path.join(scratch, `bond-settings-${name}`);
+      fs.cpSync(path.join(modsDir, 'bond-settings'), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      let src = fs.readFileSync(main, 'utf8');
+      src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(fixedProps)}; }\n`;
+      for (const [find, replace] of replacements) {
+        assert.ok(src.includes(find), `bond-settings ${name}: '${find}' found`);
+        src = src.replace(find, replace);
+      }
+      fs.writeFileSync(main, src);
+      return dir;
+    };
+    const CRED_PI = { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'lan' };
+
+    // 1. pi arranca en el constructor «modelo local / OpenAI-compatible»: los cuatro
+    //    campos del plan (nombre, base URL, API key opcional, modelos) y el toggle.
+    const builder = checkSpec(settings('pi-builder', CRED_PI, []));
+    assert.match(builder, /check passed/);
+    assert.ok(builder.includes('modelo local / OpenAI-compatible'), 'título del formulario');
+    for (const f of ['NOMBRE DEL PROVIDER', 'BASE URL', 'API KEY (OPCIONAL)', 'MODELOS (IDS, UNO POR LÍNEA)']) {
+      assert.ok(builder.includes(f), `campo ${f}`);
+    }
+    assert.ok(builder.includes('Modo avanzado: pegar JSON'), 'toggle al modo avanzado');
+    assert.ok(builder.includes('no se comprueba la red'), 'criterio 5: guardar no toca la red');
+
+    // 2. Modo avanzado: el pegado del JSON completo de W-P2 sigue tal cual, con
+    //    botón para volver al formulario.
+    const advanced = checkSpec(settings('pi-advanced', CRED_PI, [['this.advanced = !this.isPi;', 'this.advanced = true; //']]));
+    assert.match(advanced, /check passed/);
+    assert.ok(advanced.includes('Usar el formulario'), 'toggle de vuelta');
+    assert.ok(!advanced.includes('NOMBRE DEL PROVIDER'), 'el formulario deja sitio al textarea');
+
+    // 3. Los demás agentes no cambian: solo el pegado de siempre, sin constructor.
+    const claude = checkSpec(settings('claude-cred', { view: 'credential', overlay: 'o1', agent: 'claude', provider: '' }, []));
+    assert.match(claude, /check passed/);
+    assert.ok(claude.includes('Credencial de claude') && !claude.includes('Modo avanzado'), 'sin constructor para claude');
+
+    // 4. Guardar: pi pasa por el builder (criterio 1) y ningún JSON inválido sale del
+    //    diálogo (criterio 4); el provider elegido se guarda como etiqueta.
+    const src = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
+    assert.match(src, /const built = buildPiModelsDoc\(\{[\s\S]{0,260}?if \(built\.error\)/, 'guardar usa el builder');
+    assert.match(src, /const badJson = validateConfigJson\(configJson\)/, 'el JSON pegado se parsea antes de guardar');
+    assert.match(src, /body: \{ config_json: configJson, provider \}/);
+
+    // 5. El paso 2 del wizard dice que pi ofrece el formulario (plan: «la entrada de pi
+    //    ofrece modelo local / OpenAI-compatible»).
+    assert.ok(src.includes('«modelo local / OpenAI-compatible» (nombre, URL, clave opcional y modelos)'), 'pista del paso 2');
+  });
+
   it('herdr-app check passes for bond-titlebar with window buttons drawn (Linux/Windows, maximized or not)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     for (const maximized of [false, true]) {
       const dir = path.join(scratch, `bond-titlebar-${maximized}`);
