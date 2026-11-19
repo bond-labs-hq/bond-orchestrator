@@ -1,0 +1,299 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const execFileAsync = promisify(execFile);
+
+// runner/setup.sh (P1): instalador de agentes del runner. These unit tests exercise the
+// real script with SETUP_DRY_RUN=1 (no CLIs/agents installed): argument validation,
+// per-agent config copying and validation, credentials handling (token via stdin only)
+// and the /opt/runner-agents manifest. The real install path is verified separately in
+// a debian bookworm-slim container (P1 verification in the plan report).
+
+const REPO = path.join(import.meta.dirname, '..', '..');
+const SETUP = path.join(REPO, 'runner', 'setup.sh');
+const CONFIG_EXAMPLE = path.join(REPO, 'runner', 'config.example');
+
+interface RunResult {
+  code: number;
+  out: string;
+}
+
+async function runSetup(
+  args: string[],
+  opts: { env?: Record<string, string>; pathPrepend?: string } = {}
+): Promise<RunResult> {
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    SETUP_DRY_RUN: '1',
+    // No runner user on the test host: files land in a tmp RUNNER_HOME owned by us.
+    RUNNER_USER: '',
+    ...opts.env,
+  };
+  if (opts.pathPrepend) env.PATH = `${opts.pathPrepend}:${env.PATH}`;
+  try {
+    const { stdout, stderr } = await execFileAsync('bash', [SETUP, ...args], { env, timeout: 120_000 });
+    return { code: 0, out: stdout + stderr };
+  } catch (err) {
+    const e = err as { code?: number; stdout?: string; stderr?: string };
+    return { code: typeof e.code === 'number' ? e.code : 1, out: (e.stdout ?? '') + (e.stderr ?? '') };
+  }
+}
+
+function mode(p: string): string {
+  return (fs.statSync(p).mode & 0o777).toString(8);
+}
+
+let tmp: string;
+before(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-setup-test-'));
+});
+after(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/** Fresh home + manifest for one run. */
+function sandbox(name: string): { home: string; manifest: string; env: Record<string, string> } {
+  const dir = fs.mkdtempSync(path.join(tmp, name + '-'));
+  const home = path.join(dir, 'home');
+  const manifest = path.join(dir, 'manifest');
+  return { home, manifest, env: { RUNNER_HOME: home, MANIFEST_PATH: manifest } };
+}
+
+/** Fixture with the three usual template entries (pi reuses the shipped example). */
+function fullConfigFixtures(name: string): string {
+  const fix = path.join(tmp, name);
+  fs.mkdirSync(path.join(fix, 'pi'), { recursive: true });
+  fs.mkdirSync(path.join(fix, 'claude'), { recursive: true });
+  fs.mkdirSync(path.join(fix, 'codex'), { recursive: true });
+  fs.copyFileSync(path.join(CONFIG_EXAMPLE, 'pi', 'models.json'), path.join(fix, 'pi', 'models.json'));
+  fs.writeFileSync(path.join(fix, 'claude', 'settings.json'), '{"env": {"ANTHROPIC_BASE_URL": "http://192.0.2.10:1234"}}');
+  fs.writeFileSync(path.join(fix, 'codex', 'config.toml'), 'model = "qwen3-coder-30b"\nmodel_provider = "lan"\n\n[model_providers.lan]\nname = "LAN"\nbase_url = "http://192.0.2.10:1234/v1"\n');
+  return fix;
+}
+
+describe('setup.sh: lista de agentes', () => {
+  it('rechaza un agente desconocido con error claro y salida != 0', async () => {
+    const r = await runSetup(['--agents', 'pi,mistral']);
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /no soportado/i);
+    assert.match(r.out, /mistral/);
+    assert.match(r.out, /pi, claude, codex, copilot, agy/);
+  });
+
+  it('rechaza la lista vacía, entradas vacías y duplicados', async () => {
+    assert.notStrictEqual((await runSetup(['--agents', ''])).code, 0);
+    assert.notStrictEqual((await runSetup(['--agents', 'pi,,copilot'])).code, 0);
+    const dup = await runSetup(['--agents', 'pi,pi']);
+    assert.notStrictEqual(dup.code, 0);
+    assert.match(dup.out, /duplicado/);
+    assert.notStrictEqual((await runSetup([])).code, 0);
+    assert.notStrictEqual((await runSetup(['--agents'])).code, 0);
+  });
+
+  it('solo planifica instala los agentes pedidos (criterio 1)', async () => {
+    const s = sandbox('plan');
+    const r = await runSetup(['--agents', 'pi,copilot'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /instalaría pi@/);
+    assert.match(r.out, /instalaría copilot@/);
+    assert.doesNotMatch(r.out, /instalaría claude/);
+    assert.doesNotMatch(r.out, /instalaría codex/);
+    assert.doesNotMatch(r.out, /instalaría agy/);
+    // gh y az devops forman parte del runner siempre (criterio 4)
+    assert.match(r.out, /instalaría gh/);
+    assert.match(r.out, /azure-cli/);
+  });
+});
+
+describe('setup.sh: --config (criterio 2)', () => {
+  it('copia solo los ficheros listados por agente, con 0644', async () => {
+    const s = sandbox('cfg-ok');
+    const fix = fullConfigFixtures('full-cfg');
+    const r = await runSetup(['--agents', 'pi,claude,codex', '--config', fix], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    const dests = [
+      path.join(s.home, '.pi', 'agent', 'models.json'),
+      path.join(s.home, '.claude', 'settings.json'),
+      path.join(s.home, '.codex', 'config.toml'),
+    ];
+    for (const d of dests) {
+      assert.ok(fs.existsSync(d), `falta ${d}`);
+      assert.strictEqual(mode(d), '644');
+    }
+    // contenido idéntico al de la plantilla
+    assert.strictEqual(
+      fs.readFileSync(dests[0], 'utf8'),
+      fs.readFileSync(path.join(fix, 'pi', 'models.json'), 'utf8')
+    );
+    // mapeos verificados D-C para copilot y agy con fixtures propios
+    const s2 = sandbox('cfg-agy-copilot');
+    const fix2 = path.join(tmp, 'fix-cfg');
+    fs.mkdirSync(path.join(fix2, 'agy'), { recursive: true });
+    fs.mkdirSync(path.join(fix2, 'copilot'), { recursive: true });
+    fs.writeFileSync(path.join(fix2, 'agy', 'settings.json'), '{"model": "gemini"}');
+    fs.writeFileSync(path.join(fix2, 'copilot', 'config.json'), '{}');
+    const r2 = await runSetup(['--agents', 'agy,copilot', '--config', fix2], { env: s2.env });
+    assert.strictEqual(r2.code, 0, r2.out);
+    assert.ok(fs.existsSync(path.join(s2.home, '.gemini', 'antigravity-cli', 'settings.json')));
+    assert.ok(fs.existsSync(path.join(s2.home, '.copilot', 'config.json')));
+  });
+
+  it('rechaza JSON y TOML inválidos sin dejar ficheros (criterio 2)', async () => {
+    const bad = path.join(tmp, 'bad-cfg');
+    fs.mkdirSync(path.join(bad, 'pi'), { recursive: true });
+    fs.writeFileSync(path.join(bad, 'pi', 'models.json'), '{ "providers": oops }');
+    const s = sandbox('cfg-bad');
+    const r = await runSetup(['--agents', 'pi', '--config', bad], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /JSON inválido/);
+    assert.ok(!fs.existsSync(path.join(s.home, '.pi', 'agent', 'models.json')), 'no debió copiar nada');
+    // ahora solo el TOML inválido
+    fs.rmSync(path.join(bad, 'pi'), { recursive: true });
+    fs.mkdirSync(path.join(bad, 'codex'), { recursive: true });
+    fs.writeFileSync(path.join(bad, 'codex', 'config.toml'), 'model = "x"\n[broken\n');
+    const s2 = sandbox('cfg-bad2');
+    const r2 = await runSetup(['--agents', 'codex', '--config', bad], { env: s2.env });
+    assert.notStrictEqual(r2.code, 0);
+    assert.match(r2.out, /TOML inválido/);
+  });
+
+  it('rechaza agentes sin entrada en --agents, carpetas desconocidas y ficheros extra', async () => {
+    // subcarpeta de un agente no pedido (config.example solo trae pi)
+    const s = sandbox('cfg-unrequested');
+    let r = await runSetup(['--agents', 'copilot', '--config', CONFIG_EXAMPLE], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /sin entrada|--agents/);
+    // agente inexistente
+    const unknown = path.join(tmp, 'unknown-cfg');
+    fs.mkdirSync(path.join(unknown, 'grok'), { recursive: true });
+    fs.writeFileSync(path.join(unknown, 'grok', 'settings.json'), '{}');
+    r = await runSetup(['--agents', 'pi', '--config', unknown], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /desconocido/);
+    // fichero extra dentro de la subcarpeta de un agente
+    const extra = path.join(tmp, 'extra-cfg');
+    fs.mkdirSync(path.join(extra, 'pi'), { recursive: true });
+    fs.writeFileSync(path.join(extra, 'pi', 'models.json'), '{}');
+    fs.writeFileSync(path.join(extra, 'pi', 'extra.json'), '{}');
+    r = await runSetup(['--agents', 'pi', '--config', extra], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /solo se admite 'models\.json'/);
+  });
+});
+
+describe('setup.sh: --credentials (criterio 3)', () => {
+  function credFile(name: string, body: string, mode = '600'): string {
+    const p = path.join(tmp, name);
+    fs.writeFileSync(p, body);
+    fs.chmodSync(p, parseInt(mode, 8));
+    return p;
+  }
+
+  it('exige fichero existente con permisos 0600', async () => {
+    const s = sandbox('cred-mode');
+    let r = await runSetup(['--agents', 'pi', '--credentials', path.join(tmp, 'no-existe.env')], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    const loose = credFile('loose.env', 'GH_TOKEN=x', '644');
+    r = await runSetup(['--agents', 'pi', '--credentials', loose], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /0600/);
+  });
+
+  it('envía GH_TOKEN a «gh auth login --with-token» por stdin y nunca loguea valores', async () => {
+    const stubs = path.join(tmp, 'stubs-gh');
+    fs.mkdirSync(stubs, { recursive: true });
+    const stdinFile = path.join(stubs, 'gh-stdin.txt');
+    const argvFile = path.join(stubs, 'gh-argv.txt');
+    fs.writeFileSync(
+      path.join(stubs, 'gh'),
+      `#!/bin/bash\ncat > "${stdinFile}"\nprintf '%s\\n' "$*" > "${argvFile}"\n`
+    );
+    fs.chmodSync(path.join(stubs, 'gh'), 0o755);
+    const creds = credFile('gh.env', 'GH_TOKEN=ghp_sup3rsecret0\n');
+    const s = sandbox('cred-gh');
+    const r = await runSetup(['--agents', 'pi', '--credentials', creds], {
+      env: s.env,
+      pathPrepend: stubs,
+    });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.strictEqual(fs.readFileSync(stdinFile, 'utf8'), 'ghp_sup3rsecret0');
+    assert.match(fs.readFileSync(argvFile, 'utf8'), /auth login --with-token/);
+    assert.ok(!fs.readFileSync(argvFile, 'utf8').includes('ghp_sup3rsecret0'), 'el token no debe ir por args');
+    assert.ok(!r.out.includes('ghp_sup3rsecret0'), 'el token no debe aparecer en el log');
+  });
+
+  it('escribe ficheros de credenciales 0600 para codex y claude', async () => {
+    const creds = credFile('agents.env', 'CODEX_TOKEN=sk-test_99\nCLAUDE_TOKEN=sk-ant-oat.test_1\n');
+    const s = sandbox('cred-agents');
+    const r = await runSetup(['--agents', 'codex,claude', '--credentials', creds], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    const authJson = path.join(s.home, '.codex', 'auth.json');
+    const credJson = path.join(s.home, '.claude', '.credentials.json');
+    assert.strictEqual(mode(authJson), '600');
+    assert.strictEqual(mode(credJson), '600');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(authJson, 'utf8')), { OPENAI_API_KEY: 'sk-test_99' });
+    const claude = JSON.parse(fs.readFileSync(credJson, 'utf8'));
+    assert.strictEqual(claude.claudeAiOauth.accessToken, 'sk-ant-oat.test_1');
+    assert.ok(!r.out.includes('sk-test_99') && !r.out.includes('sk-ant-oat'), 'sin valores en el log');
+    // el manifiesto refleja las credenciales horneadas
+    const manifest = fs.readFileSync(s.manifest, 'utf8');
+    assert.match(manifest, /agent=codex .*credentials=yes/);
+    assert.match(manifest, /agent=claude .*credentials=yes/);
+    assert.ok(!manifest.includes('sk-test_99'), 'el manifiesto no contiene el token');
+  });
+
+  it('rechaza claves de agentes sin fichero de credenciales soportado (D-C) y claves desconocidas', async () => {
+    const s = sandbox('cred-reject');
+    let creds = credFile('copilot.env', 'COPILOT_TOKEN=x\n');
+    let r = await runSetup(['--agents', 'copilot', '--credentials', creds], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /no tiene fichero de credenciales soportado/);
+    creds = credFile('agy.env', 'AGY_TOKEN=x\n');
+    r = await runSetup(['--agents', 'agy', '--credentials', creds], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    creds = credFile('oops.env', 'SOMETHING_ELSE=x\n');
+    r = await runSetup(['--agents', 'pi', '--credentials', creds], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /clave desconocida/);
+  });
+
+  it('rechaza credenciales de agentes no pedidos', async () => {
+    const s = sandbox('cred-guard');
+    const creds = credFile('mismatch.env', 'CODEX_TOKEN=sk-x\n');
+    const r = await runSetup(['--agents', 'pi', '--credentials', creds], { env: s.env });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /CODEX_TOKEN/);
+  });
+});
+
+describe('setup.sh: manifiesto e idempotencia (criterios 5 y 6)', () => {
+  it('escribe /opt/runner-agents con agente, versión y hash de config; dos veces no duplica', async () => {
+    const s = sandbox('manifest');
+    const fix = fullConfigFixtures('manifest-cfg');
+    fs.rmSync(path.join(fix, 'claude'), { recursive: true }); // solo se piden pi y codex
+    const args = ['--agents', 'pi,codex', '--config', fix];
+    let r = await runSetup(args, { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    r = await runSetup(args, { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    const manifest = fs.readFileSync(s.manifest, 'utf8');
+    const piLines = manifest.split('\n').filter((l) => l.startsWith('agent=pi '));
+    const codexLines = manifest.split('\n').filter((l) => l.startsWith('agent=codex '));
+    assert.strictEqual(piLines.length, 1, 'una sola línea por agente tras dos ejecuciones');
+    assert.strictEqual(codexLines.length, 1);
+    assert.match(piLines[0], new RegExp('version='));
+    const modelsPath = path.join(s.home, '.pi', 'agent', 'models.json');
+    const { createHash } = await import('node:crypto');
+    const sha = createHash('sha256').update(fs.readFileSync(modelsPath)).digest('hex');
+    assert.match(piLines[0], new RegExp(`config_sha256=${sha}`));
+    // sin --config, el hash es none
+    const s2 = sandbox('manifest-noconfig');
+    await runSetup(['--agents', 'pi'], { env: s2.env });
+    assert.match(fs.readFileSync(s2.manifest, 'utf8'), /agent=pi .*config_sha256=none/);
+  });
+});
