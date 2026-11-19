@@ -29,6 +29,18 @@ export interface PullRequest {
   created: boolean;
 }
 
+/** Plan bond-app-nuevo-ticket (P1): una issue asignada al dueño del token, para el diálogo. */
+export interface AssignedIssue {
+  url: string;
+  number: number;
+  owner: string;
+  repo: string;
+  title: string;
+  labels: string[];
+  ready: boolean;
+  updated_at: string;
+}
+
 export class GitHubClient {
   private fetchImpl: FetchLike;
   private apiBase: string;
@@ -123,6 +135,41 @@ export class GitHubClient {
   async remoteBranchExists(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
     const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`);
     return res.status === 200;
+  }
+
+  /**
+   * Plan bond-app-nuevo-ticket (P1, D2): open issues assigned to the token's owner, across
+   * repos. Pull requests ride the /issues endpoints and are dropped here; `ready` is the
+   * label and sorts first, then most recently updated. 401/403 read as a credential problem.
+   */
+  async listAssigned(token: string): Promise<AssignedIssue[]> {
+    const res = await this.call(token, 'GET', '/issues/assigned?state=open&per_page=100');
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`Failed to list assigned GitHub issues: ${msg}`, res.status);
+    }
+    const rows = Array.isArray(res.data) ? (res.data as Array<Record<string, unknown>>) : [];
+    const issues: AssignedIssue[] = [];
+    for (const row of rows) {
+      const url = String(row?.html_url ?? '');
+      const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)$/.exec(url);
+      if (!m) continue; // pull requests and anything not a plain issue URL
+      const labels = Array.isArray(row?.labels)
+        ? (row.labels as Array<unknown>).map((l) => String((l as { name?: string })?.name ?? l ?? '')).filter(Boolean)
+        : [];
+      issues.push({
+        url,
+        number: parseInt(m[3], 10),
+        owner: m[1],
+        repo: m[2],
+        title: String(row?.title ?? ''),
+        labels,
+        ready: labels.some((l) => l.toLowerCase() === 'ready'),
+        updated_at: String(row?.updated_at ?? ''),
+      });
+    }
+    issues.sort((a, b) => (Number(b.ready) - Number(a.ready)) || String(b.updated_at).localeCompare(String(a.updated_at)));
+    return issues;
   }
 
   /**

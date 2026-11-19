@@ -35,6 +35,20 @@ export function repoKey(url: string): string {
 }
 
 /**
+ * Plan bond-app-nuevo-ticket (D1): with a linked GitHub issue, the issue names the ticket
+ * (`gh-<owner>-<repo>-<n>`) so the ticket, its id and the branch `feat/<id>` trace the issue.
+ * Anything that is not a plain GitHub issue URL yields null (uuid id as before).
+ */
+export function issueTicketId(issueUrl?: string | null): string | null {
+  const url = String(issueUrl ?? '').trim();
+  const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)(?:[#?].*)?$/.exec(url);
+  if (!m) return null;
+  const slug = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+  const id = `gh-${slug(m[1])}-${slug(m[2])}-${m[3]}`.replace(/\.{2,}/g, '-');
+  return id.length <= 80 ? id : null;
+}
+
+/**
  * P5: a ticket is exactly one of: a single repo (`repo_url`), a list of repos (`repos`; two
  * or more make the run create a hub) or an existing hub (`hub_url`, optional `hub_base`).
  */
@@ -158,7 +172,13 @@ export class TicketRepository {
 
     const layout = normalizeLayout(input);
 
-    const id = input.id || `ticket-${randomUUID().slice(0, 8)}`;
+    // D1: the linked issue decides the id unless one is given explicitly; the same issue
+    // cannot back two tickets.
+    const derivedId = input.id ? null : issueTicketId(input.issue_url);
+    if (derivedId && this.db.prepare('SELECT 1 FROM tickets WHERE id = ?').get(derivedId)) {
+      throw new Error(`There is already a ticket for this issue: ${derivedId}`);
+    }
+    const id = input.id || derivedId || `ticket-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const baseBranch = layout.base_branch;
     const targetBranch = input.target_branch || `feat/${id}`;

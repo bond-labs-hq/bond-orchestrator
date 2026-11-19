@@ -13,6 +13,7 @@ import {
   PayloadTooLargeError,
 } from '../core/orchestrator.ts';
 import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
+import { GitHubApiError } from '../runner/github-client.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
 
@@ -150,6 +151,34 @@ export function createServer(orchestrator: Orchestrator): Server {
           }
           return;
         }
+      }
+
+      // Plan bond-app-nuevo-ticket (P1, D2): issues to link a new ticket to — the ones
+      // assigned to the user (GitHub session from Ajustes), open, `ready` first.
+      if (pathname === '/api/v1/issues/assigned' && method === 'GET') {
+        const provider = parsedUrl.searchParams.get('provider') || 'github';
+        if (provider !== 'github') {
+          sendJson(400, { error: `Unknown issue provider: ${provider}` });
+          return;
+        }
+        const ghToken = orchestrator.settingsRepo.getGitHubToken();
+        if (!ghToken) {
+          sendJson(409, { error: 'github_not_configured' });
+          return;
+        }
+        try {
+          const issues = await orchestrator.github.listAssigned(ghToken);
+          const summary = orchestrator.settingsRepo.getGitHubSummary();
+          sendJson(200, { ok: true, provider: 'github', login: summary.login ?? null, issues });
+        } catch (err: unknown) {
+          const status = err instanceof GitHubApiError ? err.status : 0;
+          if (status === 401 || status === 403 || status === 404) {
+            sendJson(409, { error: 'github_not_configured' });
+          } else {
+            sendJson(502, { error: 'github_api_error', detail: (err as Error).message });
+          }
+        }
+        return;
       }
 
       const ticketPreviewMatch = pathname.match(/^\/api\/v1\/tickets\/([^/]+)\/delete_preview$/);
