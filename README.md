@@ -36,13 +36,15 @@ sesión, «Iniciar sesión» abre una pestaña con `gh auth login --web`.
 
 **Estado de configuración (W-P1, wizard):** `GET /api/v1/setup` responde el agregado
 `{ complete, setup_done, agents_selected, agents: [{agent, configured}], github:
-{configured, login}, image: {present, agents?} }`: la selección de agentes y si el asistente
+{configured, login}, image: {present, agents?}, suggestions_model }`: la selección de
+agentes y si el asistente
 ya terminó (`setup_done`, solo se escribe con `PUT /api/v1/setup`), si cada agente del script
 de imagen (pi, claude, codex, copilot, agy — D-W3) tiene credencial, la sesión de gh y el
 estado de la imagen runner (`docker image inspect`; los agentes horneados salen del manifiesto
 `/opt/runner-agents` cuando existe). `complete` es gh con credencial + al menos un agente con
 credencial + imagen presente; se recalcula en cada llamada, sin reiniciar. `PUT /api/v1/setup`
-valida `agents_selected` (solo esos cinco; desconocido → 400) y `setup_done`; nunca viajan
+valida `agents_selected` (solo esos cinco; desconocido → 400), `setup_done` y
+`suggestions_model` (id de string o null, validación laxa); nunca viajan
 credenciales por aquí. El agregado no contiene secretos (D13).
 
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
@@ -55,6 +57,18 @@ imagen, no aceptada); al aceptarse, el paso enviará la selección. «Finalizar�
 `setup_done` y el asistente no vuelve a salir; Esc lo cierra sin perder nada (todo vive en el
 orquestador). Ajustes muestra la sección «Configuración» con los huecos concretos y el botón
 «Reabrir asistente» siempre visible (D-W2).
+
+**Modelos y sugerencias en el asistente (W-P4):** en el formulario de pi nadie teclea ids de
+modelos: «Cargar del provider» pide al orquestador hacer de proxy —`POST /setup/models
+{base_url, api_key?}` hace `GET {base}/models` con timeout, la clave solo viaja en el body de
+esa petición y no se registra ni se devuelve— y los ids salen como multiselector de
+checkboxes; solo los marcados entran en el models.json, y si la red falla la entrada manual
+sigue operativa. Entre los marcados se elige el de «sugerencias» (heurística estilo bond
+setup: gratis → nombre barato → primero, o «sin sugerencias» = null), que viaja con
+`PUT /setup { suggestions_model }`. El orquestador lo inyecta por run de pi como
+`~/.pi/agent/supi/config.json` junto al models.json (misma home del agente hub incluido); el
+paquete supi solo vendrá en la imagen con la P2 del plan de la imagen, pendiente: hasta entonces
+la elección se guarda y queda inactiva.
 
 **Fin del run y entrega (P7):** el run pasa de `running` a **Finished** cuando el agente
 termina con código 0, o por entrega explícita. El contenedor Docker y la sesión de herdr

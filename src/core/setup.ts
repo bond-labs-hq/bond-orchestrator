@@ -35,6 +35,8 @@ export interface SetupStateInputs {
   credentials: AgentCredentialSummary[];
   github: GitHubCredentialSummary;
   image: RunnerImageInfo;
+  /** W-P4: the suggestions model (supi) stored in the setup state; null = «sin sugerencias». */
+  suggestions_model?: string | null;
 }
 
 /**
@@ -61,5 +63,110 @@ export function buildSetupState(inputs: SetupStateInputs): SetupState {
       ...(inputs.github.login !== undefined ? { login: inputs.github.login } : {}),
     },
     image: inputs.image,
+    suggestions_model: inputs.suggestions_model ?? null,
   };
+}
+
+// --- W-P4: model list proxied from the provider -----------------------------------------
+
+/** Timeout of the provider GET {base}/models proxy (plan W-P4: ~5 s). */
+export const PROVIDER_MODELS_TIMEOUT_MS = 5000;
+
+/** Upper bound of ids returned by the proxy; a provider listing thousands gets the first ones. */
+export const PROVIDER_MODELS_MAX = 500;
+
+/** The proxy failed (bad base_url, unreachable provider, bad response). The message never
+ * carries the API key; the base URL is not echoed either (it may embed credentials). */
+export class ProviderModelsError extends Error {}
+
+const PROVIDER_URL_RE = /^(https?:\/\/)([^\s/@]+)(\/[^\s]*)?$/i;
+
+/**
+ * Same normalization the builder dialog uses (app/mods/bond-settings/pi-models.js):
+ * http(s) with host; no path (or "/") gets "/v1" — where Ollama, LM Studio, vLLM and
+ * friends serve —; a path is kept as entered, minus a trailing slash. Returns null if
+ * the text is not an http(s) URL.
+ */
+export function normalizeProviderBase(raw: string): string | null {
+  const url = String(raw ?? '').trim();
+  const m = PROVIDER_URL_RE.exec(url);
+  if (!m || !m[2]) return null;
+  const [, scheme, host, path] = m;
+  if (!path || path === '/') return `${scheme}${host}/v1`;
+  return url.endsWith('/') ? url.slice(0, -1) : url;
+}
+
+/**
+ * Sanitize a provider's /models answer into a deduped list of non-empty ids. Accepts the
+ * OpenAI-compatible shapes seen in the wild: {data:[{id}]}, {models:[{id|name}]}, or a
+ * bare array of strings/objects. Non-strings without id/name are dropped.
+ */
+export function sanitizeModelIds(doc: unknown): string[] {
+  const record = doc as Record<string, unknown> | null;
+  const arr = Array.isArray(doc)
+    ? doc
+    : Array.isArray(record?.data)
+      ? (record!.data as unknown[])
+      : Array.isArray(record?.models)
+        ? (record!.models as unknown[])
+        : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of arr) {
+    let id = '';
+    if (typeof item === 'string') id = item;
+    else if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>;
+      id = typeof rec.id === 'string' ? rec.id : typeof rec.name === 'string' ? rec.name : '';
+    }
+    id = id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= PROVIDER_MODELS_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * W-P4: ask an OpenAI-compatible provider for its model ids (GET {base}/models). The
+ * optional API key travels only as this request's Bearer header; it is never logged and
+ * never appears in an error message (the proxy runs in the orchestrator, so the browser
+ * never sees the key either). Throws ProviderModelsError with a short, safe message.
+ */
+export async function listProviderModels(opts: {
+  baseUrl: string;
+  apiKey?: string;
+  timeoutMs?: number;
+}): Promise<string[]> {
+  const base = normalizeProviderBase(opts.baseUrl);
+  if (!base) throw new ProviderModelsError("'base_url' must be an http(s) URL");
+  const timeoutMs = opts.timeoutMs ?? PROVIDER_MODELS_TIMEOUT_MS;
+  const key = opts.apiKey?.trim() ?? '';
+  let res: Response;
+  try {
+    res = await fetch(`${base}/models`, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        Accept: 'application/json',
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+    });
+  } catch (err) {
+    const name = (err as Error)?.name ?? '';
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      throw new ProviderModelsError('the provider timed out');
+    }
+    throw new ProviderModelsError('could not reach the provider');
+  }
+  if (!res.ok) throw new ProviderModelsError(`the provider answered HTTP ${res.status}`);
+  let doc: unknown;
+  try {
+    doc = await res.json();
+  } catch {
+    throw new ProviderModelsError('the provider answer was not JSON');
+  }
+  const models = sanitizeModelIds(doc);
+  if (models.length === 0) throw new ProviderModelsError('the provider returned no models');
+  return models;
 }

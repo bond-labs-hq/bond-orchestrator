@@ -12,7 +12,14 @@ import { SettingsRepository } from '../../src/db/settings-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
-import { buildSetupState, parseRunnerManifest } from '../../src/core/setup.ts';
+import {
+  buildSetupState,
+  parseRunnerManifest,
+  listProviderModels,
+  normalizeProviderBase,
+  sanitizeModelIds,
+  ProviderModelsError,
+} from '../../src/core/setup.ts';
 import { createServer } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
 import { SETUP_AGENTS, type RunnerImageInfo } from '../../src/types.ts';
@@ -170,13 +177,13 @@ describe('SettingsRepository setup store (app_settings)', () => {
   it('unset reads as no selection and setup_done false; only given fields change', () => {
     const db = initDatabase(':memory:');
     const repo = new SettingsRepository(db);
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [] });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [], suggestions_model: null });
 
     repo.saveSetupSelection({ agents_selected: ['pi', 'agy'] });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'] });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'], suggestions_model: null });
 
     repo.saveSetupSelection({ setup_done: true });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'] });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'], suggestions_model: null });
 
     repo.saveSetupSelection({ setup_done: false });
     assert.strictEqual(repo.getSetupSelection().setup_done, false);
@@ -184,6 +191,23 @@ describe('SettingsRepository setup store (app_settings)', () => {
     // a corrupted agents_selected reads as empty instead of throwing
     repo.setSetting('agents_selected', 'no-es-json');
     assert.deepStrictEqual(repo.getSetupSelection().agents_selected, []);
+  });
+
+  it('W-P4: suggestions_model stores a string or null and only changes when given', () => {
+    const db = initDatabase(':memory:');
+    const repo = new SettingsRepository(db);
+    repo.saveSetupSelection({ agents_selected: ['pi'] });
+
+    repo.saveSetupSelection({ suggestions_model: 'llama-3b-free' });
+    assert.strictEqual(repo.getSetupSelection().suggestions_model, 'llama-3b-free');
+    assert.deepStrictEqual(repo.getSetupSelection().agents_selected, ['pi']);
+
+    repo.saveSetupSelection({ suggestions_model: null }); // «sin sugerencias»
+    assert.strictEqual(repo.getSetupSelection().suggestions_model, null);
+
+    // a corrupted value reads as null instead of throwing; PUT overwrites it
+    repo.setSetting('suggestions_model', 'no-es-json');
+    assert.strictEqual(repo.getSetupSelection().suggestions_model, null);
   });
 });
 
@@ -279,5 +303,211 @@ describe('GET/PUT /api/v1/setup', () => {
     assert.strictEqual(status, 200);
     assert.strictEqual(body.setup_done, before.setup_done);
     assert.deepStrictEqual(body.agents_selected, before.agents_selected);
+  });
+
+  it('W-P4: PUT suggestions_model persists a string or null (lax: no provider check)', async () => {
+    const put = await req('/api/v1/setup', { method: 'PUT', body: { suggestions_model: 'llama-3b:free' } });
+    assert.strictEqual(put.status, 200);
+    assert.strictEqual(put.body.suggestions_model, 'llama-3b:free');
+    assert.strictEqual((await req('/api/v1/setup')).body.suggestions_model, 'llama-3b:free');
+
+    // «sin sugerencias» saves null; surrounding fields keep their value
+    const off = await req('/api/v1/setup', { method: 'PUT', body: { suggestions_model: null } });
+    assert.strictEqual(off.body.suggestions_model, null);
+
+    // empty string reads as «sin sugerencias»; a non-string is rejected without saving
+    assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { suggestions_model: '  ' } })).body.suggestions_model, null);
+    assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { suggestions_model: 42 } })).status, 400);
+    assert.strictEqual((await req('/api/v1/setup')).body.suggestions_model, null);
+  });
+});
+
+// --- W-P4: provider model list proxy and supi injection -----------------------------------
+
+/** Stub of an OpenAI-compatible /models endpoint; also records the Authorization seen. */
+function startStubProvider(): Promise<{ port: number; auth: Array<string | undefined>; close: () => Promise<void> }> {
+  return new Promise((resolve) => {
+    const auth: Array<string | undefined> = [];
+    const server = http.createServer((req, res) => {
+      auth.push(req.headers.authorization as string | undefined);
+      const path = req.url ?? '';
+      if (path === '/v1/models' || path === '/bare/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [{ id: ' llama-3b:free ' }, { id: 'gpt-4o' }, { id: 'llama-3b:free' }, 7, { id: '' }, { name: 'qwen-flash' }],
+          })
+        );
+      } else if (path === '/nojson/models') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('no soy JSON');
+      } else if (path === '/empty/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: [] }));
+      } else if (path === '/boom/models') {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+        res.end('kaput');
+      } else if (path === '/hang/models') {
+        // never answers: the timeout must fire
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve({
+        port,
+        auth,
+        close: () =>
+          new Promise<void>((r) => {
+            server.closeAllConnections?.();
+            server.close(() => r());
+          }),
+      });
+    });
+  });
+}
+
+describe('listProviderModels / normalizeProviderBase / sanitizeModelIds (W-P4)', () => {
+  let stub: Awaited<ReturnType<typeof startStubProvider>>;
+  before(async () => {
+    stub = await startStubProvider();
+  });
+  after(() => stub.close());
+
+  it('normalizeProviderBase mirrors the builder: /v1 suggested, trailing slash trimmed, non-http rejected', () => {
+    assert.strictEqual(normalizeProviderBase('http://192.168.1.20:11434'), 'http://192.168.1.20:11434/v1');
+    assert.strictEqual(normalizeProviderBase('https://api.example.com/'), 'https://api.example.com/v1');
+    assert.strictEqual(normalizeProviderBase('https://lan.local/custom/v1'), 'https://lan.local/custom/v1');
+    assert.strictEqual(normalizeProviderBase('ftp://nope'), null);
+    assert.strictEqual(normalizeProviderBase(''), null);
+  });
+
+  it('sanitizeModelIds: deduped non-empty ids from data[], models[] or a bare array', () => {
+    assert.deepStrictEqual(sanitizeModelIds({ data: [{ id: 'a' }, 'b', { name: 'c' }, 7, { id: ' ' }] }), ['a', 'b', 'c']);
+    assert.deepStrictEqual(sanitizeModelIds({ models: ['x', 'x', 'y'] }), ['x', 'y']);
+    assert.deepStrictEqual(sanitizeModelIds(['p', { id: 'q' }]), ['p', 'q']);
+    assert.deepStrictEqual(sanitizeModelIds(null), []);
+    assert.deepStrictEqual(sanitizeModelIds({}), []);
+  });
+
+  it('GET {base}/models with the key as Bearer header; ids sanitized (trimmed, deduped)', async () => {
+    const models = await listProviderModels({ baseUrl: `http://127.0.0.1:${stub.port}`, apiKey: ' sk-test ' });
+    assert.deepStrictEqual(models, ['llama-3b:free', 'gpt-4o', 'qwen-flash']);
+    assert.strictEqual(stub.auth.at(-1), 'Bearer sk-test');
+    await listProviderModels({ baseUrl: `http://127.0.0.1:${stub.port}/bare` });
+    assert.strictEqual(stub.auth.at(-1), undefined, 'without a key no Authorization header');
+  });
+
+  it('unreachable, timeout, non-JSON, HTTP error and empty answers all throw ProviderModelsError without echoing the key', async () => {
+    await assert.rejects(listProviderModels({ baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'sekret' }), (err: Error) =>
+      err instanceof ProviderModelsError && !err.message.includes('sekret'));
+    await assert.rejects(
+      listProviderModels({ baseUrl: `http://127.0.0.1:${stub.port}/hang`, timeoutMs: 150 }),
+      (err: Error) => err instanceof ProviderModelsError && /timed out/.test(err.message)
+    );
+    await assert.rejects(listProviderModels({ baseUrl: `http://127.0.0.1:${stub.port}/boom` }), ProviderModelsError);
+    await assert.rejects(listProviderModels({ baseUrl: `http://127.0.0.1:${stub.port}/nojson` }), /not JSON/);
+    await assert.rejects(listProviderModels({ baseUrl: `http://127.0.0.1:${stub.port}/empty` }), /no models/);
+    await assert.rejects(listProviderModels({ baseUrl: 'no-es-url' }), /base_url/);
+  });
+});
+
+describe('POST /api/v1/setup/models', () => {
+  let h: Harness;
+  let port: number;
+  let req: ReturnType<typeof makeRequest>;
+  let stub: Awaited<ReturnType<typeof startStubProvider>>;
+
+  before(async () => {
+    const started = await start((h = makeHarness()));
+    port = started.port;
+    req = makeRequest(h, port);
+    stub = await startStubProvider();
+  });
+
+  after(async () => {
+    await stub.close();
+    await new Promise<void>((resolve) => h.server.close(() => resolve()));
+    fs.rmSync(h.tempDir, { recursive: true, force: true });
+  });
+
+  it('requires the bearer token like every endpoint (N6)', async () => {
+    const { status } = await req('/api/v1/setup/models', { method: 'POST', body: { base_url: 'http://127.0.0.1:9/v1' }, token: null });
+    assert.strictEqual(status, 401);
+  });
+
+  it('bad base_url is a 400 before touching the network', async () => {
+    assert.strictEqual((await req('/api/v1/setup/models', { method: 'POST', body: {} })).status, 400);
+    assert.strictEqual((await req('/api/v1/setup/models', { method: 'POST', body: { base_url: 'ftp://x/v1' } })).status, 400);
+    assert.strictEqual((await req('/api/v1/setup/models', { method: 'POST', body: { base_url: 42 } })).status, 400);
+  });
+
+  it('criterio 1: reachable provider → { models } sanitized; the key reaches the provider, never the response', async () => {
+    const { status, body } = await req('/api/v1/setup/models', {
+      method: 'POST',
+      body: { base_url: `http://127.0.0.1:${stub.port}/v1`, api_key: 'sk-never-log' },
+    });
+    assert.strictEqual(status, 200);
+    assert.deepStrictEqual(body.models, ['llama-3b:free', 'gpt-4o', 'qwen-flash']);
+    assert.ok(!JSON.stringify(body).includes('sk-never-log'), 'the key never comes back');
+    assert.ok(stub.auth.includes('Bearer sk-never-log'), 'the provider got the key as Bearer');
+  });
+
+  it('unreachable or broken provider → 502 with a short message, no key echo (manual entry keeps working)', async () => {
+    const res = await req('/api/v1/setup/models', { method: 'POST', body: { base_url: 'http://127.0.0.1:9/v1', api_key: 'sk-quiet' } });
+    assert.strictEqual(res.status, 502);
+    assert.ok(typeof res.body.error === 'string' && res.body.error.length > 0);
+    assert.ok(!JSON.stringify(res.body).includes('sk-quiet'));
+    const boom = await req('/api/v1/setup/models', { method: 'POST', body: { base_url: `http://127.0.0.1:${stub.port}/boom` } });
+    assert.strictEqual(boom.status, 502);
+  });
+});
+
+describe('supi suggestions config injected per run (W-P4)', () => {
+  it('writes ~/.pi/agent/supi/config.json with the stored model, next to models.json and honoring home', async () => {
+    const h = makeHarness();
+    try {
+      h.settingsRepo.setCredential('pi', '{"providers":{"lan":{}}');
+      h.settingsRepo.saveSetupSelection({ suggestions_model: 'llama-3b:free' });
+      const calls: Array<{ command: string[]; input: string }> = [];
+      (h.orchestrator.dockerClient as unknown as Record<string, unknown>).injectStdin = async (
+        _c: string,
+        command: string[],
+        input: string
+      ) => {
+        calls.push({ command, input });
+        return { stdout: '', stderr: '', exitCode: 0 };
+      };
+
+      const written = await h.orchestrator.injectCredentials('ctr', ['pi']);
+      const models = calls.find((c) => c.command.some((x) => x.endsWith('.pi/agent/models.json')));
+      const supi = calls.find((c) => c.command.some((x) => x.endsWith('.pi/agent/supi/config.json')));
+      assert.ok(models, 'models.json still written as before');
+      assert.ok(supi, 'supi config written when a suggestions model is stored');
+      assert.strictEqual(JSON.parse(supi!.input).promptSuggestions.model, 'llama-3b:free');
+      assert.ok(written.some((p) => p.endsWith('/.pi/agent/supi/config.json')));
+
+      // «sin sugerencias» (null) writes nothing beyond the credential itself.
+      calls.length = 0;
+      h.settingsRepo.saveSetupSelection({ suggestions_model: null });
+      await h.orchestrator.injectCredentials('ctr', ['pi']);
+      assert.ok(!calls.some((c) => c.command.join(' ').includes('supi')), 'no supi config with null');
+
+      // A stored model only matters for runs that involve pi.
+      calls.length = 0;
+      h.settingsRepo.saveSetupSelection({ suggestions_model: 'm' });
+      await h.orchestrator.injectCredentials('ctr', ['claude']);
+      assert.strictEqual(calls.length, 0, 'claude-only run injects nothing (no credential, no supi)');
+
+      // the hub agent's throwaway home gets its own copy next to its models.json.
+      calls.length = 0;
+      await h.orchestrator.injectCredentials('ctr', ['pi'], '/tmp/hub-home');
+      assert.ok(calls.some((c) => c.command.includes('/tmp/hub-home/.pi/agent/supi/config.json')));
+    } finally {
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
   });
 });

@@ -902,6 +902,73 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(src.includes('«modelo local / OpenAI-compatible» (nombre, URL, clave opcional y modelos)'), 'pista del paso 2');
   });
 
+  it('wizard W-P4: multiselector de modelos cargado del provider y modelo de sugerencias (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const checkSpec = (dir: string) =>
+      execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 60_000,
+      });
+    const settings = (name: string, replacements: Array<[string, string]>) => {
+      const dir = path.join(scratch, `bond-settings-${name}`);
+      fs.cpSync(path.join(modsDir, 'bond-settings'), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      let src = fs.readFileSync(main, 'utf8');
+      src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'credential', overlay: 'o1', agent: 'pi', provider: 'lan' })}; }\n`;
+      for (const [find, replace] of replacements) {
+        assert.ok(src.includes(find), `bond-settings ${name}: '${find}' found`);
+        src = src.replace(find, replace);
+      }
+      fs.writeFileSync(main, src);
+      return dir;
+    };
+    // Lista del provider fijada y dos modelos marcados (el textarea es la fuente de
+    // verdad de lo marcado; el valor entra por el TextareaState inicial).
+    const LIST: [string, string] = ['this.piModelList = null; // ids loaded', 'this.piModelList = ["gpt-4o", "llama-3b:free", "qwen-flash", "otro modelo raro"]; //'];
+    const CHECKED: [string, string] = ['TextareaState.new({ placeholder: "un id por línea; p. ej. qwen2.5-coder:7b" })', 'TextareaState.new({ placeholder: "x", value: "gpt-4o\\nllama-3b:free" })'];
+
+    // 1. Criterios 1 y 2: lista con checkboxes (marcados = textarea), estado cargando, y
+    //    con fallo de red aviso + entrada manual sigue operativa.
+    const loaded = checkSpec(settings('wp4-loaded', [LIST, CHECKED]));
+    assert.match(loaded, /check passed/);
+    assert.ok(loaded.includes('Cargar del provider'), 'botón de listar (proxy POST /setup/models)');
+    assert.ok(loaded.includes('pi-model-gpt-4o') && loaded.includes('pi-model-llama-3b_free') && loaded.includes('pi-model-otro_modelo_raro'), 'filas por modelo (id saneado)');
+    assert.ok(loaded.includes('[x]') && loaded.includes('[ ]'), 'checkboxes: marcados y sin marcar');
+    assert.ok(loaded.includes('solo esos entran en el models.json'), 'criterio 2 a la vista');
+
+    const loading = checkSpec(settings('wp4-loading', [['this.piListBusy = false;', 'this.piListBusy = true; //']]));
+    assert.match(loading, /check passed/);
+    assert.ok(loading.includes('Cargando modelos…'), 'estado cargando');
+
+    const failed = checkSpec(settings('wp4-error', [['this.piListError = null;', 'this.piListError = "No se pudieron listar los modelos (could not reach the provider). Puedes escribirlos a mano arriba."; //']]));
+    assert.match(failed, /check passed/);
+    assert.ok(failed.includes('Puedes escribirlos a mano arriba'), 'criterio 1: aviso con la red');
+    assert.ok(failed.includes('MODELOS (IDS, UNO POR LÍNEA)'), 'la entrada manual sigue en pantalla');
+
+    // 2. Sugerencias: se elige solo entre los marcados; la heurística propone el gratis
+    //    («llama-3b:free» gana a «gpt-4o») y «sin sugerencias» está siempre.
+    assert.ok(loaded.includes('MODELO PARA SUGERENCIAS') && loaded.includes('pi-sug-gpt-4o') && loaded.includes('pi-sug-llama-3b_free') && loaded.includes('pi-sug-none'), 'selector entre los marcados');
+    assert.ok(loaded.includes('llama-3b:free · sugerido'), 'criterio 3: la heurística propone el pequeño/gratis');
+    assert.ok(loaded.includes('sin sugerencias'), 'opción «sin sugerencias» (guarda null)');
+    assert.ok(loaded.includes('P2 del plan de la imagen, pendiente'), 'aviso: supi aún no está en la imagen');
+    const nothingChecked = checkSpec(settings('wp4-nothing', [LIST]));
+    assert.match(nothingChecked, /check passed/);
+    assert.ok(!nothingChecked.includes('MODELO PARA SUGERENCIAS'), 'sin marcados no hay selector de sugerencias');
+
+    // 3. Contrato con el orquestador: la lista va al proxy con la clave solo en el body
+    //    de esa petición, y la elección viaja en PUT /setup { suggestions_model }.
+    const src = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
+    assert.match(src, /const body = \{ base_url: url \};\n\s*const key = this\.piKey\.value\(\)\.trim\(\);\n\s*if \(key\) body\.api_key = key;/, 'la key solo viaja en la petición de listado');
+    assert.match(src, /await api\("\/setup\/models", \{ method: "POST", body \}\)/);
+    assert.match(src, /api\("\/setup", \{ method: "PUT", body: \{ suggestions_model: this\.currentSuggest\(\) \} \}\)/, 'la elección viaja en PUT /setup');
+    // «Renovar» sin tocar el selector no borra la elección guardada.
+    assert.match(src, /this\.checkedModels\(\)\.length > 0 \|\| this\.piSuggest !== undefined/);
+  });
+
   it('herdr-app check passes for bond-titlebar with window buttons drawn (Linux/Windows, maximized or not)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     for (const maximized of [false, true]) {
       const dir = path.join(scratch, `bond-titlebar-${maximized}`);

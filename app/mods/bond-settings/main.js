@@ -14,6 +14,14 @@
 // builds the models.json itself (pi-models.js); the full-JSON paste stays as «modo
 // avanzado», and any pasted JSON is parsed before saving.
 //
+// W-P4: nobody types model ids. With a base URL, «Cargar del provider» asks the
+// orchestrator to proxy GET {base}/models (POST /setup/models — the key never goes to
+// the log) and the ids arrive as a checkbox list; if the network fails the textarea
+// stays the way in. Among the checked ones one model is picked «para sugerencias»
+// (heuristic free → cheap → first, or «sin sugerencias»); the choice is saved with
+// PUT /setup { suggestions_model } and the orchestrator injects it per run as
+// ~/.pi/agent/supi/config.json next to the models.json.
+//
 // Props: none (the panel), or { view: "credential", agent, provider } /
 // { view: "rebuild" } / { view: "wizard", step } when this mod is opened as a
 // dialog or overlay by itself or by bond-board.
@@ -22,9 +30,12 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui
 import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
 import { api } from "./api.js";
 import { UI } from "./brand.js";
-import { buildPiModelsDoc, validateConfigJson } from "./pi-models.js";
+import { buildPiModelsDoc, validateConfigJson, normalizeBaseUrl, parseModelIds, suggestSuggestionModel, toggleModelLine } from "./pi-models.js";
 
 const RELOAD_KEY = "bond.settings.reload";
+
+/** DOM-safe id fragment for a provider model id (they carry :, / and spaces). */
+const slug = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
 
 export default class BondSettings extends View {
   init(_props, cx) {
@@ -44,6 +55,23 @@ export default class BondSettings extends View {
       this.piKey = InputState.new({ placeholder: "vacío si el endpoint no la pide" });
       this.piModels = TextareaState.new({ placeholder: "un id por línea; p. ej. qwen2.5-coder:7b" });
       this.piModels.set_rows(4);
+      // W-P4: the model multiselector. The textarea stays the source of truth of the
+      // checked ids (criterion 2: only the marked models reach models.json); «Cargar del
+      // provider» fills the list through the orchestrator's proxy.
+      this.piModelList = null; // ids loaded from the provider
+      this.piListBusy = false;
+      this.piListError = null; // network problems: aviso, and manual entry stays open
+      this.piSuggest = undefined; // undefined = untouched (the heuristic proposes); "" = «sin sugerencias»
+      this.piSavedSuggestions = null; // suggestions_model as the orchestrator has it (GET /setup)
+      cx.spawn(async (cx) => {
+        try {
+          const s = await api("/setup");
+          if (typeof s?.suggestions_model === "string") this.piSavedSuggestions = s.suggestions_model;
+          cx.notify();
+        } catch {
+          /* orchestrator unreachable: the form works without the saved choice */
+        }
+      });
       this.provider = InputState.new({ placeholder: "proveedor (opcional)", value: p.provider ?? "" });
       this.config = TextareaState.new({ placeholder: "config JSON del agente: sustituye a la anterior" });
       this.config.set_rows(8);
@@ -239,6 +267,16 @@ export default class BondSettings extends View {
           method: "PUT",
           body: { config_json: configJson, provider },
         });
+        // W-P4: the suggestions model travels in PUT /setup next to the credential. It
+        // is only sent when there is something to say (checked models or an explicit
+        // pick), so «Renovar» without touching the selector never erases the stored one.
+        if (this.isPi && !this.advanced && (this.checkedModels().length > 0 || this.piSuggest !== undefined)) {
+          try {
+            await api("/setup", { method: "PUT", body: { suggestions_model: this.currentSuggest() } });
+          } catch (e) {
+            notify({ title: "Credencial guardada, pero no el modelo de sugerencias", body: String(e?.message ?? e), level: "warning" });
+          }
+        }
         notify({ title: `Credencial de ${p.agent} guardada`, level: "success" });
         setShared(RELOAD_KEY, Date.now());
         closeOverlay(p.overlay);
@@ -248,6 +286,65 @@ export default class BondSettings extends View {
         cx.notify();
       }
     });
+  }
+
+  // ---- W-P4: model multiselector and suggestions pick (pi dialog) -----------------------
+
+  /** The checked model ids: the textarea lines, same list the builder will serialize. */
+  checkedModels() {
+    return parseModelIds(this.piModels.value());
+  }
+
+  /** Current suggestions pick: the explicit one, else the saved one if still checked,
+   * else the heuristic proposal (free → cheap → first) over the checked models. */
+  currentSuggest() {
+    if (this.piSuggest !== undefined) return this.piSuggest || null;
+    const checked = this.checkedModels();
+    if (this.piSavedSuggestions && checked.includes(this.piSavedSuggestions)) return this.piSavedSuggestions;
+    return suggestSuggestionModel(checked);
+  }
+
+  // Ask the orchestrator to proxy GET {base}/models (POST /setup/models). The provider
+  // is never reached from here directly, and a failure is only an aviso: the textarea
+  // stays the manual way in (criterion 1).
+  loadPiModels(cx) {
+    if (this.piListBusy) return;
+    const url = normalizeBaseUrl(this.piUrl.value());
+    if (!url) {
+      this.piListError = "Pon antes una base URL http(s) válida.";
+      cx.notify();
+      return;
+    }
+    this.piListBusy = true;
+    this.piListError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const body = { base_url: url };
+        const key = this.piKey.value().trim();
+        if (key) body.api_key = key; // only in this request's body; never logged
+        const res = await api("/setup/models", { method: "POST", body });
+        this.piModelList = Array.isArray(res?.models) ? res.models : [];
+        if (this.piModelList.length === 0) this.piListError = "El provider no devolvió modelos: escríbelos a mano.";
+      } catch (e) {
+        this.piListError = `No se pudieron listar los modelos (${String(e?.message ?? e)}). Puedes escribirlos a mano arriba.`;
+        this.piModelList = null;
+      } finally {
+        this.piListBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // A checkbox adds or removes the id's line in the textarea (source of truth).
+  togglePiModel(cx, id) {
+    this.piModels.set_value(toggleModelLine(this.piModels.value(), id));
+    cx.notify();
+  }
+
+  setPiSuggest(cx, id) {
+    this.piSuggest = id ?? "";
+    cx.notify();
   }
 
   rebuild(cx) {
@@ -535,7 +632,7 @@ export default class BondSettings extends View {
       });
       return v_flex().gap(6)
         .child(div().text_size(11.5).text_color(t.muted).child("Inicia sesión con cada agente y pega aquí su config (D7). Hace falta al menos un agente con credencial para poder finalizar."))
-        .child(div().text_size(11).text_color(t.dim).child("pi no necesita escribir JSON: «Iniciar» abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional y modelos); la config completa se sigue pudiendo pegar en «modo avanzado»."))
+        .child(div().text_size(11).text_color(t.dim).child("pi no necesita escribir JSON: «Iniciar» abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional y modelos); «Cargar del provider» lista los modelos para marcarlos con checkboxes y entre ellos se elige el de sugerencias. El paquete supi aún no está en la imagen del runner (P2 del plan de la imagen, pendiente): la elección se guarda y queda inactiva hasta que lo incluya. La config completa se sigue pudiendo pegar en «modo avanzado»."))
         .when(rows.length === 0, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child("No hay agentes elegidos: vuelve atrás y elige al menos uno.")))
         .children(rows)
         .when(!this.anyCredential(), (el) => el.child(div().text_size(11).text_color(t.blocked).child("Finalizar exige al menos un agente con credencial.")));
@@ -599,7 +696,7 @@ export default class BondSettings extends View {
       ]);
     }
     return this.renderDialog("Credencial de pi · modelo local / OpenAI-compatible", [
-      div().text_size(11.5).text_color(t.dim).child("Pi se conecta a un endpoint compatible (Ollama, LM Studio, vLLM, una LAN…). El wizard monta el models.json por ti; no se comprueba la red: se guarda tal cual."),
+      div().text_size(11.5).text_color(t.dim).child("Pi se conecta a un endpoint compatible (Ollama, LM Studio, vLLM, una LAN…). El wizard monta el models.json por ti; no se comprueba la red: se guarda tal cual. La lista de modelos solo se pide al pulsar «Cargar del provider»."),
       label("NOMBRE DEL PROVIDER"),
       input(this.piName),
       label("BASE URL"),
@@ -609,6 +706,30 @@ export default class BondSettings extends View {
       input(this.piKey),
       label("MODELOS (IDS, UNO POR LÍNEA)"),
       Textarea.new(this.piModels).h(88).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
+      h_flex().gap(6).items_center()
+        .child(this.button("pi-load-models", this.piListBusy ? "Cargando modelos…" : "Cargar del provider", false, (cx) => this.loadPiModels(cx)))
+        .when(Boolean(this.piModelList), (el) => el.child(div().text_size(11).text_color(t.dim)
+          .child(`${this.piModelList.length} del provider: marca los que vayas a usar; solo esos entran en el models.json.`))),
+      // Criterio 1: con URL inalcanzable, aviso; la entrada manual sigue operativa arriba.
+      ...(this.piListError
+        ? [div().id("pi-list-error").text_size(11).text_color(t.blocked).child(this.piListError)]
+        : []),
+      // Cargada la lista, multiselector de checkboxes: marcar añade/quita la línea del
+      // textarea, que es lo que luego serializa el builder (criterio 2).
+      ...(this.piModelList
+        ? this.piModelList.map((id) => {
+            const on = this.checkedModels().includes(id);
+            return h_flex().id(`pi-model-${slug(id)}`).gap(8).items_center().px(4).py(2).rounded(UI.radius).cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => this.togglePiModel(cx, id))
+              .child(div().w(34).text_size(UI.text.body).text_color(on ? t.working : t.dim).child(on ? "[x]" : "[ ]"))
+              .child(div().flex_1().text_size(UI.text.small).text_color(t.foreground).truncate().child(id));
+          })
+        : []),
+      // Elegir «para sugerencias» solo entre los marcados (heurística free → barato →
+      // primero, o «sin sugerencias»). La elección viaja en PUT /setup y el orquestador
+      // la inyecta por run como ~/.pi/agent/supi/config.json.
+      ...(this.checkedModels().length > 0 ? [this.piSuggestionsArea()] : []),
     ], [
       this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
       this.button("cred-mode", "Modo avanzado: pegar JSON", false, (cx) => this.toggleMode(cx)),
@@ -620,6 +741,28 @@ export default class BondSettings extends View {
     this.advanced = !this.advanced;
     this.error = null;
     cx.notify();
+  }
+
+  /** W-P4: «para sugerencias» se elige solo entre los marcados; la heurística propone
+   * cuando nadie ha tocado todavía, y «sin sugerencias» guarda null. */
+  piSuggestionsArea() {
+    const t = theme();
+    const cur = this.currentSuggest();
+    const row = (domId, value, text) => {
+      const on = cur === value;
+      return h_flex().id(domId).gap(8).items_center().px(4).py(2).rounded(UI.radius).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.setPiSuggest(cx, value))
+        .child(div().w(34).text_size(UI.text.body).text_color(on ? t.working : t.dim).child(on ? "[•]" : "[ ]"))
+        .child(div().flex_1().text_size(UI.text.small).text_color(t.foreground).truncate().child(text));
+    };
+    return v_flex().gap(2)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child("MODELO PARA SUGERENCIAS"))
+      .children(this.checkedModels().map((id) =>
+        row(`pi-sug-${slug(id)}`, id, id + (this.piSuggest === undefined && cur === id ? " · sugerido" : ""))))
+      .child(row("pi-sug-none", null, "sin sugerencias"))
+      .child(div().text_size(11).text_color(t.dim)
+        .child("Lo usa el paquete supi dentro del contenedor. Mientras la imagen del runner no lo incluya (P2 del plan de la imagen, pendiente), la elección se guarda y queda inactiva."));
   }
 
   render() {

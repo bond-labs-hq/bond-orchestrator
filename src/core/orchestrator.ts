@@ -269,7 +269,8 @@ export class Orchestrator {
    */
   async injectCredentials(containerName: string, agents: string[], home = '/home/runner'): Promise<string[]> {
     const written: string[] = [];
-    for (const agent of new Set(agents)) {
+    const wanted = new Set(agents);
+    for (const agent of wanted) {
       const credential = this.settingsRepo.getCredential(agent);
       if (!credential) continue;
       const destPath = home + this.getAgentConfigPath(agent).slice('/home/runner'.length);
@@ -283,6 +284,26 @@ export class Orchestrator {
         throw new Error(`Agent credential injection failed with code ${credRes.exitCode}: ${credRes.stderr}`);
       }
       written.push(destPath);
+    }
+    // W-P4: prompt-suggestions config for supi, written next to pi's models.json when a
+    // suggestions model is stored (null = «sin sugerencias» writes nothing). The supi
+    // package itself comes with the runner image (image plan P2); until then the file is
+    // simply inert, so this never depends on the image's contents.
+    if (wanted.has('pi')) {
+      const model = this.settingsRepo.getSetupSelection().suggestions_model;
+      if (model) {
+        const destPath = `${home}/.pi/agent/supi/config.json`;
+        const res = await this.dockerClient.injectStdin(
+          containerName,
+          ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', destPath],
+          JSON.stringify({ promptSuggestions: { model } }, null, 2),
+          'runner'
+        );
+        if (res.exitCode !== 0) {
+          throw new Error(`Supi suggestions config failed with code ${res.exitCode}: ${res.stderr}`);
+        }
+        written.push(destPath);
+      }
     }
     return written;
   }
@@ -3238,11 +3259,16 @@ fi
       credentials: this.settingsRepo.listSummaries(),
       github: this.settingsRepo.getGitHubSummary(),
       image,
+      suggestions_model: selection.suggestions_model,
     });
   }
 
   /** W-P1: persists the wizard's selection; only the given fields change (validated by the API). */
-  saveSetup(selection: { agents_selected?: string[]; setup_done?: boolean }): void {
+  saveSetup(selection: {
+    agents_selected?: string[];
+    setup_done?: boolean;
+    suggestions_model?: string | null;
+  }): void {
     this.settingsRepo.saveSetupSelection(selection);
   }
 

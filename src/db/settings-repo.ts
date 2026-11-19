@@ -145,7 +145,7 @@ export class SettingsRepository {
   }
 
   /** The stored wizard state; unset means nothing selected and the wizard has not run. */
-  getSetupSelection(): { setup_done: boolean; agents_selected: string[] } {
+  getSetupSelection(): { setup_done: boolean; agents_selected: string[]; suggestions_model: string | null } {
     const setupDone = this.getSetting('setup_done') === 'true';
     let agentsSelected: string[] = [];
     const raw = this.getSetting('agents_selected');
@@ -157,16 +157,35 @@ export class SettingsRepository {
         // a corrupted value reads as "nothing selected"; PUT overwrites it.
       }
     }
-    return { setup_done: setupDone, agents_selected: agentsSelected };
+    // W-P4: the supi suggestions model; anything unreadable reads as «sin sugerencias».
+    let suggestionsModel: string | null = null;
+    const rawSug = this.getSetting('suggestions_model');
+    if (rawSug !== null) {
+      try {
+        const parsed = JSON.parse(rawSug);
+        if (typeof parsed === 'string' && parsed) suggestionsModel = parsed;
+      } catch {
+        // corrupt: same as unset; PUT overwrites it.
+      }
+    }
+    return { setup_done: setupDone, agents_selected: agentsSelected, suggestions_model: suggestionsModel };
   }
 
   /** Persists only the fields given (setup_done only via an explicit write, W-P1). */
-  saveSetupSelection(selection: { agents_selected?: string[]; setup_done?: boolean }): void {
+  saveSetupSelection(selection: {
+    agents_selected?: string[];
+    setup_done?: boolean;
+    suggestions_model?: string | null;
+  }): void {
     if (selection.agents_selected !== undefined) {
       this.setSetting('agents_selected', JSON.stringify(selection.agents_selected));
     }
     if (selection.setup_done !== undefined) {
       this.setSetting('setup_done', selection.setup_done ? 'true' : 'false');
+    }
+    if (selection.suggestions_model !== undefined) {
+      // stored as JSON so null and a string id are told apart; null = «sin sugerencias».
+      this.setSetting('suggestions_model', JSON.stringify(selection.suggestions_model));
     }
   }
 }

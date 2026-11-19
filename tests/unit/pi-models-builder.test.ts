@@ -10,7 +10,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 // @ts-expect-error plain JS mod
-import { buildPiModelsDoc, normalizeBaseUrl, parseModelIds, validateConfigJson } from '../../app/mods/bond-settings/pi-models.js';
+import { buildPiModelsDoc, normalizeBaseUrl, parseModelIds, validateConfigJson, suggestSuggestionModel, toggleModelLine } from '../../app/mods/bond-settings/pi-models.js';
 
 /** Fields pi's schema requires of a non-builtin provider and its models; throws otherwise. */
 function assertMatchesPiSchema(doc: any, name: string) {
@@ -96,5 +96,30 @@ describe('pi provider builder (W-P3)', () => {
     assert.strictEqual(validateConfigJson('[1, 2]'), null);
     assert.match(validateConfigJson('{no es json'), /JSON no válido/);
     assert.match(validateConfigJson(''), /JSON no válido/);
+  });
+});
+
+// W-P4: la heurística de sugerencias (estilo bond setup) y el marcado de la lista
+// cargada del provider, puros como el resto del builder.
+describe('suggestions heuristic and model checkboxes (W-P4)', () => {
+  it('criterio 3: gratis primero, luego nombre barato, si no el primero; vacía → null', () => {
+    // «free» gana aunque haya un barato más adelante (OpenRouter marca los gratis con :free).
+    assert.strictEqual(suggestSuggestionModel(['gpt-4o', 'llama-3b:free', 'qwen-flash']), 'llama-3b:free');
+    // sin gratis: el primero cuyo nombre delate un modelo ligero (flash/mini/small/nano/0.6b…).
+    assert.strictEqual(suggestSuggestionModel(['gpt-4o', 'qwen-flash', 'llama-mini']), 'qwen-flash');
+    assert.strictEqual(suggestSuggestionModel(['gpt-4o', 'phi-3-mini', 'zephyr']), 'phi-3-mini');
+    // sin gratis ni barato: el primero, tal cual.
+    assert.strictEqual(suggestSuggestionModel(['gpt-4o', 'mistral-large']), 'gpt-4o');
+    assert.strictEqual(suggestSuggestionModel([]), null);
+    assert.strictEqual(suggestSuggestionModel(null), null);
+  });
+
+  it('toggleModelLine: marcar añade la línea, desmarcar la quita; el textarea sigue siendo la fuente de verdad', () => {
+    assert.strictEqual(toggleModelLine('a\nb', 'c'), 'a\nb\nc');
+    assert.strictEqual(toggleModelLine('a\nb', 'a'), 'b');
+    assert.strictEqual(toggleModelLine('', 'a'), 'a');
+    assert.strictEqual(toggleModelLine('a', 'a'), '');
+    assert.strictEqual(toggleModelLine('a\nb\nb', 'c'), 'a\nb\nc'); // deduplica al pasar por parseModelIds
+    assert.strictEqual(toggleModelLine('a', '  '), 'a'); // id vacío no hace nada
   });
 });

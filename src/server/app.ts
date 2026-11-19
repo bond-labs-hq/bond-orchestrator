@@ -14,6 +14,7 @@ import {
 } from '../core/orchestrator.ts';
 import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubApiError } from '../runner/github-client.ts';
+import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, isSetupAgent, SETUP_AGENTS, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
 
@@ -658,7 +659,11 @@ export function createServer(orchestrator: Orchestrator): Server {
         }
         if (method === 'PUT') {
           const body = await readJson();
-          const selection: { agents_selected?: string[]; setup_done?: boolean } = {};
+          const selection: {
+            agents_selected?: string[];
+            setup_done?: boolean;
+            suggestions_model?: string | null;
+          } = {};
           if (body.agents_selected !== undefined) {
             const sel: unknown = body.agents_selected;
             if (!Array.isArray(sel) || sel.some((a) => typeof a !== 'string' || !isSetupAgent(a))) {
@@ -676,10 +681,46 @@ export function createServer(orchestrator: Orchestrator): Server {
             }
             selection.setup_done = body.setup_done;
           }
+          if (body.suggestions_model !== undefined) {
+            // W-P4: loose validation (the plan's contract): a string id or null; whether
+            // the model still exists in the provider is not checked — a later PUT or run
+            // simply stops using it. '' reads as «sin sugerencias».
+            const v = body.suggestions_model;
+            if (v === null) selection.suggestions_model = null;
+            else if (typeof v === 'string') selection.suggestions_model = v.trim() || null;
+            else {
+              sendJson(400, { error: "'suggestions_model' must be a string or null" });
+              return;
+            }
+          }
           orchestrator.saveSetup(selection);
           sendJson(200, await orchestrator.getSetupState());
           return;
         }
+      }
+
+      // W-P4: model list of an OpenAI-compatible provider, proxied by the orchestrator
+      // (the browser never talks to the provider and the API key never goes to the log).
+      if (pathname === '/api/v1/setup/models' && method === 'POST') {
+        const body = await readJson(16 * 1024);
+        const baseUrl = typeof body.base_url === 'string' ? body.base_url.trim() : '';
+        if (!baseUrl || !normalizeProviderBase(baseUrl)) {
+          sendJson(400, { error: "'base_url' must be an http(s) URL" });
+          return;
+        }
+        const apiKey = typeof body.api_key === 'string' && body.api_key.trim() ? body.api_key.trim() : undefined;
+        try {
+          const models = await listProviderModels({ baseUrl, apiKey });
+          sendJson(200, { models });
+        } catch (err) {
+          // ProviderModelsError messages carry neither the key nor the URL.
+          if (err instanceof ProviderModelsError) {
+            sendJson(502, { error: err.message });
+          } else {
+            sendJson(502, { error: 'could not list the provider models' });
+          }
+        }
+        return;
       }
 
       // P2 criterion 7 (D7): rebuild the runner image without touching credentials.

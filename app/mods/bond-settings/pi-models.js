@@ -85,3 +85,39 @@ export function validateConfigJson(text) {
     return `JSON no válido: ${String(e?.message ?? e)}`;
   }
 }
+
+// --- W-P4: multiselector de modelos y modelo de sugerencias ------------------------------
+
+/** Marcas de nombre que delatan un modelo barato/ligero (heurística estilo bond setup). */
+const CHEAP_MODEL_RE = /flash|mini|small|nano|lite|haiku|express|0[.-]6b|1[.-]5b/i;
+
+/**
+ * Heurística para proponer «el modelo de sugerencias» (supi) entre los marcados, como
+ * hace bond setup: primero uno gratis (OpenRouter los marca con «:free»), luego uno de
+ * nombre barato/ligero (flash, mini, small, nano, 0.6b…), y si no, el primero.
+ * Devuelve null con la lista vacía («sin sugerencias»).
+ */
+export function suggestSuggestionModel(ids) {
+  const list = (Array.isArray(ids) ? ids : []).map((id) => String(id ?? "").trim()).filter(Boolean);
+  if (list.length === 0) return null;
+  return (
+    list.find((id) => /free/i.test(id)) ||
+    list.find((id) => CHEAP_MODEL_RE.test(id)) ||
+    list[0]
+  );
+}
+
+/**
+ * El textarea de modelos es la fuente de verdad de los ids marcados; el multiselector
+ * cargado del provider añade y quita líneas aquí (criterio 2: en el models.json solo
+ * entran los modelos marcados). Devuelve el texto nuevo, un id por línea.
+ */
+export function toggleModelLine(text, id) {
+  const ids = parseModelIds(text);
+  const wanted = String(id ?? "").trim();
+  if (!wanted) return ids.join("\n");
+  const i = ids.indexOf(wanted);
+  if (i >= 0) ids.splice(i, 1);
+  else ids.push(wanted);
+  return ids.join("\n");
+}

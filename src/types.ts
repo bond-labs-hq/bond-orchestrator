@@ -331,6 +331,8 @@ export interface SetupState {
   agents: Array<{ agent: string; configured: boolean }>;
   github: { configured: boolean; login?: string };
   image: RunnerImageInfo;
+  /** W-P4: model chosen for prompt suggestions (supi); null = «sin sugerencias». */
+  suggestions_model: string | null;
 }
 
 /** gh / GitHub tokens: gho_…, ghp_…, github_pat_… — one word, no whitespace. */
