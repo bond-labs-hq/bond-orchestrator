@@ -1196,4 +1196,38 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.strictEqual(boardSrc.includes('notify("Run marcado como terminado")'), false, 'notify string literal is gone');
     assert.match(boardSrc, /notify\(\{\s*title:\s*"Terminado",\s*body:\s*[^,]+,\s*level:\s*"success"\s*\}\)/, 'notify receives {title, body, level}');
   });
+
+  it('P2: menu de tarjeta accesible (⋯) en cada tarjeta y borrado de tickets', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const checkSpec = (dir: string) =>
+      execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 60_000,
+      });
+    const dir = path.join(scratch, 'bond-board-card-menu-btn');
+    fs.cpSync(path.join(modsDir, 'bond-board'), dir, {
+      recursive: true,
+      filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+    });
+    const main = path.join(dir, 'main.js');
+    let src = fs.readFileSync(main, 'utf8');
+    src = src.replace('this.tickets = [];', `this.tickets = ${JSON.stringify(tickets)};`);
+    src = src.replace('this.runs = [];', `this.runs = ${JSON.stringify(runs)};`);
+    src = src.replace('this.loaded = false;', 'this.loaded = true;');
+    src = src.replace('    this.refresh(cx);\n    cx.timer', '    cx.timer');
+    src = src.replace('    this.checkSetup(cx);\n', '');
+    fs.writeFileSync(main, src);
+    const spec = checkSpec(dir);
+    assert.match(spec, /check passed/);
+    assert.ok(spec.includes('card-menu-btn-t-ready'), 'boton de menu en t-ready');
+    assert.ok(spec.includes('card-menu-btn-t-run'), 'boton de menu en t-run');
+    assert.ok(spec.includes('card-menu-btn-t-fail'), 'boton de menu en t-fail (ERROR)');
+    assert.ok(spec.includes('⋯'), 'simbolo ⋯ visible en cada tarjeta');
+
+    const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
+    assert.match(boardSrc, /card-menu-btn-\$\{card\.id\}/, 'id card-menu-btn-<id>');
+    assert.match(boardSrc, /on_click\(\(_e, cx\) => \{\s*cx\.stop_propagation\(\);\s*this\.openCardMenu\(card\);/, 'stop_propagation y openCardMenu');
+    assert.match(boardSrc, /on_mouse_down\("right", \(_e, cx\) => \{\s*cx\.stop_propagation\(\);\s*this\.openCardMenu\(card\);/, 'clic derecho preservado');
+  });
 });

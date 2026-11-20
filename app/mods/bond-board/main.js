@@ -723,10 +723,24 @@ export default class BondBoard extends View {
                 )
               )
           )
-          .when(Boolean(card.canOpen), (el) =>
-            el.child(
-              div().text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.accent).child("Abrir sesión →")
-            )
+          .child(
+            h_flex().items_center().gap(4)
+              .when(Boolean(card.canOpen), (el) =>
+                el.child(
+                  div().text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.accent).child("Abrir sesión →")
+                )
+              )
+              .child(
+                div().id(`card-menu-btn-${card.id}`).px(4).py(0.5).rounded(UI.radius)
+                  .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted).cursor_pointer()
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    this.openCardMenu(card);
+                  })
+                  .child("⋯")
+              )
           )
       )
       // Ticket title in sans UI font
