@@ -658,6 +658,7 @@ describe('M-2 (security): orchestrator prompt writing via literal stdin without 
       updated_at: new Date().toISOString(),
       repos: [],
       verify_commands: [],
+      bondify: true,
     };
 
     const terminal = await session.launchTeam(fakeHc as any, 'test-machine', ticket, [

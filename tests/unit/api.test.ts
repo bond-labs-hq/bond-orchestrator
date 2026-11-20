@@ -207,6 +207,49 @@ describe('HTTP REST API & SSE', () => {
     const getRes = await request(`/api/v1/tickets/${ticketId}`);
     assert.strictEqual(getRes.status, 200);
     assert.strictEqual(getRes.body.id, ticketId);
+    assert.strictEqual(getRes.body.bondify, true, 'bondify defaults to true');
+  });
+
+  it('manages bondify flag in POST /tickets (default true, explicit false, validates boolean) (P4, D-U)', async () => {
+    // 1. Default when omitted: bondify === true
+    const resDefault = await request('/api/v1/tickets', {
+      method: 'POST',
+      body: {
+        title: 'Bondify Default',
+        repo_url: 'https://github.com/org/repo-default.git',
+      },
+    });
+    assert.strictEqual(resDefault.status, 201);
+    assert.strictEqual(resDefault.body.bondify, true);
+
+    // 2. Explicit false: bondify === false
+    const resFalse = await request('/api/v1/tickets', {
+      method: 'POST',
+      body: {
+        title: 'Bondify False',
+        repo_url: 'https://github.com/org/repo-false.git',
+        bondify: false,
+      },
+    });
+    assert.strictEqual(resFalse.status, 201);
+    assert.strictEqual(resFalse.body.bondify, false);
+
+    // 3. Returned in GET /tickets/:id
+    const getRes = await request(`/api/v1/tickets/${resFalse.body.id}`);
+    assert.strictEqual(getRes.status, 200);
+    assert.strictEqual(getRes.body.bondify, false);
+
+    // 4. Invalid non-boolean value rejected with 400
+    const resInvalid = await request('/api/v1/tickets', {
+      method: 'POST',
+      body: {
+        title: 'Bondify Invalid',
+        repo_url: 'https://github.com/org/repo-inv.git',
+        bondify: 'yes',
+      },
+    });
+    assert.strictEqual(resInvalid.status, 400);
+    assert.match(resInvalid.body.error, /Field 'bondify' must be a boolean/);
   });
 
   it('validates PATCH /tickets/:id and rejects invalid target_branch (M10, N8)', async () => {

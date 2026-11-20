@@ -103,6 +103,8 @@ export interface Ticket {
   prompt?: string;
   /** P4: shell commands run in the clone (as `runner`) before the push; all must pass. */
   verify_commands: string[];
+  /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
+  bondify: boolean;
   /** P9: engine for bond team inside run container: 'hc' (default, native panes) or 'herdr' (TUI mode). */
   team_engine?: 'hc' | 'herdr';
   status: RunState;
@@ -131,6 +133,8 @@ export interface CreateTicketInput {
   model?: string;
   prompt?: string;
   verify_commands?: string[];
+  /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
+  bondify?: boolean;
   /** P9: engine for bond team inside run container: 'hc' (default) or 'herdr'. */
   team_engine?: 'hc' | 'herdr';
 }

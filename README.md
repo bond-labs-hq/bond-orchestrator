@@ -98,6 +98,8 @@ borrar la rama remota `feat/<ticket>`, el orquestador comprueba contra GitHub si
 ya fue integrada (merged) en la rama base (`main`); si no está integrada, la UI advierte al
 usuario y requiere pulsar «Borrar igualmente» para forzar la eliminación remota.
 
+**Bondificación automática de repos en el run (P4, D-U):** si el repo clonado de un run no está bondificado (no existe `/workspace/repo/.bond/bond.toml`) y el ticket tiene `bondify !== false` (activo por defecto en tickets y con checkbox en el diálogo «Nuevo ticket»), el orquestador ejecuta en el contenedor `bond init --yes --agents <ticket.agent>` antes de resolver el comando del agente y commitea el resultado con `git -c user.name=bond-app -c user.email=bond-app@localhost commit -m "chore: bond init"`. Al estar `/workspace` ya incluido con confianza en `/home/runner/.pi/agent/trust.json` en la imagen runner (`runner/Dockerfile` y `runner/pi-trust.json`), cualquier ruta bajo `/workspace/repo` hereda la confianza de proyecto de forma no interactiva (por resolución de la carpeta superior más cercana en pi y bond), garantizando que `pi` cargue las Bond Extensions y `.pi/` automáticamente sin diálogo interactivo de confirmación. Si el repo ya está bondificado no se toca nada; si `bond init` o el commit fallan, se registra el evento y el run continúa con el fallback pelado sin fallar.
+
 ### Correspondencia entre estados del run y columnas del tablero (P7)
 
 El tablero de `bond-board` organiza las tarjetas en cinco columnas de ancho fijo. Cada estado interno del run (`RunState`) mapea a una columna:

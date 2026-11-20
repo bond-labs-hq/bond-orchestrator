@@ -2850,6 +2850,12 @@ fi
         return this.runRepo.get(run.id)!;
       }
 
+      if (!options.skipClone) {
+        await this.bondifyRepo(containerInfo.containerName, ticket, run.id);
+      }
+
+      assertQueued();
+
       const agentCwd = options.skipClone ? '/workspace' : '/workspace/repo';
       const hcTerminal = await this.hcClient.startTerminal(hcMachine, await this.resolveAgentCommand(containerInfo.containerName, ticket), agentCwd);
       this.runRepo.update(run.id, { hc_terminal: hcTerminal });
@@ -2966,6 +2972,116 @@ fi
       return prompt ? ['pi', '--model', model, prompt] : ['pi', '--model', model];
     }
     return prompt ? [ticket.agent, prompt] : [ticket.agent];
+  }
+
+  /**
+   * P4 (D-U): Auto-bondify repository if it lacks .bond/bond.toml.
+   * If config.runnerLauncher === 'bond' and ticket.bondify !== false:
+   * Probes `command -v bond >/dev/null 2>&1 && [ ! -f /workspace/repo/.bond/bond.toml ]`.
+   * If true, runs in /workspace/repo `bond init --yes --agents <ticket.agent>`,
+   * stages with `git add -A` and commits with:
+   * `git -c user.name=bond-app -c user.email=bond-app@localhost commit -m "chore: bond init"`.
+   * Emits agentEvent on completion or failure.
+   *
+   * Pi non-interactive trust: /workspace is already trusted in /home/runner/.pi/agent/trust.json
+   * (baked into the runner image in runner/Dockerfile via runner/pi-trust.json). Because pi and
+   * bond match the nearest ancestor directory when checking trust, any path inside /workspace/repo
+   * inherits project trust automatically without user prompts or confirmation dialogs.
+   *
+   * If .bond/bond.toml already exists, does nothing.
+   * If ticket.bondify === false, does not probe at all.
+   * If bond init or commit fails, logs and records an event, but continues without throwing.
+   */
+  async bondifyRepo(
+    containerName: string | null | undefined,
+    ticket: Ticket,
+    runId: string
+  ): Promise<boolean> {
+    if (this.config.runnerLauncher !== 'bond' || ticket.bondify === false || !containerName) {
+      return false;
+    }
+
+    try {
+      const probe = await this.dockerClient.exec(
+        containerName,
+        ['sh', '-c', 'command -v bond >/dev/null 2>&1 && [ ! -f /workspace/repo/.bond/bond.toml ]'],
+        'runner',
+        15000
+      );
+      if (probe.exitCode !== 0) {
+        return false;
+      }
+
+      const initRes = await this.dockerClient.exec(
+        containerName,
+        ['sh', '-c', `cd /workspace/repo && bond init --yes --agents ${ticket.agent}`],
+        'runner',
+        30000
+      );
+      if (initRes.exitCode !== 0) {
+        if (this.eventBus) {
+          const run = this.runRepo?.get?.(runId);
+          if (run) {
+            this.agentEvent(run, 'bond.init_failed', { exitCode: initRes.exitCode, stderr: initRes.stderr });
+          } else {
+            this.eventBus.publish(runId, ticket.id, 'agent.event', {
+              run_id: runId,
+              ticket_id: ticket.id,
+              event: 'bond.init_failed',
+              exitCode: initRes.exitCode,
+              stderr: initRes.stderr,
+            });
+          }
+        }
+        return false;
+      }
+
+      const commitRes = await this.dockerClient.exec(
+        containerName,
+        [
+          'sh',
+          '-c',
+          'cd /workspace/repo && git add -A && git -c user.name=bond-app -c user.email=bond-app@localhost commit -m "chore: bond init"',
+        ],
+        'runner',
+        15000
+      );
+      if (commitRes.exitCode !== 0) {
+        if (this.eventBus) {
+          const run = this.runRepo?.get?.(runId);
+          if (run) {
+            this.agentEvent(run, 'bond.commit_failed', { exitCode: commitRes.exitCode, stderr: commitRes.stderr });
+          } else {
+            this.eventBus.publish(runId, ticket.id, 'agent.event', {
+              run_id: runId,
+              ticket_id: ticket.id,
+              event: 'bond.commit_failed',
+              exitCode: commitRes.exitCode,
+              stderr: commitRes.stderr,
+            });
+          }
+        }
+        return false;
+      }
+
+      if (this.eventBus) {
+        const run = this.runRepo?.get?.(runId);
+        if (run) {
+          this.agentEvent(run, 'bond.init_done', { agent: ticket.agent, commit: 'chore: bond init' });
+        } else {
+          this.eventBus.publish(runId, ticket.id, 'agent.event', {
+            run_id: runId,
+            ticket_id: ticket.id,
+            event: 'bond.init_done',
+            agent: ticket.agent,
+            commit: 'chore: bond init',
+          });
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

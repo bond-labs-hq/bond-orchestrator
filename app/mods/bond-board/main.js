@@ -133,6 +133,7 @@ export default class BondBoard extends View {
       this.issueProvider = "github";
       this.pickedIssue = null;
       this.carryBody = true; // lleva el cuerpo de la issue a la historia salvo que se desmarque
+      this.bondify = true; // bondifica el repo si no lo está salvo que se desmarque (P4, D-U)
       this.issuePanel = null;
       this.issues = null;
       this.issuesLoading = false;
@@ -376,6 +377,7 @@ export default class BondBoard extends View {
       title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
       base: v("base"), model: modelVal, agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
       story: this.carryBody && this.pickedIssue ? String(this.pickedIssue.body ?? "") : "",
+      bondify: this.bondify,
     });
     this.errors = check.errors;
     this.error = null;
@@ -1318,6 +1320,33 @@ export default class BondBoard extends View {
       .child(`Llevar el cuerpo de la issue a la historia (${bodyText.length} caracteres). Sin marcar, el agente arranca sin la US.`);
   }
 
+  // P4 (D-U): bondificar automáticamente el repo si no tiene .bond/bond.toml
+  bondifyRow() {
+    const t = theme();
+    return h_flex()
+      .id("ticket-bondify")
+      .gap(7)
+      .items_center()
+      .px(2)
+      .py(3)
+      .cursor_pointer()
+      .text_color(t.foreground)
+      .font_family(UI.fontSans)
+      .text_size(UI.text.small)
+      .on_click((_e, cx) => {
+        this.bondify = !this.bondify;
+        cx.notify();
+      })
+      .child(
+        div()
+          .w(13).h(13).rounded(3).border_1()
+          .border_color(this.bondify ? t.accent : t.border)
+          .bg(this.bondify ? t.accent : t.input)
+          .child(div().text_size(10).text_center().text_color(t.chrome).child(this.bondify ? "✓" : ""))
+      )
+      .child("Bondificar el repo si no lo está (bond init + commit propio)");
+  }
+
   pickIssue(it) {
     this.pickedIssue = it;
     this.issuePanel = null;
@@ -1494,6 +1523,7 @@ export default class BondBoard extends View {
       const row = this.issueBodyRow();
       if (row) body.push(row);
     }
+    body.push(this.bondifyRow());
     body.push(
       this.field("Dónde trabaja", h_flex().gap(6).flex_wrap()
         .children(TICKET_MODES.map((m) => this.choice(`mode-${m.id}`, m.label, this.mode === m.id, () => { this.mode = m.id; }))), null),

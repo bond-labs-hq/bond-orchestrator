@@ -49,6 +49,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       repos TEXT,
       repo_agents TEXT,
       team_engine TEXT DEFAULT 'hc',
+      bondify INTEGER NOT NULL DEFAULT 1,
       status TEXT NOT NULL DEFAULT 'ready',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -173,6 +174,11 @@ export function initDatabase(dbPath: string): DatabaseSync {
     db.exec("UPDATE tickets SET team_engine = 'herdr';");
   } else {
     db.exec("UPDATE tickets SET team_engine = 'herdr' WHERE team_engine IS NULL;");
+  }
+  // P4 (D-U): bondify (auto-bondify non-bondified repos on run start; default true = 1).
+  if (!ticketCols.some((c) => c.name === 'bondify')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN bondify INTEGER DEFAULT 1;');
+    db.exec('UPDATE tickets SET bondify = 1 WHERE bondify IS NULL;');
   }
 
   return db;

@@ -141,4 +141,60 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
       assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
     });
   });
+
+  describe('bondifyRepo: bondificación automática en el run (D-U)', () => {
+    it('ya bondificado: no ejecuta bond init ni commit si .bond/bond.toml existe', async () => {
+      const { orch, docker } = makeOrchestrator();
+      docker.probeResult = 1; // probe fails when file already exists
+      const res = await orch.bondifyRepo('ctr-1', ticket(), 'run-1');
+      assert.strictEqual(res, false);
+      assert.strictEqual(docker.execCalls.length, 1);
+      assert.match(docker.execCalls[0].join(' '), /\.bond\/bond\.toml/);
+    });
+
+    it('bond ausente: no ejecuta bond init si bond no está en PATH', async () => {
+      const { orch, docker } = makeOrchestrator();
+      docker.probeResult = 127; // command -v bond fails
+      const res = await orch.bondifyRepo('ctr-1', ticket(), 'run-1');
+      assert.strictEqual(res, false);
+      assert.strictEqual(docker.execCalls.length, 1);
+      assert.match(docker.execCalls[0].join(' '), /command -v bond/);
+    });
+
+    it('init fail: si bond init falla, no ejecuta git commit y continúa sin lanzar error', async () => {
+      class FailingInitDocker extends FakeBondDocker {
+        override async exec(containerName: string, command: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+          this.execCalls.push(command);
+          const cmdStr = command.join(' ');
+          if (cmdStr.includes('command -v bond')) return { stdout: '', stderr: '', exitCode: 0 };
+          if (cmdStr.includes('bond init')) return { stdout: '', stderr: 'init failed', exitCode: 1 };
+          return { stdout: '', stderr: '', exitCode: 0 };
+        }
+      }
+      const { orch } = makeOrchestrator();
+      const docker = new FailingInitDocker();
+      orch.dockerClient = docker;
+      const res = await orch.bondifyRepo('ctr-1', ticket(), 'run-1');
+      assert.strictEqual(res, false);
+      assert.strictEqual(docker.execCalls.length, 2, 'probe and init, but no commit');
+      assert.match(docker.execCalls[1].join(' '), /bond init --yes --agents pi/);
+    });
+
+    it('bondify false: no ejecuta ni el sondeo (cero exec)', async () => {
+      const { orch, docker } = makeOrchestrator();
+      const res = await orch.bondifyRepo('ctr-1', ticket({ bondify: false }), 'run-1');
+      assert.strictEqual(res, false);
+      assert.strictEqual(docker.execCalls.length, 0, 'con bondify=false no ejecuta ni el sondeo');
+    });
+
+    it('éxito: ejecuta bond init y commit chore: bond init cuando el repo no está bondificado', async () => {
+      const { orch, docker } = makeOrchestrator();
+      docker.probeResult = 0;
+      const res = await orch.bondifyRepo('ctr-1', ticket({ agent: 'claude' }), 'run-1');
+      assert.strictEqual(res, true);
+      assert.strictEqual(docker.execCalls.length, 3, 'probe, init and commit');
+      assert.match(docker.execCalls[1].join(' '), /bond init --yes --agents claude/);
+      assert.match(docker.execCalls[2].join(' '), /git -c user\.name=bond-app -c user\.email=bond-app@localhost commit -m "chore: bond init"/);
+    });
+  });
 });

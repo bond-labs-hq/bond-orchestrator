@@ -481,6 +481,7 @@ describe('P2 Acceptance Criterion 6: B-2 (board push destinations for existing h
     timeout_minutes: 20,
     agent: 'pi',
     verify_commands: [],
+    bondify: true,
     repo_agents: {},
     status: 'ready',
     created_at: '2026-11-17T10:00:00Z',

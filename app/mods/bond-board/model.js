@@ -461,6 +461,7 @@ export function validateNewTicket(form) {
   const model = agent === "pi" && f.model ? String(f.model).trim() : null;
 
   const body = { title, agent };
+  body.bondify = f.bondify !== undefined ? Boolean(f.bondify) : true;
   if (model) body.model = model;
   if (mode !== "repo" && f.team_engine) {
     body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";

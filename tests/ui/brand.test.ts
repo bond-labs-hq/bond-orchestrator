@@ -232,7 +232,15 @@ describe('brand.js and the P6 models', () => {
     const base = { title: 'Arreglar login', agent: 'pi', budget: '2', timeout: '30' };
     let r = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', base: 'main', verify: 'npm test\n\n npm run lint ' });
     assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
-    assert.deepStrictEqual(r.body, { title: 'Arreglar login', agent: 'pi', repo_url: 'https://github.com/org/api', base_branch: 'main', budget_usd: 2, timeout_minutes: 30, verify_commands: ['npm test', 'npm run lint'] });
+    assert.deepStrictEqual(r.body, { title: 'Arreglar login', agent: 'pi', bondify: true, repo_url: 'https://github.com/org/api', base_branch: 'main', budget_usd: 2, timeout_minutes: 30, verify_commands: ['npm test', 'npm run lint'] });
+
+    // P4 (D-U): bondify default true, explicit false
+    const rBondifyFalse = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', bondify: false });
+    assert.strictEqual(rBondifyFalse.ok, true);
+    assert.strictEqual(rBondifyFalse.body.bondify, false);
+    const rBondifyTrue = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', bondify: true });
+    assert.strictEqual(rBondifyTrue.ok, true);
+    assert.strictEqual(rBondifyTrue.body.bondify, true);
 
     r = board.validateNewTicket({ ...base, mode: 'list', repos: 'https://github.com/org/api claude\nhttps://github.com/org/web', budget: '1,5', prompt: ' hazlo ' });
     assert.strictEqual(r.ok, true, JSON.stringify(r.errors));

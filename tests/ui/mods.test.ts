@@ -683,6 +683,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(plain.includes('Modelo'), 'campo modelo');
     assert.match(fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8'), /model:\s*InputState\.new\(\{\s*placeholder:\s*"por defecto"/, 'placeholder por defecto');
     assert.ok(!plain.includes('Tope USD'), 'tope USD oculto con costes fuera');
+    assert.ok(plain.includes('ticket-bondify') && plain.includes('Bondificar el repo si no lo está'), 'checkbox de bondificar presente por defecto (P4, D-U)');
+    assert.match(fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8'), /this\.bondify\s*=\s*true;/, 'bondify marcado por defecto');
 
     // 2. Issue elegida: badge con el id derivado y la rama (D1/D4).
     const picked = checkSpec(patch('create-picked', [
