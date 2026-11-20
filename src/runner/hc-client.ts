@@ -190,6 +190,9 @@ export class HcClient {
       labels?: Record<string, string>;
       foreground?: { name?: string };
     };
+    const rawAgent = (res as any).agent || res.name || res.foreground?.name;
+    const isGeneric = rawAgent === 'agent' || (typeof rawAgent === 'string' && /^t\d+$/.test(rawAgent));
+    const agent = isGeneric ? undefined : rawAgent;
     return {
       address,
       name: res.name,
@@ -199,7 +202,7 @@ export class HcClient {
       exit_code: res.exit_code ?? null,
       turn: typeof res.turn === 'number' ? res.turn : 0,
       labels: res.labels ?? {},
-      agent: res.name || res.foreground?.name,
+      agent,
     };
   }
 
@@ -273,7 +276,11 @@ export class HcClient {
           };
         }
         try {
-          return await this.getTerminal(t.address);
+          const detail = await this.getTerminal(t.address);
+          return {
+            ...detail,
+            agent: detail.agent && detail.agent !== 'agent' ? detail.agent : (t.agent || t.name),
+          };
         } catch {
           return {
             address: t.address,

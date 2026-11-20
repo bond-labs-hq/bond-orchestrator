@@ -1402,7 +1402,31 @@ export class Orchestrator {
       } catch {}
     }
 
-    const detectedAgent = t?.agent && t.agent !== 'agent' ? t.agent : (ticket?.agent || t?.agent || 'pi');
+    const isGenericAgent = (name?: string) => !name || name === 'agent' || /^t\d+$/.test(name);
+
+    let listedAgent: string | undefined;
+    if (isGenericAgent(t?.agent) && (run.hc_machine || run.hc_terminal || t?.address)) {
+      try {
+        const listed = await this.hcClient.listTerminals(run.hc_machine || undefined);
+        const match = listed.find(
+          (x) => x.address === (t?.address || run.hc_terminal) || x.address?.endsWith('/t1')
+        );
+        if (match?.agent && !isGenericAgent(match.agent)) {
+          listedAgent = match.agent;
+        }
+      } catch {}
+    }
+
+    if (t && listedAgent && isGenericAgent(t.agent)) {
+      t.agent = listedAgent;
+    }
+
+    const detectedAgent =
+      t?.agent && !isGenericAgent(t.agent)
+        ? t.agent
+        : listedAgent && !isGenericAgent(listedAgent)
+        ? listedAgent
+        : ticket?.agent || 'pi';
     const agentName = isHub ? 'hub leader' : detectedAgent;
     const pane =
       t?.address ||
@@ -1442,9 +1466,9 @@ export class Orchestrator {
         state = t.status;
         status = t.status;
       } else if (t.state === 'live') {
-        // Live terminal without agent status hook (e.g. p5 bare pi)
-        state = 'sin estado';
-        status = 'sin estado';
+        // Live terminal without agent status hook (e.g. p6 with bond tui, or bare pi)
+        state = 'live';
+        status = 'live';
       } else {
         state = 'sin estado';
         status = 'sin estado';

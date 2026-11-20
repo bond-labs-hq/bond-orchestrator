@@ -127,7 +127,7 @@ describe('P2: El panel de Agentes siempre muestra el orquestador del run', () =>
     assert.strictEqual(status[0].agent?.name, 'pi');
   });
 
-  it('legacy run without hc-agentes status (p5 bare agent) returns sin estado', async () => {
+  it('live terminal without hc-agentes status hook (e.g. p5/p6 bare agent or bond tui) returns live state', async () => {
     const { ticketRepo, runRepo, orchestrator, hcClient } = setup();
 
     const ticket = ticketRepo.create({
@@ -155,9 +155,52 @@ describe('P2: El panel de Agentes siempre muestra el orquestador del run', () =>
     const status = await orchestrator.getRunTeamStatus(run.id);
     assert.strictEqual(status.length, 1);
     assert.strictEqual(status[0].repo, 'orquestador');
-    assert.strictEqual(status[0].state, 'sin estado');
-    assert.strictEqual(status[0].agent?.status, 'sin estado');
+    assert.strictEqual(status[0].state, 'live');
+    assert.strictEqual(status[0].agent?.status, 'live');
     assert.strictEqual(status[0].agent?.name, 'pi');
+  });
+
+  it('uses agent from hc ls when hc get has no agent so orchestrator is named bond instead of ticket fallback', async () => {
+    const { ticketRepo, runRepo, orchestrator, hcClient } = setup();
+
+    const ticket = ticketRepo.create({
+      title: 'Bond TUI Ticket',
+      repo_url: 'https://github.com/org/repo-solo',
+      agent: 'pi', // Ticket fallback is pi
+    });
+    const run = orchestrator.createRun(ticket.id);
+    runRepo.update(run.id, {
+      state: 'running',
+      container_name: 'test-ctr',
+      hc_machine: 'bond-run-test',
+      hc_terminal: 'bond-run-test/t1',
+    });
+
+    // hc ls has the terminal classified as agent 'bond'
+    hcClient.terminals.push({
+      machine: 'bond-run-test',
+      argv: ['bond', 'tui'],
+      cwd: '/workspace/repo',
+      address: 'bond-run-test/t1',
+      name: 't1',
+      agent: 'bond',
+      state: 'live',
+    });
+
+    // hc get (detail) does NOT bring 'agent'
+    hcClient.terminalStates.set('bond-run-test/t1', {
+      name: 't1',
+      state: 'live',
+      status: null,
+      turn: 0,
+    });
+
+    const status = await orchestrator.getRunTeamStatus(run.id);
+    assert.strictEqual(status.length, 1);
+    assert.strictEqual(status[0].repo, 'orquestador');
+    assert.strictEqual(status[0].state, 'live');
+    assert.strictEqual(status[0].agent?.status, 'live');
+    assert.strictEqual(status[0].agent?.name, 'bond');
   });
 
   it('run without terminal info returns orchestrator row with ticket metadata and sin estado', async () => {

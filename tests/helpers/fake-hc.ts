@@ -4,7 +4,7 @@ import { HcClient, viaCommandFor } from '../../src/runner/hc-client.ts';
 export class FakeHcClient extends HcClient {
   machines = new Set<string>();
   machineTargets = new Map<string, string>();
-  terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string; name?: string; labels?: Record<string, string>; state?: string; status?: string; turn?: number }> = [];
+  terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string; name?: string; labels?: Record<string, string>; state?: string; status?: string; turn?: number; agent?: string }> = [];
   removed: string[] = [];
   added: string[] = [];
   sent: Array<{ address: string; text: string }> = [];
@@ -39,7 +39,7 @@ export class FakeHcClient extends HcClient {
       exit_code: s?.exit_code ?? null,
       turn: s?.turn ?? (term as any)?.turn ?? 0,
       labels: s?.labels ?? term?.labels ?? {},
-      agent: s?.agent ?? term?.name,
+      agent: s?.agent ?? (term?.name && term.name !== 't1' && term.name !== 'agent' ? term.name : undefined),
     };
   }
 
@@ -55,7 +55,7 @@ export class FakeHcClient extends HcClient {
         exit_code: s?.exit_code ?? null,
         turn: s?.turn ?? (t as any)?.turn ?? 0,
         labels: s?.labels ?? t.labels,
-        agent: s?.agent ?? t.name,
+        agent: t.agent ?? s?.agent ?? (t.name && t.name !== 't1' && t.name !== 'agent' ? t.name : undefined),
       };
     });
     if (!machine) return all;
