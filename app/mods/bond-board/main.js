@@ -376,7 +376,11 @@ export default class BondBoard extends View {
     const check = validateNewTicket({
       title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
       base: v("base"), model: modelVal, agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
-      story: this.carryBody && this.pickedIssue ? String(this.pickedIssue.body ?? "") : "",
+      // Desmarcado con issue que trae cuerpo = story "" explícita (el agente arranca sin
+      // historia); sin issue o sin cuerpo = undefined (comportamiento heredado).
+      story: this.pickedIssue && String(this.pickedIssue.body ?? "").trim()
+        ? (this.carryBody ? String(this.pickedIssue.body ?? "") : "")
+        : undefined,
       bondify: this.bondify,
     });
     this.errors = check.errors;

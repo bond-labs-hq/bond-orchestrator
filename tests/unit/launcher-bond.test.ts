@@ -16,13 +16,20 @@ import type { Ticket } from '../../src/types.ts';
  */
 class FakeBondDocker extends DockerClient {
   execCalls: string[][] = [];
+  injectCalls: { cmd: string[]; data: string }[] = [];
   probeResult = 0;
   probeThrows = false;
+  injectOk = true;
 
   override async exec(containerName: string, command: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     this.execCalls.push(command);
     if (this.probeThrows) throw new Error('container gone');
     return { stdout: '', stderr: '', exitCode: this.probeResult };
+  }
+
+  override async injectStdin(containerName: string, command: string[], inputData: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    this.injectCalls.push({ cmd: command, data: inputData });
+    return { stdout: '', stderr: '', exitCode: this.injectOk ? 0 : 1 };
   }
 }
 
@@ -47,7 +54,7 @@ function ticket(over: Partial<Ticket> = {}): Ticket {
   return {
     agent: 'pi',
     story: 'como usuario quiero X',
-    prompt: 'haz Y',
+    prompt: undefined,
     model: 'llamaswap/flash-halogen',
     ...over,
   } as Ticket;
@@ -57,7 +64,7 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
   it('pi con modelo: bond tui --agent pi -- --model <m> <prompt>', async () => {
     const { orch, docker } = makeOrchestrator();
     const argv = await orch.resolveAgentCommand('ctr-1', ticket());
-    assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X']);
     assert.strictEqual(docker.execCalls.length, 1, 'sondea si la imagen tiene bond util y el repo es bond');
     assert.match(docker.execCalls[0].join(' '), /bond tui --help/);
     assert.match(docker.execCalls[0].join(' '), /\.bond\/bond\.toml/);
@@ -79,20 +86,20 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
     const { orch, docker } = makeOrchestrator();
     docker.probeResult = 1;
     const argv = await orch.resolveAgentCommand('ctr-1', ticket());
-    assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X']);
   });
 
   it('si el exec del sondeo falla, fallback sin romper el arranque', async () => {
     const { orch, docker } = makeOrchestrator();
     docker.probeThrows = true;
     const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: undefined }));
-    assert.deepStrictEqual(argv, ['pi', 'como usuario quiero X\n\nhaz Y']);
+    assert.deepStrictEqual(argv, ['pi', 'como usuario quiero X']);
   });
 
   it('runner_launcher="pi": nunca sondea ni envuelve (fallback configurado)', async () => {
     const { orch, docker } = makeOrchestrator({ launcher: 'pi' });
     const argv = await orch.resolveAgentCommand('ctr-1', ticket());
-    assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X']);
     assert.strictEqual(docker.execCalls.length, 0);
   });
 
@@ -110,35 +117,79 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
     assert.strictEqual(docker.execCalls.length, 0);
   });
 
+  describe('workaround herdr: prompts multilínea nunca viajan con \\n en el argv', () => {
+    it('pi con historia multilínea: se escribe el fichero y el argv lleva @fichero + una línea', async () => {
+      const { orch, docker } = makeOrchestrator();
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ story: 'titulo\n\ncuerpo con\nsaltos' }));
+      assert.deepStrictEqual(argv, [
+        'bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen',
+        '@' + Orchestrator.TASK_FILE, 'Trabaja la tarea del ticket adjunta en el fichero.',
+      ]);
+      assert.strictEqual(docker.injectCalls.length, 1);
+      assert.match(docker.injectCalls[0].cmd.join(' '), new RegExp(Orchestrator.TASK_FILE.replace(/[/\.]/g, '.')));
+      assert.strictEqual(docker.injectCalls[0].data, 'titulo\n\ncuerpo con\nsaltos');
+      assert.ok(argv.every((a) => !a.includes('\n')), 'ningún elemento del argv lleva saltos de línea');
+    });
+
+    it('historia multilínea con fallback pelado (sin bond): también va por fichero', async () => {
+      const { orch, docker } = makeOrchestrator();
+      docker.probeResult = 1;
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ story: 'a\nb' }));
+      assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', '@' + Orchestrator.TASK_FILE, 'Trabaja la tarea del ticket adjunta en el fichero.']);
+      assert.strictEqual(docker.injectCalls.length, 1);
+    });
+
+    it('agente distinto de pi con historia multilínea: saltos colapsados a espacios', async () => {
+      const { orch, docker } = makeOrchestrator();
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'claude', story: 'uno\ndos' }));
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', 'uno dos']);
+      assert.strictEqual(docker.injectCalls.length, 0);
+    });
+
+    it('si escribir el fichero falla, se colapsan los saltos (nunca \\n en argv)', async () => {
+      const { orch, docker } = makeOrchestrator();
+      docker.injectOk = false;
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ story: 'uno\n  dos' }));
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'uno dos']);
+    });
+
+    it('promptOverride multilínea (nudge) también va por fichero', async () => {
+      const { orch } = makeOrchestrator();
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket(), 'paso 1\npaso 2');
+      assert.ok(argv.every((a) => !a.includes('\n')));
+      assert.ok(argv.includes('@' + Orchestrator.TASK_FILE));
+    });
+  });
+
   describe('D-M1 / D-M2: default_model en lanzador', () => {
     it('ticket sin model y agente pi con default_model: inyecta --model <default_model>', async () => {
       const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
       const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: undefined }));
-      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X']);
     });
 
     it('ticket con modelo explícito manda sobre default_model', async () => {
       const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/otro-modelo' });
       const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: 'llamaswap/flash-halogen' }));
-      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X']);
     });
 
     it('ticket sin modelo y sin default_model: comportamiento actual sin --model', async () => {
       const { orch } = makeOrchestrator({ defaultModel: null });
       const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: undefined }));
-      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', 'como usuario quiero X\n\nhaz Y']);
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', 'como usuario quiero X']);
     });
 
     it('agente distinto de pi no recibe --model aunque haya default_model', async () => {
       const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
       const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'claude', model: undefined }));
-      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', 'como usuario quiero X\n\nhaz Y']);
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', 'como usuario quiero X']);
     });
 
     it('fallback pelado (agentCommandFor): ticket sin model y con default_model usa pi --model <default_model>', () => {
       const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
       const argv = orch.agentCommandFor(ticket({ model: undefined }));
-      assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+      assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X']);
     });
   });
 

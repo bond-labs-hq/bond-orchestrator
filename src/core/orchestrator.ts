@@ -2618,19 +2618,25 @@ export class Orchestrator {
         return this.runRepo.get(run.id)!;
       }
       const { owner, repo, issueNumber } = parseGitHubIssueUrl(ticket.issue_url);
-      const token = githubToken || this.settingsRepo.getGitHubToken() || '';
-      try {
-        const issue = await this.github.getIssue(token, owner, repo, issueNumber);
-        const updated = this.ticketRepo.update(ticket.id, {
-          story: issue.title + (issue.body ? '\n\n' + issue.body : ''),
-          title: ticket.title || issue.title,
-        });
-        if (updated) ticket = updated;
-      } catch (err) {
-        const msg = String((err as Error).message || err);
-        this.setState(run.id, 'queued', 'blocked', `issue_inaccessible: ${msg}`);
-        this.startingRuns.delete(runId);
-        return this.runRepo.get(run.id)!;
+      // La historia solo se inyecta si el ticket no trae ya una (check del alta
+      // <<Llevar el cuerpo de la issue>>): desmarcado = story vacía = sin re-fetch.
+      // Solo re-fetch si no hay historia alguna (ticket antiguo o URL manual: null). Un ""
+      // explícito significa «cuerpo desmarcado a propósito»: no se fetchea ni se inyecta.
+      if (ticket.story === null || ticket.story === undefined) {
+        const token = githubToken || this.settingsRepo.getGitHubToken() || '';
+        try {
+          const issue = await this.github.getIssue(token, owner, repo, issueNumber);
+          const updated = this.ticketRepo.update(ticket.id, {
+            story: issue.title + (issue.body ? '\n\n' + issue.body : ''),
+            title: ticket.title || issue.title,
+          });
+          if (updated) ticket = updated;
+        } catch (err) {
+          const msg = String((err as Error).message || err);
+          this.setState(run.id, 'queued', 'blocked', `issue_inaccessible: ${msg}`);
+          this.startingRuns.delete(runId);
+          return this.runRepo.get(run.id)!;
+        }
       }
     }
 
@@ -2975,6 +2981,59 @@ fi
   }
 
   /**
+   * Workaround (herdr 0.9.3, reportado upstream): `agent.start` falla si un elemento del
+   * argv del agente contiene `\n`, y bond se queda en la shell sin agente. Un prompt
+   * multilínea nunca viaja como argumento: para pi se escribe a TASK_FILE en el contenedor
+   * y el agente arranca con `@fichero` + una instrucción de una línea; otros agentes
+   * reciben el prompt con los saltos colapsados a espacios (mejor esfuerzo). Los prompts
+   * de una línea viajan literales como siempre.
+   */
+  static readonly TASK_FILE = '/home/runner/.bond-task.md';
+
+  private async writeTaskFile(containerName: string, prompt: string): Promise<boolean> {
+    try {
+      const res = await this.dockerClient.injectStdin(
+        containerName,
+        ['sh', '-c', `cat > ${Orchestrator.TASK_FILE}`],
+        prompt
+      );
+      return res.exitCode === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Elementos del argv con el prompt inicial, garantizados sin `\n`. */
+  async promptArgvFor(
+    containerName: string | null | undefined,
+    ticket: Ticket,
+    promptOverride?: string
+  ): Promise<string[]> {
+    const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
+    const prompt = (promptOverride ?? story).trim();
+    if (!prompt) return [];
+    if (!prompt.includes('\n')) return [prompt];
+    if (ticket.agent === 'pi' && containerName && (await this.writeTaskFile(containerName, prompt))) {
+      return [`@${Orchestrator.TASK_FILE}`, 'Trabaja la tarea del ticket adjunta en el fichero.'];
+    }
+    return [prompt.replace(/\s*\n\s*/g, ' ')];
+  }
+
+  /** Comando pelado (sin bond) a partir de los elementos de prompt ya resueltos. */
+  bareAgentCommand(ticket: Ticket, promptArgv: string[]): string[] {
+    if (this.config.agentCommand && this.config.agentCommand.length > 0) {
+      return [...this.config.agentCommand];
+    }
+    if (!isValidAgent(ticket.agent)) {
+      throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
+    }
+    const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
+    const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
+    const head = ticket.agent === 'pi' && model ? [ticket.agent, '--model', model] : [ticket.agent];
+    return [...head, ...promptArgv];
+  }
+
+  /**
    * P4 (D-U): Auto-bondify repository if it lacks .bond/bond.toml.
    * If config.runnerLauncher === 'bond' and ticket.bondify !== false:
    * Probes `command -v bond >/dev/null 2>&1 && [ ! -f /workspace/repo/.bond/bond.toml ]`.
@@ -3102,29 +3161,30 @@ fi
     ticket: Ticket,
     promptOverride?: string
   ): Promise<string[]> {
+    // Workaround herdr: el argv nunca lleva '\n' (ver promptArgvFor); se resuelve antes
+    // porque escribir el fichero de tarea necesita el contenedor.
+    const promptArgv = await this.promptArgvFor(containerName, ticket, promptOverride);
     if (this.config.runnerLauncher !== 'bond' || this.config.agentCommand || !containerName) {
-      return this.agentCommandFor(ticket, promptOverride);
+      return this.bareAgentCommand(ticket, promptArgv);
     }
     try {
       const probe = await this.dockerClient.exec(containerName, [
         'sh', '-c',
         'command -v bond >/dev/null 2>&1 && bond tui --help >/dev/null 2>&1 && [ -f "/workspace/repo/.bond/bond.toml" ]',
       ]);
-      if (probe.exitCode !== 0) return this.agentCommandFor(ticket, promptOverride);
+      if (probe.exitCode !== 0) return this.bareAgentCommand(ticket, promptArgv);
     } catch {
-      return this.agentCommandFor(ticket, promptOverride);
+      return this.bareAgentCommand(ticket, promptArgv);
     }
     if (!isValidAgent(ticket.agent)) {
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
-    const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
-    const prompt = (promptOverride ?? story).trim();
     const argv = ['bond', 'tui', '--agent', ticket.agent, '--'];
     // P4 (D-D) & D-M1: el modelo solo aplica a pi; default_model si el ticket no trae modelo.
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     if (ticket.agent === 'pi' && model) argv.push('--model', model);
-    if (prompt) argv.push(prompt);
+    argv.push(...promptArgv);
     return argv;
   }
 

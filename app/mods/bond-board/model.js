@@ -419,10 +419,9 @@ export function filterCards(cards, filter) {
 /** Agents a ticket can name (the orchestrator's list, src/db/ticket-repo.ts). */
 export const AGENTS = ["pi", "claude", "codex", "opencode", "copilot", "crush", "agy"];
 
-/** Where a new ticket works: one repo, a list of repos (a new hub) or an existing hub. */
+/** Where a new ticket works: one repo or an existing hub. */
 export const TICKET_MODES = [
   { id: "repo", label: "Un repo" },
-  { id: "list", label: "Lista de repos" },
   { id: "hub", label: "Hub existente" },
 ];
 
@@ -451,7 +450,9 @@ export function validateNewTicket(form) {
   if (!title) errors.title = "Pon un título";
   else if (title.length > 200) errors.title = "Máximo 200 caracteres";
 
-  const mode = TICKET_MODES.some((m) => m.id === f.mode) ? f.mode : "repo";
+  // El botón «Lista de repos» ya no se ofrece en el dialog (TICKET_MODES), pero el modo
+  // sigue siendo válido: la funcionalidad de equipo por lista de repos se conserva.
+  const mode = ["repo", "list", "hub"].includes(f.mode) ? f.mode : "repo";
   const agent = String(f.agent || "pi");
   if (!AGENTS.includes(agent)) errors.agent = `Agente desconocido: ${agent}`;
 
@@ -520,9 +521,11 @@ export function validateNewTicket(form) {
   else if (verify.some((c) => c.length > 2000)) errors.verify = "Un comando es demasiado largo";
   else body.verify_commands = verify;
 
-  // La US: el cuerpo de la issue elegida (check mediante); sin esto el agente arranca sin contexto.
-  const story = String(f.story ?? "").trim();
-  if (story) body.story = story.slice(0, 8000);
+  // La US: el cuerpo de la issue elegida (check mediante). Un "" explícito (check
+  // desmarcado a propósito) debe viajar tal cual: distingue «sin historia» de «sin dato».
+  if (f.story !== undefined && f.story !== null) {
+    body.story = String(f.story).trim().slice(0, 8000);
+  }
 
   const issueUrl = String(f.issue_url ?? f.issue ?? "").trim();
   if (issueUrl) {
