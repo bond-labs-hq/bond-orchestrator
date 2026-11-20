@@ -513,5 +513,42 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(hubLeaderSections[0].rows[1].agentName, 'pi');
     assert.strictEqual(hubLeaderSections[0].rows[1].repoLabel, 'frontend');
     assert.strictEqual(hubLeaderSections[0].rows[1].style.icon, '🔄');
+
+    // P2: STATE_STYLES contains arrancando, sin estado, live, and idle
+    assert.strictEqual(agents.stateInfo('arrancando').label, 'Arrancando');
+    assert.strictEqual(agents.stateInfo('arrancando').icon, '🚀');
+    assert.strictEqual(agents.stateInfo('sin estado').label, 'Sin estado');
+    assert.strictEqual(agents.stateInfo('sin estado').icon, '•');
+    assert.strictEqual(agents.stateInfo('live').label, 'Live');
+    assert.strictEqual(agents.stateInfo('live').icon, '⚡');
+    assert.strictEqual(agents.stateInfo('idle').label, 'Idle');
+    assert.strictEqual(agents.stateInfo('idle').icon, '💤');
+
+    // P2: Solo run with in-flight empty teamStatus synthesizes fallback orchestrator row
+    const soloFallbackSections = agents.buildAgentsSections(
+      [{ id: 'run-solo', ticket_id: 't-solo', state: 'waiting', failure_reason: 'Esperando respuesta: pi', hc_terminal: 'term/1' }],
+      [{ id: 't-solo', title: 'Solo Task', agent: 'pi' }],
+      'run-solo',
+      {}
+    );
+    assert.strictEqual(soloFallbackSections.length, 1);
+    assert.strictEqual(soloFallbackSections[0].rows.length, 1);
+    assert.strictEqual(soloFallbackSections[0].rows[0].agentName, 'pi');
+    assert.strictEqual(soloFallbackSections[0].rows[0].repoLabel, 'orquestador');
+    assert.strictEqual(soloFallbackSections[0].rows[0].agentStatus, 'en espera');
+    assert.strictEqual(soloFallbackSections[0].rows[0].question, 'Esperando respuesta: pi');
+    assert.strictEqual(soloFallbackSections[0].rows[0].pane, 'term/1');
+
+    // P2: Unlaunched ticket returns 0 rows (Sin equipo de agentes activo only without run)
+    const unlaunchedSections = agents.buildAgentsSections(
+      [],
+      [{ id: 't-unlaunched', title: 'Unlaunched', status: 'ready' }],
+      null,
+      {},
+      't-unlaunched'
+    );
+    assert.strictEqual(unlaunchedSections.length, 1);
+    assert.strictEqual(unlaunchedSections[0].run, null);
+    assert.strictEqual(unlaunchedSections[0].rows.length, 0);
   });
 });

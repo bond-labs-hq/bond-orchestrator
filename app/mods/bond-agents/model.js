@@ -22,6 +22,10 @@ export const STATE_STYLES = {
   "idle-waiting": { icon: "⏳", label: "En espera", tone: "blocked" },
   working: { icon: "🔄", label: "Trabajando", tone: "working" },
   blocked: { icon: "⛔", label: "Bloqueado", tone: "blocked" },
+  arrancando: { icon: "🚀", label: "Arrancando", tone: "working" },
+  live: { icon: "⚡", label: "Live", tone: "working" },
+  idle: { icon: "💤", label: "Idle", tone: "dim" },
+  "sin estado": { icon: "•", label: "Sin estado", tone: "dim" },
 };
 
 export function stateInfo(state) {
@@ -39,7 +43,7 @@ export function formatFiles(files) {
 }
 
 export function repoDisplayName(row, ticket) {
-  if (row?.agent?.name === "hub leader" || row?.path === "/workspace/hub") {
+  if (row?.agent?.name === "hub leader" || row?.path === "/workspace/hub" || row?.repo === "orquestador") {
     return row?.repo || "orquestador";
   }
   if (row?.repo && row.repo !== ".") return String(row.repo);
@@ -74,7 +78,48 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
 
   if (targetRun) {
     const ticket = ticketMap.get(targetRun.ticket_id) || null;
-    const rows = teamStatusByRun?.[targetRun.id] || [];
+    let rows = teamStatusByRun?.[targetRun.id] || [];
+
+    // Fallback if rows is empty (e.g. while API request is in flight)
+    if (rows.length === 0) {
+      let state = "sin estado";
+      let status = "sin estado";
+      let question = undefined;
+      if (targetRun.state === "queued" || targetRun.state === "ready") {
+        state = "arrancando";
+        status = "arrancando";
+      } else if (targetRun.state === "waiting") {
+        state = "en espera";
+        status = "en espera";
+        question = targetRun.failure_reason || undefined;
+      } else if (targetRun.state === "running") {
+        state = "arrancando";
+        status = "arrancando";
+      } else if (targetRun.state === "finished") {
+        state = "lista";
+        status = "finished";
+      } else if (targetRun.state === "failed") {
+        state = "bloqueado";
+        status = "failed";
+      }
+      rows = [{
+        branch: ticket?.target_branch || "",
+        path: ticket?.mode === "hub" ? "/workspace/hub" : "/workspace/repo",
+        repo: "orquestador",
+        state,
+        ahead: 0,
+        files: [],
+        dirty: 0,
+        integrated: false,
+        agent: {
+          name: ticket?.mode === "hub" ? "hub leader" : (ticket?.agent || "pi"),
+          kind: ticket?.agent || "pi",
+          status,
+          question,
+          pane: targetRun.hc_terminal || (targetRun.hc_machine ? `${targetRun.hc_machine}/t1` : null),
+        },
+      }];
+    }
 
     return [{
       run: targetRun,

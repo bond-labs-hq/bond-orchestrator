@@ -528,6 +528,36 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
           ],
         })};`],
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      ['bond-agents', {}, 'agents-solo-orchestrator', [
+        ['this.runs = [];', `this.runs = ${JSON.stringify([
+          { id: 'run-solo', ticket_id: 't-solo', state: 'waiting' },
+        ])};`],
+        ['this.tickets = [];', `this.tickets = ${JSON.stringify([
+          { id: 't-solo', title: 'Solo Ticket', mode: 'single' },
+        ])};`],
+        ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "run-solo";'],
+        ['this.teamStatusByRun = {};', `this.teamStatusByRun = ${JSON.stringify({
+          'run-solo': [
+            {
+              branch: 'feat/solo',
+              path: '/workspace/repo',
+              repo: 'orquestador',
+              state: 'bloqueado',
+              ahead: 0,
+              files: [],
+              dirty: 0,
+              integrated: false,
+              agent: {
+                name: 'pi',
+                kind: 'pi',
+                status: 'en espera',
+                question: 'Esperando respuesta: pi',
+                pane: 'bond-run-test/t1',
+              },
+            },
+          ],
+        })};`],
+        ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       ['bond-agents', {}, 'agents-unselected', []],
     ];
     for (const [mod, props, name, replacements] of views) {

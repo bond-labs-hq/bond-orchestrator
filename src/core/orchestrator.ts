@@ -1369,103 +1369,196 @@ export class Orchestrator {
   }
 
   /**
-   * P7 (criterion 8 & Ampliación): get the team status for a run.
+   * P2: Build the orchestrator / leader row for a run, used in getRunTeamStatus.
+   * Guarantees that any run (hub or single, running or waiting or queued,
+   * modern or legacy bare agent) returns an orchestrator row.
+   */
+  private async buildOrchestratorRow(
+    run: Run,
+    ticket: Ticket | null,
+    terminalInfo?: HcTerminalDetails | null
+  ): Promise<TeamStatusRow> {
+    const isHub = ticket?.mode === 'hub';
+    const agentKind = ticket?.agent || 'pi';
+
+    let t = terminalInfo ?? null;
+    if (!t && run.hc_terminal) {
+      try {
+        t = await this.hcClient.getTerminal(run.hc_terminal);
+      } catch {}
+    }
+    if (!t && run.hc_machine) {
+      try {
+        const terminals = await this.hcClient.getMachineTerminals(run.hc_machine);
+        t =
+          terminals.find(
+            (x) =>
+              x.name === 'hub leader' ||
+              x.name === 'orquestador' ||
+              x.address?.endsWith('/t1')
+          ) ||
+          terminals[0] ||
+          null;
+      } catch {}
+    }
+
+    const detectedAgent = t?.agent && t.agent !== 'agent' ? t.agent : (ticket?.agent || t?.agent || 'pi');
+    const agentName = isHub ? 'hub leader' : detectedAgent;
+    const pane =
+      t?.address ||
+      run.hc_terminal ||
+      (run.hc_machine ? `${run.hc_machine}/t1` : undefined);
+
+    let state = 'trabajando';
+    let status = 'working';
+    let question: string | undefined = undefined;
+
+    if (run.state === 'queued' || run.state === 'ready') {
+      state = 'arrancando';
+      status = 'arrancando';
+    } else if (run.state === 'waiting') {
+      state = 'bloqueado';
+      status = 'en espera';
+      question = run.failure_reason || (agentName ? `Esperando respuesta: ${agentName}` : undefined);
+    } else if (t) {
+      const isWaiting =
+        t.status === 'blocked' ||
+        ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0);
+
+      if (isWaiting) {
+        state = 'bloqueado';
+        status = 'en espera';
+        question = run.failure_reason || (agentName ? `Esperando respuesta: ${agentName}` : undefined);
+      } else if (t.status === 'working') {
+        state = 'trabajando';
+        status = 'working';
+      } else if (t.status === 'idle') {
+        state = 'idle';
+        status = 'idle';
+      } else if (t.status === 'live') {
+        state = 'live';
+        status = 'live';
+      } else if (t.status) {
+        state = t.status;
+        status = t.status;
+      } else if (t.state === 'live') {
+        // Live terminal without agent status hook (e.g. p5 bare pi)
+        state = 'sin estado';
+        status = 'sin estado';
+      } else {
+        state = 'sin estado';
+        status = 'sin estado';
+      }
+    } else {
+      if (run.state === 'running') {
+        state = 'arrancando';
+        status = 'arrancando';
+      } else if (run.state === 'finished') {
+        state = 'lista';
+        status = 'finished';
+      } else if (run.state === 'failed') {
+        state = 'bloqueado';
+        status = 'failed';
+      } else {
+        state = 'sin estado';
+        status = 'sin estado';
+      }
+    }
+
+    return {
+      branch: ticket?.target_branch || '',
+      path: isHub ? '/workspace/hub' : '/workspace/repo',
+      repo: 'orquestador',
+      state,
+      ahead: 0,
+      files: [],
+      dirty: 0,
+      integrated: false,
+      agent: {
+        name: agentName,
+        kind: agentKind,
+        status,
+        question,
+        pane,
+        terminal: pane,
+      },
+    };
+  }
+
+  /**
+   * P7 (criterion 8 & Ampliación) & P2: get the team status for a run.
    * For hub runs, includes the hub orchestrator agent (pi in hub root) at the top,
    * labelled as «hub leader» (orquestador), merged with repo agents from `bond team status --json`.
+   * For single runs, returns the orchestrator agent row.
    */
   async getRunTeamStatus(runId: string): Promise<TeamStatusRow[]> {
     const run = this.runRepo.get(runId);
     if (!run) throw new ValidationError(`Run '${runId}' not found`);
-    if (!run.container_name) return [];
 
     const ticket = this.ticketRepo.get(run.ticket_id);
     const isHub = ticket?.mode === 'hub';
 
+    if (!run.container_name) {
+      return [await this.buildOrchestratorRow(run, ticket)];
+    }
+
     // P9: HC engine - get status directly from hc, NO docker exec
-    if (isHub && ticket?.team_engine !== 'herdr') {
-      try {
-        const machine = run.hc_machine || machineNameForRun(run.id);
-        const terminals = await this.hcClient.getMachineTerminals(machine);
+    if (ticket?.team_engine !== 'herdr') {
+      if (isHub) {
+        try {
+          const machine = run.hc_machine || machineNameForRun(run.id);
+          const terminals = await this.hcClient.getMachineTerminals(machine);
 
-        const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
-          if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
-            return true;
-          }
-          const cleanCwd = t.cwd?.replace(/\/+$/, '');
-          if (cleanCwd === '/workspace/hub') return true;
-          if (t.address?.endsWith('/t1')) return true;
-          return false;
-        };
+          const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
+            if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
+              return true;
+            }
+            const cleanCwd = t.cwd?.replace(/\/+$/, '');
+            if (cleanCwd === '/workspace/hub') return true;
+            if (t.address?.endsWith('/t1')) return true;
+            return false;
+          };
 
-        const rows: TeamStatusRow[] = [];
-        const leader = terminals.find(isLeader);
-        if (leader) {
-          let leaderState = 'trabajando';
-          let leaderStatus = 'working';
-          if (leader.status === 'blocked') {
-            leaderState = 'bloqueado';
-            leaderStatus = 'blocked';
-          } else if ((leader.status === 'idle' || leader.status === 'done') && (leader.turn ?? 0) > 0) {
-            leaderState = 'bloqueado';
-            leaderStatus = 'en espera';
-          } else if (leader.status === 'working') {
-            leaderState = 'trabajando';
-            leaderStatus = 'working';
-          } else {
-            leaderState = 'trabajando';
-            leaderStatus = leader.status || 'working';
+          const rows: TeamStatusRow[] = [];
+          const leader = terminals.find(isLeader);
+          if (leader) {
+            rows.push(await this.buildOrchestratorRow(run, ticket, leader));
           }
 
-          rows.push({
-            branch: ticket?.target_branch || '',
-            path: '/workspace/hub',
-            repo: 'orquestador',
-            state: leaderState,
-            ahead: 0,
-            files: [],
-            dirty: 0,
-            integrated: false,
-            agent: {
-              name: 'hub leader',
-              kind: ticket?.agent || 'pi',
-              status: leaderStatus,
-              pane: leader.address || `${machine}/t1`,
-              terminal: leader.address || `${machine}/t1`,
-            },
-          });
+          const repoRows: TeamStatusRow[] = terminals
+            .filter((t) => !isLeader(t))
+            .map((t) => {
+              const repoName = t.labels?.['bond.repo']?.replace(/^repos\//, '') || t.name || 'agente';
+              const branch = t.labels?.['bond.branch'] || ticket?.target_branch || '';
+              let state = 'trabajando';
+              if (t.status === 'blocked') state = 'bloqueado';
+              else if ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0) state = 'lista';
+              else if (t.status === 'working') state = 'trabajando';
+              return {
+                branch,
+                path: t.cwd || '',
+                repo: repoName,
+                state,
+                ahead: 0,
+                files: [],
+                dirty: 0,
+                integrated: false,
+                agent: {
+                  name: t.name || repoName,
+                  kind: t.agent || ticket?.agent || 'pi',
+                  status: t.status || 'unknown',
+                  pane: t.address,
+                  terminal: t.address,
+                },
+              };
+            });
+
+          return [...rows, ...repoRows];
+        } catch {
+          return [await this.buildOrchestratorRow(run, ticket)];
         }
-
-        const repoRows: TeamStatusRow[] = terminals
-          .filter((t) => !isLeader(t))
-          .map((t) => {
-            const repoName = t.labels?.['bond.repo']?.replace(/^repos\//, '') || t.name || 'agente';
-            const branch = t.labels?.['bond.branch'] || ticket?.target_branch || '';
-            let state = 'trabajando';
-            if (t.status === 'blocked') state = 'bloqueado';
-            else if ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0) state = 'lista';
-            else if (t.status === 'working') state = 'trabajando';
-            return {
-              branch,
-              path: t.cwd || '',
-              repo: repoName,
-              state,
-              ahead: 0,
-              files: [],
-              dirty: 0,
-              integrated: false,
-              agent: {
-                name: t.name || repoName,
-                kind: t.agent || ticket?.agent || 'pi',
-                status: t.status || 'unknown',
-                pane: t.address,
-                terminal: t.address,
-              },
-            };
-          });
-
-        return [...rows, ...repoRows];
-      } catch {
-        return [];
+      } else {
+        return [await this.buildOrchestratorRow(run, ticket)];
       }
     }
 
@@ -1591,11 +1684,13 @@ export class Orchestrator {
               r.agent?.name !== 'hub leader'
           ),
         ];
+      } else if (rows.length === 0) {
+        rows = [await this.buildOrchestratorRow(run, ticket)];
       }
 
       return rows;
     } catch {
-      return [];
+      return [await this.buildOrchestratorRow(run, ticket)];
     }
   }
 

@@ -93,8 +93,8 @@ export default class BondAgents extends View {
     const label = String(row.style?.label ?? "Desconocido");
     const ahead = String(row.aheadLabel ?? "-");
     const files = String(row.filesLabel ?? "-");
-    const isLeader = agentName === "hub leader" || repoLabel === "orquestador" || row.agent?.name === "hub leader" || row.path === "/workspace/hub";
-    const roleTag = isLeader ? "Hub Leader" : "Worker";
+    const isLeader = agentName === "hub leader" || agentName === "Orquestador" || repoLabel === "orquestador" || row.agent?.name === "hub leader" || row.agent?.name === "Orquestador" || row.path === "/workspace/hub";
+    const roleTag = isLeader ? "Orquestador" : "Worker";
     const rowBorder = isLeader ? (t.bond_indigo ?? t.accent) : t.border;
     const initials = isLeader ? "👑" : agentName.slice(0, 2).toUpperCase();
 
@@ -410,7 +410,12 @@ export default class BondAgents extends View {
       this.teamStatusByRun,
       this.selectedTicketId
     );
+    const hasRun = Boolean(sections[0]?.run);
     const activeCount = sections[0]?.rows?.length ?? 0;
+    const pillText = hasRun
+      ? (activeCount > 0 ? `${activeCount} ${activeCount === 1 ? "activo" : "activos"}` : "1 activo")
+      : "Sin run activo";
+    const pillActive = hasRun;
 
     return v_flex()
       .id("bond-agents")
@@ -450,12 +455,12 @@ export default class BondAgents extends View {
                   .rounded(12)
                   .bg(t.raised)
                   .border_1()
-                  .border_color(hasSelected && activeCount > 0 ? (t.bond_indigo ?? t.accent) : t.border)
+                  .border_color(pillActive ? (t.bond_indigo ?? t.accent) : t.border)
                   .text_size(UI.text.tiny)
                   .font_family("JetBrains Mono")
                   .font_semibold()
-                  .text_color(hasSelected && activeCount > 0 ? (t.bond_indigo ?? t.accent) : t.dim)
-                  .child(hasSelected && activeCount > 0 ? `${activeCount} activos` : "Sin run activo")
+                  .text_color(pillActive ? (t.bond_indigo ?? t.accent) : t.dim)
+                  .child(pillText)
               )
               .child(
                 div()
