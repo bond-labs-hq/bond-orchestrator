@@ -353,4 +353,29 @@ Enter authorization code:
     assert.strictEqual(delRes.body.configured, false);
     assert.strictEqual(fs.existsSync(tokenPath), false, 'Token file should be deleted');
   });
+
+  it('correctly reassembles and validates wrapped Google OAuth URL troceada at ~100 cols', async () => {
+    const manager = new AgyLoginManager({
+      driver: fakeDriver,
+      runnerImage: 'bond-app-runner:p5',
+      dataDir: tempDir,
+    });
+
+    const line1 = 'Please visit the following URL to authenticate:';
+    const line2 = 'https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=107100';
+    const line3 = '547144-d02m1m6qf8r75k1o9p3.apps.googleusercontent.com&redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob';
+    const line4 = '&scope=openid+email&state=4f8b91c2e7a3';
+    const line5 = 'Enter authorization code:';
+
+    const wrappedPane = [line1, line2, line3, line4, line5].join('\n');
+
+    const extracted = manager.extractOAuthUrl(wrappedPane);
+    const expected =
+      'https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=107100547144-d02m1m6qf8r75k1o9p3.apps.googleusercontent.com&redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob&scope=openid+email&state=4f8b91c2e7a3';
+
+    assert.strictEqual(extracted, expected);
+    assert.ok(extracted.includes('client_id=107100547144-d02m1m6qf8r75k1o9p3'));
+    assert.ok(extracted.includes('redirect_uri='));
+    assert.ok(extracted.includes('state=4f8b91c2e7a3'));
+  });
 });

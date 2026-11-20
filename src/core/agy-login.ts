@@ -48,15 +48,31 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
     await execFileAsync('tmux', [
       'new-session',
       '-d',
+      '-x',
+      '512',
+      '-y',
+      '60',
       '-s',
       sessionName,
       `docker exec -it -u runner ${containerName} agy`,
     ]);
+    try {
+      await execFileAsync('tmux', ['set-option', '-t', sessionName, 'window-size', 'manual']);
+    } catch {
+      // Ignore if set-option fails or older tmux
+    }
   }
 
   async captureTmuxPane(sessionName: string): Promise<string> {
     try {
-      const { stdout } = await execFileAsync('tmux', ['capture-pane', '-t', sessionName, '-p']);
+      const { stdout } = await execFileAsync('tmux', [
+        'capture-pane',
+        '-t',
+        sessionName,
+        '-p',
+        '-S',
+        '-1000',
+      ]);
       return stdout;
     } catch {
       return '';
@@ -128,6 +144,47 @@ export class AgyLoginManager {
 
   extractOAuthUrl(pane: string): string | null {
     const clean = pane.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+    const lines = clean.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const httpIdx = line.indexOf('https://');
+      if (httpIdx === -1) continue;
+
+      let candidate = line.slice(httpIdx).trim().split(/\s+/)[0];
+      if (!candidate.includes('google.com') && !candidate.includes('oauth')) {
+        continue;
+      }
+
+      // Check if candidate wraps onto following contiguous lines without leading whitespace
+      let j = i + 1;
+      while (
+        j < lines.length &&
+        lines[j].length > 0 &&
+        !/^\s/.test(lines[j]) &&
+        !lines[j].startsWith('https://') &&
+        !lines[j].startsWith('http://') &&
+        !/^(?:Enter|Please|Select|Choose|Input|1\.|2\.)/i.test(lines[j]) &&
+        /^[a-zA-Z0-9\-._~:/?#\[\]@!$&'()*+,;%=]+$/.test(lines[j]) &&
+        (!candidate.includes('redirect_uri=') || !candidate.includes('state='))
+      ) {
+        candidate += lines[j];
+        j++;
+      }
+
+      // Check if URL appears complete (e.g. contains client_id and redirect_uri / state)
+      if (
+        candidate.includes('client_id=') &&
+        (candidate.includes('redirect_uri=') || candidate.includes('state='))
+      ) {
+        return candidate;
+      }
+
+      if (candidate.includes('redirect_uri=') || candidate.includes('state=')) {
+        return candidate;
+      }
+    }
+
     const matches = clean.match(/https:\/\/[^\s"'<>\\]+/g);
     if (!matches) return null;
     for (const url of matches) {
