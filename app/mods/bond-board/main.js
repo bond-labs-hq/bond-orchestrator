@@ -108,6 +108,7 @@ export default class BondBoard extends View {
       this.errors = {};
       this.fields = {
         title: InputState.new({ placeholder: "título del ticket" }),
+        model: InputState.new({ placeholder: "por defecto" }),
         issue: InputState.new({ placeholder: "https://github.com/org/repo/issues/123 (o pulsa Buscar)" }),
         repo: InputState.new({ placeholder: "https://github.com/org/repo" }),
         repos: TextareaState.new({ placeholder: "un repo por línea: https://github.com/org/repo [agente]" }),
@@ -352,7 +353,7 @@ export default class BondBoard extends View {
     const v = (k) => this.fields[k].value();
     const check = validateNewTicket({
       title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
-      base: v("base"), agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
+      base: v("base"), model: v("model"), agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
       story: this.carryBody && this.pickedIssue ? String(this.pickedIssue.body ?? "") : "",
     });
     this.errors = check.errors;
@@ -1451,6 +1452,7 @@ export default class BondBoard extends View {
         .child(div().w(90).child(this.field("Timeout min", input("timeout"), e.timeout))),
       this.field("Agente", h_flex().gap(6).flex_wrap()
         .children(AGENTS.map((a) => this.choice(`agent-${a}`, a, this.agent === a, () => { this.agent = a; }))), e.agent),
+      this.field("Modelo", input("model"), e.model),
     );
     if (this.mode !== "repo") {
       body.push(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()

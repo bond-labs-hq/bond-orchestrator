@@ -37,6 +37,8 @@ export interface SetupStateInputs {
   image: RunnerImageInfo;
   /** W-P4: the suggestions model (supi) stored in the setup state; null = «sin sugerencias». */
   suggestions_model?: string | null;
+  /** D-M1: the default working model for pi; null = provider baked default. */
+  default_model?: string | null;
 }
 
 /**
@@ -64,6 +66,7 @@ export function buildSetupState(inputs: SetupStateInputs): SetupState {
     },
     image: inputs.image,
     suggestions_model: inputs.suggestions_model ?? null,
+    default_model: inputs.default_model ?? null,
   };
 }
 

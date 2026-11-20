@@ -107,6 +107,27 @@ export function suggestSuggestionModel(ids) {
   );
 }
 
+/** Marcas que delatan modelos diminutos habitualmente sin soporte de tools/function calling. */
+const NO_TOOLS_RE = /(?:^|[-_/])(?:0\.[0-9]+|[1-3](?:\.[0-9]+)?)b\b|nano|tiny/i;
+/** Indicios de soporte de herramientas / código / instrucciones. */
+const TOOL_HINT_RE = /tool|func|coder|code|instruct|agent/i;
+
+/**
+ * Heurística para proponer «el modelo de trabajo por defecto» para pi entre los marcados:
+ * primero uno con indicios de tools sin ser enano, si no el primero que no sea enano
+ * (sin tools como 2b), y si todos son enanos, el primero de la lista.
+ * Devuelve null con la lista vacía.
+ */
+export function suggestDefaultModel(ids) {
+  const list = (Array.isArray(ids) ? ids : []).map((id) => String(id ?? "").trim()).filter(Boolean);
+  if (list.length === 0) return null;
+  const withTool = list.find((id) => TOOL_HINT_RE.test(id) && !NO_TOOLS_RE.test(id));
+  if (withTool) return withTool;
+  const nonTiny = list.find((id) => !NO_TOOLS_RE.test(id));
+  if (nonTiny) return nonTiny;
+  return list[0];
+}
+
 /**
  * El textarea de modelos es la fuente de verdad de los ids marcados; el multiselector
  * cargado del provider añade y quita líneas aquí (criterio 2: en el models.json solo

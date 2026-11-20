@@ -680,6 +680,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(plain, /check passed/);
     assert.ok(!plain.includes('Descripción') && !plain.includes('Encargo') && !plain.includes('Verificación'), 'campos fuera');
     assert.ok(plain.includes('Historia de usuario (issue)') && plain.includes('Buscar'), 'proveedor y Buscar');
+    assert.ok(plain.includes('Modelo'), 'campo modelo');
+    assert.match(fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8'), /model:\s*InputState\.new\(\{\s*placeholder:\s*"por defecto"/, 'placeholder por defecto');
     assert.ok(!plain.includes('Tope USD'), 'tope USD oculto con costes fuera');
 
     // 2. Issue elegida: badge con el id derivado y la rama (D1/D4).
@@ -1001,17 +1003,24 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(loaded.includes('llama-3b:free · sugerido'), 'criterio 3: la heurística propone el pequeño/gratis');
     assert.ok(loaded.includes('sin sugerencias'), 'opción «sin sugerencias» (guarda null)');
     assert.ok(loaded.includes('P2 del plan de la imagen, pendiente'), 'aviso: supi aún no está en la imagen');
+    assert.ok(loaded.includes('MODELO DE TRABAJO POR DEFECTO') && loaded.includes('pi-def-gpt-4o') && loaded.includes('pi-def-none'), 'selector de default_model');
+    assert.ok(loaded.includes('gpt-4o · sugerido'), 'criterio D-M1: la heurística de default propone modelo con tools');
+    assert.ok(loaded.includes('sin modelo por defecto'), 'opción «sin modelo por defecto»');
     const nothingChecked = checkSpec(settings('wp4-nothing', [LIST]));
     assert.match(nothingChecked, /check passed/);
     assert.ok(!nothingChecked.includes('MODELO PARA SUGERENCIAS'), 'sin marcados no hay selector de sugerencias');
+    assert.ok(!nothingChecked.includes('MODELO DE TRABAJO POR DEFECTO'), 'sin marcados no hay selector de default_model');
 
     // W-P5 (regresiones del usuario): el id que se guarda lleva prefijo `provider/`
     // (así lo espera supi/pi), la elección se persiste al hacer clic —no solo al
     // Guardar— y la elección explícita manda mientras su modelo siga marcado.
     const mainSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(mainSrc, /suggestions_model: cur \? this\.piFullId\(cur\) : null/, 'id de sugerencia con prefijo provider/');
+    assert.match(mainSrc, /default_model: curDef \? this\.piFullId\(curDef\) : null/, 'id de default_model con prefijo provider/');
     assert.match(mainSrc, /setPiSuggest\(cx, id\)[\s\S]{0,500}?api\("\/setup"/, 'la elección de sugerencia se guarda al hacer clic');
+    assert.match(mainSrc, /setPiDefault\(cx, id\)[\s\S]{0,500}?api\("\/setup"/, 'la elección de default se guarda al hacer clic');
     assert.match(mainSrc, /if \(checked\.includes\(this\.piSuggest\)\) return this\.piSuggest;/, 'la elección explícita no se ancla en el primero');
+    assert.match(mainSrc, /if \(checked\.includes\(this\.piDefault\)\) return this\.piDefault;/, 'la elección explícita de default no se ancla en el primero');
     // W-P5: overlays altos acotados a la ventana (height: 0.92) con cuerpo que rota
     // dentro; así los botones nunca se cortan por debajo del borde.
     assert.ok(mainSrc.includes('width: 480, height: 0.92'), 'overlay de credencial con altura acotada');

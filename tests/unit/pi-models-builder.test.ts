@@ -10,7 +10,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 // @ts-expect-error plain JS mod
-import { buildPiModelsDoc, normalizeBaseUrl, parseModelIds, validateConfigJson, suggestSuggestionModel, toggleModelLine } from '../../app/mods/bond-settings/pi-models.js';
+import { buildPiModelsDoc, normalizeBaseUrl, parseModelIds, validateConfigJson, suggestSuggestionModel, suggestDefaultModel, toggleModelLine } from '../../app/mods/bond-settings/pi-models.js';
 
 /** Fields pi's schema requires of a non-builtin provider and its models; throws otherwise. */
 function assertMatchesPiSchema(doc: any, name: string) {
@@ -121,5 +121,19 @@ describe('suggestions heuristic and model checkboxes (W-P4)', () => {
     assert.strictEqual(toggleModelLine('a', 'a'), '');
     assert.strictEqual(toggleModelLine('a\nb\nb', 'c'), 'a\nb\nc'); // deduplica al pasar por parseModelIds
     assert.strictEqual(toggleModelLine('a', '  '), 'a'); // id vacío no hace nada
+  });
+
+  it('D-M1: suggestDefaultModel prioriza modelos con tools/grandes sobre enanos sin tools', () => {
+    // Si hay un modelo de código/tools, se prefiere sobre un 2b sin tools
+    assert.strictEqual(suggestDefaultModel(['qwen3.5-2b', 'qwen2.5-coder:7b']), 'qwen2.5-coder:7b');
+    // flash-halogen no es enano, se prefiere sobre qwen3.5-2b
+    assert.strictEqual(suggestDefaultModel(['halogen-npu/qwen3.5-2b', 'halogen-npu/flash-halogen']), 'halogen-npu/flash-halogen');
+    // gpt-4o vs modelo enano
+    assert.strictEqual(suggestDefaultModel(['llama-3b:free', 'gpt-4o']), 'gpt-4o');
+    // Si todos son enanos, se queda con el primero
+    assert.strictEqual(suggestDefaultModel(['qwen3.5-2b', 'llama-3b']), 'qwen3.5-2b');
+    // Lista vacía o nula
+    assert.strictEqual(suggestDefaultModel([]), null);
+    assert.strictEqual(suggestDefaultModel(null), null);
   });
 });

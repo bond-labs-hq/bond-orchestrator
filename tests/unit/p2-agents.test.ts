@@ -213,7 +213,8 @@ describe('P2: El panel de Agentes siempre muestra el orquestador del run', () =>
     });
     const run = orchestrator.createRun(ticket.id);
     runRepo.update(run.id, {
-      state: 'cancelled',
+      state: 'blocked',
+      failure_reason: 'cancelled',
       container_name: 'test-ctr',
     });
 

@@ -9,7 +9,7 @@ import { EventBus } from '../sse/event-bus.ts';
 import { DockerClient, type DockerContainerSummary } from '../runner/docker-client.ts';
 import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
-import { HcClient, HcError, machineNameForRun, type HcMachineInfo } from '../runner/hc-client.ts';
+import { HcClient, HcError, machineNameForRun, type HcMachineInfo, type HcTerminalDetails } from '../runner/hc-client.ts';
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerBuildOptions, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
@@ -2154,8 +2154,10 @@ export class Orchestrator {
     if (cmd) return [...cmd];
     // Hub agent runs read-only pi in print mode regardless of the ticket's agent (P3 criterion 5)
     const argv = ['pi', '-p', '--no-session', '--no-approve', '--tools', 'read,grep,find,ls'];
-    // Review L-4 / M-4: pass model only when ticket.agent is pi
-    if (ticket.agent === 'pi' && ticket.model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(ticket.model)) argv.push('--model', ticket.model);
+    // Review L-4 / M-4: pass model only when ticket.agent is pi; default_model applies if ticket has no model (D-M1)
+    const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
+    const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
+    if (model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(model)) argv.push('--model', model);
     return argv;
   }
 
@@ -2207,6 +2209,7 @@ export class Orchestrator {
       if (!reused) {
         const terminal = await session.launchTeam(this.hcClient, run.hc_machine!, ticket, analysis.repos, {
           onTerminal: (address) => this.runRepo.update(runId, { hc_terminal: address }),
+          defaultModel: this.settingsRepo?.getSetupSelection?.()?.default_model,
         });
         this.runRepo.update(runId, { hc_terminal: terminal });
       } else {
@@ -2956,9 +2959,11 @@ fi
     }
     const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
     const prompt = (promptOverride ?? story).trim();
-    // P4: the ticket's model for pi (`--model provider/id`), e.g. llamaswap/flash-halogen.
-    if (ticket.agent === 'pi' && ticket.model) {
-      return prompt ? ['pi', '--model', ticket.model, prompt] : ['pi', '--model', ticket.model];
+    // P4 & D-M1: the ticket's model for pi (`--model provider/id`), or default_model if ticket has none.
+    const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
+    const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
+    if (ticket.agent === 'pi' && model) {
+      return prompt ? ['pi', '--model', model, prompt] : ['pi', '--model', model];
     }
     return prompt ? [ticket.agent, prompt] : [ticket.agent];
   }
@@ -2994,8 +2999,10 @@ fi
     const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
     const prompt = (promptOverride ?? story).trim();
     const argv = ['bond', 'tui', '--agent', ticket.agent, '--'];
-    // P4 (D-D): el modelo solo aplica a pi; viaja tras `--` junto al encargo.
-    if (ticket.agent === 'pi' && ticket.model) argv.push('--model', ticket.model);
+    // P4 (D-D) & D-M1: el modelo solo aplica a pi; default_model si el ticket no trae modelo.
+    const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
+    const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
+    if (ticket.agent === 'pi' && model) argv.push('--model', model);
     if (prompt) argv.push(prompt);
     return argv;
   }
@@ -3432,6 +3439,7 @@ fi
       github: this.settingsRepo.getGitHubSummary(),
       image,
       suggestions_model: selection.suggestions_model,
+      default_model: selection.default_model,
     });
   }
 
@@ -3440,6 +3448,7 @@ fi
     agents_selected?: string[];
     setup_done?: boolean;
     suggestions_model?: string | null;
+    default_model?: string | null;
   }): void {
     this.settingsRepo.saveSetupSelection(selection);
   }

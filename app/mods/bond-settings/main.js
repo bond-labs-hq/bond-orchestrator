@@ -30,7 +30,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui
 import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
 import { api } from "./api.js";
 import { UI } from "./brand.js";
-import { buildPiModelsDoc, validateConfigJson, normalizeBaseUrl, parseModelIds, suggestSuggestionModel, toggleModelLine } from "./pi-models.js";
+import { buildPiModelsDoc, validateConfigJson, normalizeBaseUrl, parseModelIds, suggestSuggestionModel, suggestDefaultModel, toggleModelLine } from "./pi-models.js";
 
 const RELOAD_KEY = "bond.settings.reload";
 
@@ -63,6 +63,8 @@ export default class BondSettings extends View {
       this.piListError = null; // network problems: aviso, and manual entry stays open
       this.piSuggest = undefined; // undefined = untouched (the heuristic proposes); "" = «sin sugerencias»
       this.piSavedSuggestions = null; // suggestions_model as the orchestrator has it (GET /setup)
+      this.piDefault = undefined; // undefined = untouched; "" = «sin modelo por defecto»
+      this.piSavedDefault = null; // default_model as the orchestrator has it (GET /setup)
       this.piProviderName = String(p.provider ?? "").trim(); // fallback prefix for full ids
       // W-P5: the list loads by itself when the URL field loses focus (no button), and
       // a small animated line marks the wait.
@@ -82,6 +84,7 @@ export default class BondSettings extends View {
         try {
           const s = await api("/setup");
           if (typeof s?.suggestions_model === "string") this.piSavedSuggestions = s.suggestions_model;
+          if (typeof s?.default_model === "string") this.piSavedDefault = s.default_model;
           cx.notify();
         } catch {
           /* orchestrator unreachable: the form works without the saved choice */
@@ -293,6 +296,14 @@ export default class BondSettings extends View {
             notify({ title: "Credencial guardada, pero no el modelo de sugerencias", body: String(e?.message ?? e), level: "warning" });
           }
         }
+        if (this.isPi && !this.advanced && (this.checkedModels().length > 0 || this.piDefault !== undefined)) {
+          const curDef = this.currentDefault();
+          try {
+            await api("/setup", { method: "PUT", body: { default_model: curDef ? this.piFullId(curDef) : null } });
+          } catch (e) {
+            notify({ title: "Credencial guardada, pero no el modelo por defecto", body: String(e?.message ?? e), level: "warning" });
+          }
+        }
         notify({ title: `Credencial de ${p.agent} guardada`, level: "success" });
         setShared(RELOAD_KEY, Date.now());
         closeOverlay(p.overlay);
@@ -334,6 +345,21 @@ export default class BondSettings extends View {
       if (saved) return saved;
     }
     return suggestSuggestionModel(checked);
+  }
+
+  /** D-M1: current default working model for pi: explicit choice if still checked,
+   * else saved choice if still checked, else heuristic (tools first, else first). */
+  currentDefault() {
+    const checked = this.checkedModels();
+    if (this.piDefault !== undefined) {
+      if (!this.piDefault) return null; // «sin modelo por defecto» explícito
+      if (checked.includes(this.piDefault)) return this.piDefault;
+    }
+    if (this.piSavedDefault) {
+      const saved = checked.find((id) => this.piFullId(id) === this.piSavedDefault || id === this.piSavedDefault);
+      if (saved) return saved;
+    }
+    return suggestDefaultModel(checked);
   }
 
   // Ask the orchestrator to proxy GET {base}/models (POST /setup/models). The provider
@@ -386,6 +412,19 @@ export default class BondSettings extends View {
       const cur = this.currentSuggest();
       try {
         await api("/setup", { method: "PUT", body: { suggestions_model: cur ? this.piFullId(cur) : null } });
+      } catch {
+        /* orquestador no alcanza: Guardar lo reintenta */
+      }
+    });
+  }
+
+  setPiDefault(cx, id) {
+    this.piDefault = id ?? "";
+    cx.notify();
+    cx.spawn(async () => {
+      const cur = this.currentDefault();
+      try {
+        await api("/setup", { method: "PUT", body: { default_model: cur ? this.piFullId(cur) : null } });
       } catch {
         /* orquestador no alcanza: Guardar lo reintenta */
       }
@@ -789,10 +828,8 @@ export default class BondSettings extends View {
               .child(div().flex_1().text_size(UI.text.small).text_color(t.foreground).truncate().child(id));
           })]
         : []),
-      // Elegir «para sugerencias» solo entre los marcados (heurística free → barato →
-      // primero, o «sin sugerencias»). La elección viaja en PUT /setup y el orquestador
-      // la inyecta por run como ~/.pi/agent/supi/config.json.
-      ...(this.checkedModels().length > 0 ? [this.piSuggestionsArea()] : []),
+      // Elegir modelo de trabajo por defecto y «para sugerencias» solo entre los marcados.
+      ...(this.checkedModels().length > 0 ? [this.piDefaultModelArea(), this.piSuggestionsArea()] : []),
     ], [
       this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
       this.button("cred-mode", "Modo avanzado: pegar JSON", false, (cx) => this.toggleMode(cx)),
@@ -804,6 +841,27 @@ export default class BondSettings extends View {
     this.advanced = !this.advanced;
     this.error = null;
     cx.notify();
+  }
+
+  /** D-M1: «modelo por defecto» se elige entre los marcados; primero con tools si se puede. */
+  piDefaultModelArea() {
+    const t = theme();
+    const cur = this.currentDefault();
+    const row = (domId, value, text) => {
+      const on = cur === value;
+      return h_flex().id(domId).gap(8).items_center().px(4).py(2).rounded(UI.radius).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => this.setPiDefault(cx, value))
+        .child(div().w(34).text_size(UI.text.body).text_color(on ? t.working : t.dim).child(on ? "[•]" : "[ ]"))
+        .child(div().flex_1().text_size(UI.text.small).text_color(t.foreground).truncate().child(text));
+    };
+    return v_flex().gap(2)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child("MODELO DE TRABAJO POR DEFECTO"))
+      .children(this.checkedModels().map((id) =>
+        row(`pi-def-${slug(id)}`, id, id + (this.piDefault === undefined && cur === id ? " · sugerido" : ""))))
+      .child(row("pi-def-none", null, "sin modelo por defecto"))
+      .child(div().text_size(11).text_color(t.dim)
+        .child("Se usa en los runs de tickets que no especifiquen modelo. Si el ticket trae uno explícito, manda el del ticket."));
   }
 
   /** W-P4: «para sugerencias» se elige solo entre los marcados; la heurística propone

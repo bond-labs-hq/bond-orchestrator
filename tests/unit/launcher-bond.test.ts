@@ -26,7 +26,7 @@ class FakeBondDocker extends DockerClient {
   }
 }
 
-function makeOrchestrator(opts: { launcher?: 'bond' | 'pi'; agentCommand?: string[] | null } = {}) {
+function makeOrchestrator(opts: { launcher?: 'bond' | 'pi'; agentCommand?: string[] | null; defaultModel?: string | null } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-test-'));
   const config = loadConfig({
     dataDir,
@@ -37,6 +37,9 @@ function makeOrchestrator(opts: { launcher?: 'bond' | 'pi'; agentCommand?: strin
   orch.config = config;
   const docker = new FakeBondDocker();
   orch.dockerClient = docker;
+  orch.settingsRepo = {
+    getSetupSelection: () => ({ default_model: opts.defaultModel ?? null }),
+  };
   return { orch: orch as Orchestrator, docker };
 }
 
@@ -105,5 +108,37 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
     const argv = await orch.resolveAgentCommand(null, ticket());
     assert.match(argv[0], /^pi$/);
     assert.strictEqual(docker.execCalls.length, 0);
+  });
+
+  describe('D-M1 / D-M2: default_model en lanzador', () => {
+    it('ticket sin model y agente pi con default_model: inyecta --model <default_model>', async () => {
+      const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: undefined }));
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    });
+
+    it('ticket con modelo explícito manda sobre default_model', async () => {
+      const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/otro-modelo' });
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: 'llamaswap/flash-halogen' }));
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    });
+
+    it('ticket sin modelo y sin default_model: comportamiento actual sin --model', async () => {
+      const { orch } = makeOrchestrator({ defaultModel: null });
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: undefined }));
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', 'como usuario quiero X\n\nhaz Y']);
+    });
+
+    it('agente distinto de pi no recibe --model aunque haya default_model', async () => {
+      const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'claude', model: undefined }));
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', 'como usuario quiero X\n\nhaz Y']);
+    });
+
+    it('fallback pelado (agentCommandFor): ticket sin model y con default_model usa pi --model <default_model>', () => {
+      const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
+      const argv = orch.agentCommandFor(ticket({ model: undefined }));
+      assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    });
   });
 });

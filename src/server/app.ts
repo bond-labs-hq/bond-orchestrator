@@ -663,6 +663,7 @@ export function createServer(orchestrator: Orchestrator): Server {
             agents_selected?: string[];
             setup_done?: boolean;
             suggestions_model?: string | null;
+            default_model?: string | null;
           } = {};
           if (body.agents_selected !== undefined) {
             const sel: unknown = body.agents_selected;
@@ -690,6 +691,15 @@ export function createServer(orchestrator: Orchestrator): Server {
             else if (typeof v === 'string') selection.suggestions_model = v.trim() || null;
             else {
               sendJson(400, { error: "'suggestions_model' must be a string or null" });
+              return;
+            }
+          }
+          if (body.default_model !== undefined) {
+            const v = body.default_model;
+            if (v === null) selection.default_model = null;
+            else if (typeof v === 'string') selection.default_model = v.trim() || null;
+            else {
+              sendJson(400, { error: "'default_model' must be a string or null" });
               return;
             }
           }

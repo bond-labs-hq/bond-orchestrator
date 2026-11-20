@@ -177,13 +177,13 @@ describe('SettingsRepository setup store (app_settings)', () => {
   it('unset reads as no selection and setup_done false; only given fields change', () => {
     const db = initDatabase(':memory:');
     const repo = new SettingsRepository(db);
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [], suggestions_model: null });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [], suggestions_model: null, default_model: null });
 
     repo.saveSetupSelection({ agents_selected: ['pi', 'agy'] });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'], suggestions_model: null });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null });
 
     repo.saveSetupSelection({ setup_done: true });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'], suggestions_model: null });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null });
 
     repo.saveSetupSelection({ setup_done: false });
     assert.strictEqual(repo.getSetupSelection().setup_done, false);
@@ -208,6 +208,22 @@ describe('SettingsRepository setup store (app_settings)', () => {
     // a corrupted value reads as null instead of throwing; PUT overwrites it
     repo.setSetting('suggestions_model', 'no-es-json');
     assert.strictEqual(repo.getSetupSelection().suggestions_model, null);
+  });
+
+  it('D-M1: default_model stores a string or null and only changes when given', () => {
+    const db = initDatabase(':memory:');
+    const repo = new SettingsRepository(db);
+    repo.saveSetupSelection({ agents_selected: ['pi'] });
+
+    repo.saveSetupSelection({ default_model: 'llamaswap/flash-halogen' });
+    assert.strictEqual(repo.getSetupSelection().default_model, 'llamaswap/flash-halogen');
+    assert.deepStrictEqual(repo.getSetupSelection().agents_selected, ['pi']);
+
+    repo.saveSetupSelection({ default_model: null });
+    assert.strictEqual(repo.getSetupSelection().default_model, null);
+
+    repo.setSetting('default_model', 'no-es-json');
+    assert.strictEqual(repo.getSetupSelection().default_model, null);
   });
 });
 
@@ -319,6 +335,22 @@ describe('GET/PUT /api/v1/setup', () => {
     assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { suggestions_model: '  ' } })).body.suggestions_model, null);
     assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { suggestions_model: 42 } })).status, 400);
     assert.strictEqual((await req('/api/v1/setup')).body.suggestions_model, null);
+  });
+
+  it('D-M1: PUT default_model persists a string or null (lax: no provider check)', async () => {
+    const put = await req('/api/v1/setup', { method: 'PUT', body: { default_model: 'llamaswap/flash-halogen' } });
+    assert.strictEqual(put.status, 200);
+    assert.strictEqual(put.body.default_model, 'llamaswap/flash-halogen');
+    assert.strictEqual((await req('/api/v1/setup')).body.default_model, 'llamaswap/flash-halogen');
+
+    // null removes the default; surrounding fields keep their value
+    const off = await req('/api/v1/setup', { method: 'PUT', body: { default_model: null } });
+    assert.strictEqual(off.body.default_model, null);
+
+    // empty string reads as null; a non-string is rejected without saving
+    assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { default_model: '  ' } })).body.default_model, null);
+    assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { default_model: 42 } })).status, 400);
+    assert.strictEqual((await req('/api/v1/setup')).body.default_model, null);
   });
 });
 

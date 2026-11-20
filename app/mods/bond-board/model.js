@@ -458,7 +458,10 @@ export function validateNewTicket(form) {
   const base = String(f.base ?? "").trim();
   if (base && !BRANCH.test(base)) errors.base = "Rama no válida";
 
+  const model = String(f.model ?? "").trim();
+
   const body = { title, agent };
+  if (model) body.model = model;
   if (mode !== "repo" && f.team_engine) {
     body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";
   }

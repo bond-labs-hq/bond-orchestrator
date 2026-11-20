@@ -519,7 +519,7 @@ export class HubSession {
     machine: string,
     ticket: Ticket,
     repos: HubAnalysisRepo[],
-    opts: { waitMs?: number; pollMs?: number; onTerminal?: (address: string) => void } = {}
+    opts: { waitMs?: number; pollMs?: number; onTerminal?: (address: string) => void; defaultModel?: string | null } = {}
   ): Promise<string> {
     const waitMs = opts.waitMs ?? 180_000;
     const pollMs = opts.pollMs ?? 1000;
@@ -595,9 +595,10 @@ export class HubSession {
 
       const agentCmd = ticket.agent === 'pi' || !ticket.agent ? 'pi' : ticket.agent;
       let modelArg = '';
-      if (ticket.model) {
-        if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
-        modelArg = `--model ${shq(ticket.model)} `;
+      const effectiveModel = ticket.model || (agentCmd === 'pi' ? opts.defaultModel : null);
+      if (effectiveModel) {
+        if (!MODEL_RE.test(effectiveModel)) throw new HubMountError(`Invalid model '${effectiveModel}'`);
+        modelArg = `--model ${shq(effectiveModel)} `;
       }
       const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
       const runRes = await this.runner(['herdr', 'pane', 'run', pane, runCmd], 15_000);
@@ -721,9 +722,10 @@ export class HubSession {
 
     const agentCmd = ticket.agent === 'pi' || !ticket.agent ? 'pi' : ticket.agent;
     let modelArg = '';
-    if (ticket.model) {
-      if (!MODEL_RE.test(ticket.model)) throw new HubMountError(`Invalid model '${ticket.model}'`);
-      modelArg = `--model ${shq(ticket.model)} `;
+    const effectiveModel = ticket.model || (agentCmd === 'pi' ? opts.defaultModel : null);
+    if (effectiveModel) {
+      if (!MODEL_RE.test(effectiveModel)) throw new HubMountError(`Invalid model '${effectiveModel}'`);
+      modelArg = `--model ${shq(effectiveModel)} `;
     }
     const leaderShellCmd = `cd ${HUB_DIR} && export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 BOND_TEAM_LABELS='herdr.space=s1,herdr.tab=t1' && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
     const terminal = await hc.startTerminal(

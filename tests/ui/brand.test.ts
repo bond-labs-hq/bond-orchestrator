@@ -245,6 +245,10 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(r.body.hub_url, 'https://github.com/org/hub.git');
     assert.strictEqual(r.body.hub_base, 'develop');
 
+    const withModel = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', model: 'llamaswap/flash-halogen' });
+    assert.strictEqual(withModel.ok, true);
+    assert.strictEqual(withModel.body.model, 'llamaswap/flash-halogen');
+
     assert.deepStrictEqual(board.TEAM_ENGINES, [
       { id: 'hc', label: 'Paneles nativos (hc)' },
       { id: 'herdr', label: 'TUI clásica (herdr)' },
