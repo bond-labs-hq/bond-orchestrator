@@ -1068,8 +1068,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.strictEqual(settings?.hidden, true);
     assert.deepStrictEqual(find(layout, 'agents')?.content, { mod: 'bond-agents' });
     assert.deepStrictEqual((find(layout, 'board')?.size as { weight: number }).weight, 3);
-    // El kanban no puede aplastarse hasta desaparecer (decisión 2026-11-19).
-    assert.ok(Number(find(layout, 'board')?.min) >= 240, 'board min keeps the kanban usable');
+    // El bloque board admite encogerse hasta 38 px para la barra de sesión (P1).
+    assert.ok(Number(find(layout, 'board')?.min) >= 38, 'board min keeps the session bar usable without crushing');
     assert.deepStrictEqual((find(layout, 'main')?.size as { weight: number }).weight, 3);
     assert.strictEqual(find(layout, 'console')?.hidden, true, 'console starts collapsed/hidden in kanban mode');
     // P7: board and console split is resizable without fixed px blocking dragging

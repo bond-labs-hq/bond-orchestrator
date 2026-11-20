@@ -63,6 +63,9 @@ export default class BondBoard extends View {
       try {
         run("layout.hide", { id: "console" });
       } catch {}
+      try {
+        run("layout.resize", { id: "board", weight: 3 });
+      } catch {}
     }
     if (this.view === "launch") {
       // D20: the clone uses the GitHub credential stored in Ajustes (the user's gh
