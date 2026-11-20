@@ -163,7 +163,7 @@ describe('Agy OAuth Login (P1)', () => {
 
   it('completes the full OAuth login flow, extracts 0600 token, and destroys ephemeral container', async () => {
     const mockUrl =
-      'https://accounts.google.com/o/oauth2/auth?client_id=fake-client.apps.googleusercontent.com&scope=openid+email';
+      'https://accounts.google.com/o/oauth2/auth?client_id=fake-client.apps.googleusercontent.com&scope=openid+email&state=test_state_123';
     fakeDriver.paneOutput = `
 Select an authentication method:
   1. Google OAuth
@@ -377,5 +377,55 @@ Enter authorization code:
     assert.ok(extracted.includes('client_id=107100547144-d02m1m6qf8r75k1o9p3'));
     assert.ok(extracted.includes('redirect_uri='));
     assert.ok(extracted.includes('state=4f8b91c2e7a3'));
+  });
+
+  it('correctly reassembles Google OAuth URL split across 2 lines at 512 cols ending in +ht', async () => {
+    const manager = new AgyLoginManager({
+      driver: fakeDriver,
+      runnerImage: 'bond-app-runner:p5',
+      dataDir: tempDir,
+    });
+
+    // Line 1: Exactly 510 chars ending in +ht
+    const prefix = 'https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=107100547144.apps.googleusercontent.com&redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob&scope=openid+email+';
+    const padding = 'x'.repeat(510 - prefix.length - '+ht'.length);
+    const line1 = `${prefix}${padding}+ht`;
+    assert.strictEqual(line1.length, 510);
+    assert.ok(line1.endsWith('+ht'));
+
+    // Line 2: Continues with tps%3A%2F%2F...&state=XXXX
+    const line2 = 'tps%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform&state=SEC_STATE_XYZ987';
+
+    const pane = [
+      'Please visit the following URL to authenticate:',
+      line1,
+      line2,
+      '',
+      'Enter authorization code:',
+    ].join('\n');
+
+    const extracted = manager.extractOAuthUrl(pane);
+    assert.ok(extracted, 'Should extract the combined URL');
+    assert.strictEqual(extracted, `${line1}${line2}`);
+    assert.ok(extracted.includes('+https%3A%2F%2Fwww.googleapis.com'));
+    assert.ok(extracted.includes('state=SEC_STATE_XYZ987'));
+  });
+
+  it('returns null and does not publish incomplete URL when state= is missing', async () => {
+    const manager = new AgyLoginManager({
+      driver: fakeDriver,
+      runnerImage: 'bond-app-runner:p5',
+      dataDir: tempDir,
+    });
+
+    const incompletePane = `
+Please visit the following URL to authenticate:
+https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=107100547144.apps.googleusercontent.com&redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob&scope=openid+email
+
+Enter authorization code:
+    `;
+
+    const extracted = manager.extractOAuthUrl(incompletePane);
+    assert.strictEqual(extracted, null, 'Must return null if state= is missing');
   });
 });

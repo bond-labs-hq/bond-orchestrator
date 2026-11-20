@@ -156,43 +156,29 @@ export class AgyLoginManager {
         continue;
       }
 
-      // Check if candidate wraps onto following contiguous lines without leading whitespace
+      // When the URL fragment appears incomplete (does not contain state=),
+      // concatenate following contiguous lines while they don't start with whitespace and are not empty
       let j = i + 1;
       while (
+        !candidate.includes('state=') &&
         j < lines.length &&
-        lines[j].length > 0 &&
+        lines[j].trim().length > 0 &&
         !/^\s/.test(lines[j]) &&
         !lines[j].startsWith('https://') &&
-        !lines[j].startsWith('http://') &&
-        !/^(?:Enter|Please|Select|Choose|Input|1\.|2\.)/i.test(lines[j]) &&
-        /^[a-zA-Z0-9\-._~:/?#\[\]@!$&'()*+,;%=]+$/.test(lines[j]) &&
-        (!candidate.includes('redirect_uri=') || !candidate.includes('state='))
+        !lines[j].startsWith('http://')
       ) {
-        candidate += lines[j];
+        const nextChunk = lines[j].trim().split(/\s+/)[0];
+        candidate += nextChunk;
         j++;
       }
 
-      // Check if URL appears complete (e.g. contains client_id and redirect_uri / state)
-      if (
-        candidate.includes('client_id=') &&
-        (candidate.includes('redirect_uri=') || candidate.includes('state='))
-      ) {
-        return candidate;
-      }
-
-      if (candidate.includes('redirect_uri=') || candidate.includes('state=')) {
+      // Return only complete URLs that contain state=
+      if (candidate.includes('state=')) {
         return candidate;
       }
     }
 
-    const matches = clean.match(/https:\/\/[^\s"'<>\\]+/g);
-    if (!matches) return null;
-    for (const url of matches) {
-      if (url.includes('google.com') || url.includes('oauth')) {
-        return url;
-      }
-    }
-    return matches[0] || null;
+    return null;
   }
 
   async start(): Promise<AgyLoginSessionState> {
