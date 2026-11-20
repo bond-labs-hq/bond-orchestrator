@@ -117,6 +117,20 @@ export default class BondSettings extends View {
       return;
     }
     if (this.view === "rebuild") return;
+    if (this.view === "agy-login") {
+      this.agyStatus = "starting";
+      this.agyUrl = null;
+      this.agyEmail = null;
+      this.agyError = null;
+      this.agyCode = InputState.new({ placeholder: "pega aquí el código de autorización" });
+      this.agyBusy = false;
+      this.startAgyLogin(cx);
+      cx.timer.every(800, (cx) => {
+        if (this.agyStatus === "success" || this.agyStatus === "error") return;
+        this.pollAgyStatus(cx);
+      });
+      return;
+    }
 
     this.creds = [];
     this.loadError = null;
@@ -639,6 +653,9 @@ export default class BondSettings extends View {
   key(e, cx) {
     if (e.key === "escape") {
       closeOverlay(props().overlay);
+      if (this.view === "agy-login") {
+        this.cancelAgyLogin(cx, false);
+      }
       cx.stop_propagation();
     }
   }
@@ -678,16 +695,208 @@ export default class BondSettings extends View {
       .child(div().text_size(11).text_color(t.dim).child("Cada pieza se edita abajo: gh, credenciales y rebuild."));
   }
 
+  startAgyLogin(cx) {
+    this.agyStatus = "starting";
+    this.agyUrl = null;
+    this.agyEmail = null;
+    this.agyError = null;
+    this.agyBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api("/settings/agy/login/start", { method: "POST" });
+        if (res?.status) this.agyStatus = res.status;
+        if (res?.url) this.agyUrl = res.url;
+        if (res?.email) this.agyEmail = res.email;
+        if (res?.error) this.agyError = res.error;
+      } catch (e) {
+        this.agyStatus = "error";
+        this.agyError = String(e?.message ?? e);
+      } finally {
+        this.agyBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  pollAgyStatus(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api("/settings/agy/login/status");
+        if (!res) return;
+        let changed = false;
+        if (res.status && res.status !== this.agyStatus) {
+          this.agyStatus = res.status;
+          changed = true;
+        }
+        if (res.url && res.url !== this.agyUrl) {
+          this.agyUrl = res.url;
+          changed = true;
+        }
+        if (res.email && res.email !== this.agyEmail) {
+          this.agyEmail = res.email;
+          changed = true;
+        }
+        if (res.error && res.error !== this.agyError) {
+          this.agyError = res.error;
+          changed = true;
+        }
+        if (changed) {
+          if (this.agyStatus === "waiting_code") {
+            this.agyCode.focus();
+          }
+          cx.notify();
+        }
+      } catch {}
+    });
+  }
+
+  submitAgyCode(cx) {
+    const code = this.agyCode.value().trim();
+    if (!code) {
+      this.agyError = "El código no puede estar vacío.";
+      cx.notify();
+      return;
+    }
+    this.agyBusy = true;
+    this.agyError = null;
+    this.agyStatus = "authenticating";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api("/settings/agy/login/code", {
+          method: "POST",
+          body: { code },
+        });
+        if (res?.status) this.agyStatus = res.status;
+        if (res?.email) this.agyEmail = res.email;
+        if (res?.error) this.agyError = res.error;
+      } catch (e) {
+        this.agyStatus = "error";
+        this.agyError = String(e?.message ?? e);
+      } finally {
+        this.agyBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  cancelAgyLogin(cx, close = true) {
+    const p = props() ?? {};
+    cx.spawn(async (cx) => {
+      try {
+        await api("/settings/agy/login/cancel", { method: "POST" });
+      } catch {}
+      if (close && p.overlay) {
+        closeOverlay(p.overlay);
+      }
+    });
+  }
+
+  finishAgyLogin(cx) {
+    const p = props() ?? {};
+    cx.spawn(async (cx) => {
+      try {
+        await api("/settings/agy/login/finish", { method: "POST" });
+      } catch {}
+      if (p.overlay) {
+        closeOverlay(p.overlay);
+      }
+    });
+  }
+
+  renderAgyLogin(p) {
+    const t = theme();
+    const children = [];
+
+    children.push(
+      div().text_size(11.5).text_color(t.dim)
+        .child("Login OAuth para agy en un contenedor efímero. Al autenticar, la sesión se guarda en el orquestador (0600) y se inyecta en cada run.")
+    );
+
+    if (this.agyStatus === "starting") {
+      children.push(
+        v_flex().gap(6).py(12).items_center()
+          .child(div().text_size(12).text_color(t.muted).child("Iniciando contenedor y agy…"))
+          .child(div().text_size(11).text_color(t.dim).child("Generando la URL de autorización de Google…"))
+      );
+    } else if (this.agyStatus === "waiting_code") {
+      children.push(
+        v_flex().gap(8)
+          .child(div().text_size(12).font_semibold().text_color(t.foreground).child("1. Abre este enlace en tu navegador:"))
+          .child(
+            h_flex().gap(6).items_center()
+              .child(
+                div().flex_1().p(8).rounded(UI.radius).border_1().border_color(t.border).bg(t.background).text_size(11).truncate()
+                  .child(this.agyUrl || "Cargando URL…")
+              )
+              .when(Boolean(this.agyUrl), (el) =>
+                el.child(
+                  this.button("agy-copy-url", "Copiar", false, () => {
+                    exec("sh", ["-c", 'printf "%s" "$1" | xclip -selection clipboard 2>/dev/null || wl-copy 2>/dev/null || true', "--", this.agyUrl]);
+                    notify({ title: "URL copiada", body: "Pégala en tu navegador para autorizar", level: "info" });
+                  })
+                )
+              )
+          )
+          .child(div().text_size(12).font_semibold().text_color(t.foreground).pt(4).child("2. Pega el código de autorización:"))
+          .child(
+            Input.new(this.agyCode).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5)
+          )
+      );
+    } else if (this.agyStatus === "authenticating") {
+      children.push(
+        v_flex().gap(6).py(12).items_center()
+          .child(div().text_size(12).text_color(t.muted).child("Verificando código y autenticando con agy…"))
+          .child(div().text_size(11).text_color(t.dim).child("Guardando sesión en el orquestador…"))
+      );
+    } else if (this.agyStatus === "success") {
+      children.push(
+        v_flex().gap(8).py(8)
+          .child(div().text_size(13).font_semibold().text_color(t.working).child(`✓ Autenticado con éxito${this.agyEmail ? `: ${this.agyEmail}` : ""}`))
+          .child(div().text_size(11.5).text_color(t.dim).child("La sesión ha quedado guardada en el orquestador (0600). El contenedor efímero se ha destruido."))
+      );
+    }
+
+    if (this.agyError) {
+      children.push(
+        div().pt(4).text_size(11.5).text_color(t.blocked).child(`Error: ${this.agyError}`)
+      );
+    }
+
+    const actions = [];
+    if (this.agyStatus === "success") {
+      actions.push(this.button("agy-finish", "Listo", true, (cx) => this.finishAgyLogin(cx)));
+    } else if (this.agyStatus === "waiting_code") {
+      actions.push(this.button("agy-cancel", "Cancelar", false, (cx) => this.cancelAgyLogin(cx)));
+      actions.push(this.button("agy-submit", this.agyBusy ? "Enviando…" : "Enviar código", true, (cx) => this.submitAgyCode(cx)));
+    } else if (this.agyStatus === "error") {
+      actions.push(this.button("agy-cancel", "Cerrar", false, (cx) => this.cancelAgyLogin(cx)));
+      actions.push(this.button("agy-retry", "Reintentar", true, (cx) => this.startAgyLogin(cx)));
+    } else {
+      actions.push(this.button("agy-cancel", "Cancelar", false, (cx) => this.cancelAgyLogin(cx)));
+    }
+
+    return this.renderDialog("Login OAuth de agy", children, actions, true);
+  }
+
   renderPanel() {
     const t = theme();
-    const row = (c) => h_flex().id(`cred-${c.agent}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
-      .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(c.agent))
-      .child(div().flex_1().text_size(UI.text.small).text_color(c.configured ? t.working : t.dim).truncate()
-        .child(c.configured ? `credencial${c.provider ? ` · ${c.provider}` : ""}` : "sin credencial"))
-      .child(this.button(`renew-${c.agent}`, c.configured ? "Renovar" : "Iniciar", false, () => openOverlay({
-        mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
-        props: { view: "credential", agent: c.agent, provider: c.provider ?? "" },
-      })));
+    const row = (c) => {
+      const isAgy = c.agent === "agy";
+      const statusText = c.configured
+        ? (c.email ? c.email : `credencial${c.provider ? ` · ${c.provider}` : ""}`)
+        : "sin credencial";
+      const btnText = isAgy ? "Login OAuth…" : (c.configured ? "Renovar" : "Iniciar");
+      return h_flex().id(`cred-${c.agent}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
+        .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(c.agent))
+        .child(div().flex_1().text_size(UI.text.small).text_color(c.configured ? t.working : t.dim).truncate()
+          .child(statusText))
+        .child(this.button(`renew-${c.agent}`, btnText, false, () => openOverlay({
+          mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
+          props: isAgy ? { view: "agy-login" } : { view: "credential", agent: c.agent, provider: c.provider ?? "" },
+        })));
+    };
     return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).font_family("JetBrains Mono").overflow_y_scrollbar()
       .child(h_flex().items_center()
         .child(div().flex_1().text_size(UI.text.title).font_semibold().child("Ajustes"))
@@ -751,13 +960,15 @@ export default class BondSettings extends View {
         const c = this.creds.find((x) => x.agent === name);
         const configured = Boolean(state?.configured);
         const bits = [c?.provider, c?.updated_at ? String(c.updated_at).slice(0, 10) : null].filter(Boolean);
-        const status = configured ? ["credencial", ...bits].join(" · ") : "sin credencial";
+        const isAgy = name === "agy";
+        const status = configured ? (c?.email ? c.email : ["credencial", ...bits].join(" · ")) : "sin credencial";
+        const btnLabel = isAgy ? "Login OAuth…" : (configured ? "Renovar" : "Iniciar");
         return h_flex().id(`wiz-cred-row-${name}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
           .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(name))
           .child(div().flex_1().text_size(UI.text.small).text_color(configured ? t.working : t.dim).truncate().child(status))
-          .child(this.button(`wiz-cred-${name}`, configured ? "Renovar" : "Iniciar", false, () => openOverlay({
+          .child(this.button(`wiz-cred-${name}`, btnLabel, false, () => openOverlay({
             mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
-            props: { view: "credential", agent: name, provider: c?.provider ?? "" },
+            props: isAgy ? { view: "agy-login" } : { view: "credential", agent: name, provider: c?.provider ?? "" },
           })));
       });
       return v_flex().gap(6)
@@ -934,6 +1145,7 @@ export default class BondSettings extends View {
         this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
       ], true);
     }
+    if (this.view === "agy-login") return this.renderAgyLogin(p);
     if (this.view === "rebuild") {
       return this.renderDialog("¿Reconstruir la imagen del runner?", [
         div().text_size(12.5).text_color(t.muted).child("Trae las versiones fijadas de bond, hc y los agentes. Puede tardar minutos. No toca las credenciales."),

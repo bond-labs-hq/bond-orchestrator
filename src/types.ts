@@ -310,6 +310,23 @@ export interface AgentCredentialSummary {
   provider?: string;
   configured: boolean;
   updated_at?: string;
+  /** P1: account email for agy (read from id_token_email of antigravity-oauth-token; never the token). */
+  email?: string;
+}
+
+export type AgyLoginStatus =
+  | 'idle'
+  | 'starting'
+  | 'waiting_code'
+  | 'authenticating'
+  | 'success'
+  | 'error';
+
+export interface AgyLoginSessionState {
+  status: AgyLoginStatus;
+  url?: string;
+  email?: string;
+  error?: string;
 }
 
 /** D20: what the API says about the stored GitHub credential (never the token). */

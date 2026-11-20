@@ -372,6 +372,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'finish', overlay: 'o1', runId: 'r-run', title: 'Running one' }, 'finish', []],
       ['bond-board', { view: 'card-menu', overlay: 'o1', cardId: 't-run', card: { id: 't-run', title: 'Running one', canOpen: true, canShell: true, canDeliver: true, canCancel: true, canFinish: true, containerCommand: 'docker exec -it -u runner c bash' } }, 'card-menu', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
+      ['bond-settings', { view: 'agy-login', overlay: 'o1' }, 'agy-login', []],
       ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
       ['bond-settings', {}, 'github-stored-and-session',
         [['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],

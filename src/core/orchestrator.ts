@@ -28,6 +28,7 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
+import { AgyLoginManager, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
@@ -184,6 +185,7 @@ export class Orchestrator {
   private analysisNotes = new Map<string, string>();
   // P7: per-run local socket server for 'bond-app pr' channel
   private runServers = new Map<string, { server: http.Server; socketDir: string }>();
+  public agyLoginManager: AgyLoginManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -195,7 +197,8 @@ export class Orchestrator {
     // P2 criterion 7: injectable for tests; the real docker build is never run in unit/UI tests.
     rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void> = rebuildRunnerImageImpl,
     hcClient: HcClient = new HcClient(),
-    github: GitHubClient = new GitHubClient()
+    github: GitHubClient = new GitHubClient(),
+    agyLoginDriver?: AgyLoginDriver
   ) {
     this.github = github;
     this.rebuildImpl = rebuildImpl;
@@ -209,6 +212,14 @@ export class Orchestrator {
     this.watchdog = new Watchdog(runRepo, ticketRepo, config.watchdogIntervalMs);
     this.watchdog.setOrchestrator(this);
     this.costTracker = new CostTracker(runRepo, eventBus);
+    this.agyLoginManager = new AgyLoginManager({
+      runnerImage: config.runnerImage,
+      dataDir: config.dataDir,
+      driver: agyLoginDriver,
+    });
+    if (this.config.dataDir) {
+      this.settingsRepo.setDataDir(this.config.dataDir);
+    }
   }
 
   async start(): Promise<void> {
@@ -230,6 +241,7 @@ export class Orchestrator {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
+    await this.agyLoginManager.cancel();
     for (const [, s] of this.runServers.entries()) {
       try { s.server.close(); } catch {}
       try { fs.rmSync(s.socketDir, { recursive: true, force: true }); } catch {}
