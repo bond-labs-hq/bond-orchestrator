@@ -8,6 +8,7 @@ export class FakeHcClient extends HcClient {
   removed: string[] = [];
   added: string[] = [];
   sent: Array<{ address: string; text: string }> = [];
+  terminalScreens = new Map<string, string>();
   /** P4: what `hc get` says per terminal address (default: live, no status). */
   terminalStates = new Map<string, { state?: string | null; status?: string | null; exit_code?: number | null; turn?: number; name?: string; cwd?: string; labels?: Record<string, string>; agent?: string }>();
 
@@ -65,6 +66,10 @@ export class FakeHcClient extends HcClient {
 
   override async sendText(address: string, text: string): Promise<void> {
     this.sent.push({ address, text });
+  }
+
+  override async readTerminal(address: string, _lines = 100): Promise<string> {
+    return this.terminalScreens.get(address) || '';
   }
 
   override async removeMachine(name: string): Promise<void> {

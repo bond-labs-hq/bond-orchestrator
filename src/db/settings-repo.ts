@@ -68,6 +68,16 @@ export class SettingsRepository {
     `);
 
     stmt.run(agent, provider || null, configJson, now);
+
+    if (agent === 'agy' && this.dataDir && this.dataDir !== ':memory:') {
+      const tokenPath = path.join(this.dataDir, 'antigravity-oauth-token');
+      try {
+        fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(tokenPath, configJson, { mode: 0o600 });
+        fs.chmodSync(tokenPath, 0o600);
+      } catch {}
+    }
+
     return {
       agent,
       provider,
