@@ -793,6 +793,23 @@ export default class BondSettings extends View {
     });
   }
 
+  copyToClipboard(text, cx) {
+    if (!text) return;
+    try {
+      if (cx && typeof cx.write_to_clipboard === "function") {
+        cx.write_to_clipboard(text);
+        notify({ title: "URL copiada", body: "Pégala en tu navegador para autorizar", level: "info" });
+        return;
+      }
+    } catch {}
+    try {
+      exec("wl-copy", [text]).catch(() => {
+        exec("xclip", ["-selection", "clipboard"]).catch(() => {});
+      });
+    } catch {}
+    notify({ title: "URL copiada", body: "Pégala en tu navegador para autorizar", level: "info" });
+  }
+
   finishAgyLogin(cx) {
     const p = props() ?? {};
     cx.spawn(async (cx) => {
@@ -832,9 +849,8 @@ export default class BondSettings extends View {
               )
               .when(Boolean(this.agyUrl), (el) =>
                 el.child(
-                  this.button("agy-copy-url", "Copiar", false, () => {
-                    exec("sh", ["-c", 'printf "%s" "$1" | xclip -selection clipboard 2>/dev/null || wl-copy 2>/dev/null || true', "--", this.agyUrl]);
-                    notify({ title: "URL copiada", body: "Pégala en tu navegador para autorizar", level: "info" });
+                  this.button("agy-copy-url", "Copiar", false, (cx) => {
+                    this.copyToClipboard(this.agyUrl, cx);
                   })
                 )
               )

@@ -898,6 +898,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const settings = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(settings, /exec\("gh", \["auth", "token", "--hostname", "github\.com"\]\)/);
     assert.match(settings, /\["gh", "auth", "login", "--web"\]/);
+    assert.match(settings, /cx\.write_to_clipboard\(text\)/, 'uses native write_to_clipboard');
     assert.ok(!/this\.[A-Za-z]+ = r\.stdout|console\.log|localStorage|setShared\([^)]*stdout/.test(settings), 'the token is not kept on the view, logged or stored');
   });
 
