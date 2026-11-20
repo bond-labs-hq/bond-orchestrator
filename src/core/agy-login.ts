@@ -157,15 +157,15 @@ export class AgyLoginManager {
       }
 
       // When the URL fragment appears incomplete (does not contain state=),
-      // concatenate following contiguous lines while they don't start with whitespace and are not empty
+      // concatenate following contiguous lines while they contain non-empty content
       let j = i + 1;
       while (
         !candidate.includes('state=') &&
         j < lines.length &&
         lines[j].trim().length > 0 &&
-        !/^\s/.test(lines[j]) &&
-        !lines[j].startsWith('https://') &&
-        !lines[j].startsWith('http://')
+        !lines[j].trim().startsWith('https://') &&
+        !lines[j].trim().startsWith('http://') &&
+        !/^(?:Enter|Please|Select|Choose|Input|1\.|2\.)/i.test(lines[j].trim())
       ) {
         const nextChunk = lines[j].trim().split(/\s+/)[0];
         candidate += nextChunk;
@@ -210,9 +210,9 @@ export class AgyLoginManager {
   }
 
   private async startPaneWatcher(sessionName: string, containerName: string): Promise<void> {
-    let sentOption = false;
+    let sentEscape = false;
     let attempts = 0;
-    const maxAttempts = 100;
+    const maxAttempts = 240; // ~120s at 500ms intervals
 
     const checkPane = async () => {
       attempts++;
@@ -222,6 +222,11 @@ export class AgyLoginManager {
       }
 
       try {
+        if (!sentEscape) {
+          sentEscape = true;
+          await this.driver.sendTmuxKeys(sessionName, 'Escape');
+        }
+
         const pane = await this.driver.captureTmuxPane(sessionName);
         if (!pane) return;
 
@@ -238,14 +243,7 @@ export class AgyLoginManager {
           return;
         }
 
-        if (
-          !sentOption &&
-          (pane.includes('Google OAuth') ||
-            pane.includes('Select an authentication') ||
-            pane.includes('Choose authentication') ||
-            pane.includes('1.'))
-        ) {
-          sentOption = true;
+        if (/google oauth/i.test(pane)) {
           await this.driver.sendTmuxKeys(sessionName, '1');
           await this.driver.sendTmuxKeys(sessionName, 'Enter');
         }
@@ -254,7 +252,7 @@ export class AgyLoginManager {
 
     await checkPane();
     if (this.state.status === 'starting') {
-      this.pollInterval = setInterval(checkPane, 300);
+      this.pollInterval = setInterval(checkPane, 500);
     }
   }
 

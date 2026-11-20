@@ -24,6 +24,7 @@ class FakeAgyLoginDriver implements AgyLoginDriver {
   public killedSessions: string[] = [];
   public sentKeys: Array<{ session: string; keys: string; literal?: boolean }> = [];
   public paneOutput = '';
+  public paneOutputs: string[] = [];
   public tokenFileContent: string | null = null;
 
   async spawnContainer(containerName: string, image: string): Promise<void> {
@@ -39,6 +40,9 @@ class FakeAgyLoginDriver implements AgyLoginDriver {
   }
 
   async captureTmuxPane(sessionName: string): Promise<string> {
+    if (this.paneOutputs.length > 0) {
+      return this.paneOutputs.shift()!;
+    }
     return this.paneOutput;
   }
 
@@ -183,7 +187,9 @@ Enter choice:
     assert.strictEqual(fakeDriver.startedSessions.length, 1);
     assert.ok(fakeDriver.startedSessions[0].name.startsWith('bond-agy-login-'));
 
-    // Check that option '1' was sent to select Google OAuth
+    // Check that 'Escape' was sent to dismiss splash and option '1' to select Google OAuth
+    const escKey = fakeDriver.sentKeys.find((k) => k.keys === 'Escape');
+    assert.ok(escKey, "Should send 'Escape' to dismiss splash");
     const key1 = fakeDriver.sentKeys.find((k) => k.keys === '1');
     assert.ok(key1, "Should send '1' to choose Google OAuth");
 
@@ -197,7 +203,7 @@ Enter authorization code:
 
     // Poll status until waiting_code
     let statusRes = await request('/api/v1/settings/agy/login/status');
-    for (let i = 0; i < 10 && statusRes.body.status !== 'waiting_code'; i++) {
+    for (let i = 0; i < 25 && statusRes.body.status !== 'waiting_code'; i++) {
       await new Promise((r) => setTimeout(r, 100));
       statusRes = await request('/api/v1/settings/agy/login/status');
     }
@@ -397,15 +403,15 @@ Enter authorization code:
     const line2 = 'tps%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform&state=SEC_STATE_XYZ987';
 
     const pane = [
-      'Please visit the following URL to authenticate:',
-      line1,
-      line2,
+      ' Please visit the following URL to authenticate:',
+      ` ${line1}`,
+      ` ${line2}`,
       '',
-      'Enter authorization code:',
+      ' Enter authorization code:',
     ].join('\n');
 
     const extracted = manager.extractOAuthUrl(pane);
-    assert.ok(extracted, 'Should extract the combined URL');
+    assert.ok(extracted, 'Should extract the combined URL even with leading TUI margin spaces');
     assert.strictEqual(extracted, `${line1}${line2}`);
     assert.ok(extracted.includes('+https%3A%2F%2Fwww.googleapis.com'));
     assert.ok(extracted.includes('state=SEC_STATE_XYZ987'));
@@ -427,5 +433,55 @@ Enter authorization code:
 
     const extracted = manager.extractOAuthUrl(incompletePane);
     assert.strictEqual(extracted, null, 'Must return null if state= is missing');
+  });
+
+  it('watcher dismisses splash with Escape, ignores non-menu screens, sends repeated 1+Enter on Google OAuth, and stops on complete URL', async () => {
+    const customDriver = new FakeAgyLoginDriver();
+    const manager = new AgyLoginManager({
+      driver: customDriver,
+      runnerImage: 'bond-app-runner:p5',
+      dataDir: tempDir,
+    });
+
+    const mockOAuthUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=123.apps.googleusercontent.com&scope=openid+email&state=valid_state_123';
+
+    // Sequence of tmux pane captures:
+    // 1. Splash screen with "What's new in agy... press Esc to dismiss"
+    // 2. Splash still dismissing / loading
+    // 3. Menu appears with "Select authentication: 1. Google OAuth \n 2. Gemini API key"
+    // 4. Menu still visible on next tick
+    // 5. Auth URL printed with state=
+    customDriver.paneOutputs = [
+      "Welcome to agy! What's new in version 2.0...\n1. Improvements to models\nPress Esc to dismiss.",
+      "Loading configuration...",
+      "Select an authentication method:\n  1. Google OAuth\n  2. Gemini API key\nEnter choice: ",
+      "Select an authentication method:\n  1. Google OAuth\n  2. Gemini API key\nEnter choice: ",
+      `Please visit the following URL to authenticate:\n${mockOAuthUrl}\n\nEnter authorization code: `,
+    ];
+
+    await manager.start();
+
+    // Wait until waiting_code
+    for (let i = 0; i < 30 && manager.getStatus().status !== 'waiting_code'; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    const finalStatus = manager.getStatus();
+    assert.strictEqual(finalStatus.status, 'waiting_code');
+    assert.strictEqual(finalStatus.url, mockOAuthUrl);
+
+    // Verify sent keys:
+    // 1. Must have sent Escape at the start
+    const escapes = customDriver.sentKeys.filter((k) => k.keys === 'Escape');
+    assert.strictEqual(escapes.length, 1, 'Should send Escape once at the beginning to dismiss splash');
+
+    // 2. Must have sent '1' and 'Enter' repeatedly while menu showed 'Google OAuth'
+    const ones = customDriver.sentKeys.filter((k) => k.keys === '1');
+    const enters = customDriver.sentKeys.filter((k) => k.keys === 'Enter');
+    assert.ok(ones.length >= 2, `Should send '1' repeatedly on Google OAuth menu (sent: ${ones.length})`);
+    assert.ok(enters.length >= 2, `Should send 'Enter' repeatedly on Google OAuth menu (sent: ${enters.length})`);
+
+    // Clean up manager
+    await manager.cancel();
   });
 });
