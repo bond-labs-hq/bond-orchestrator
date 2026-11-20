@@ -511,3 +511,32 @@ describe('supi suggestions config injected per run (W-P4)', () => {
     }
   });
 });
+
+describe('POST /system/rebuild: agent list and options (image plan P2)', () => {
+  it('rejects bad agent lists with 400 before docker is ever invoked', async () => {
+    const h = makeHarness();
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      // endpoint shape check
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: { agents: [] } })).status, 400);
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: { agents: 'pi' } })).status, 400);
+      // builder validation (unknown/duplicate agents): fails before any docker call
+      const bad = await req('/api/v1/system/rebuild', { method: 'POST', body: { agents: ['nope'] } });
+      assert.strictEqual(bad.status, 400);
+      assert.match(String(bad.body.error), /unsupported agent/);
+      const dup = await req('/api/v1/system/rebuild', { method: 'POST', body: { agents: ['pi', 'pi'] } });
+      assert.strictEqual(dup.status, 400);
+      // staged paths need a data dir context; outside paths are refused (400, no build)
+      const outside = await req('/api/v1/system/rebuild', {
+        method: 'POST',
+        body: { agents: ['pi'], config_dir: '/etc' },
+      });
+      assert.strictEqual(outside.status, 400);
+      assert.match(String(outside.body.error), /data dir/);
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+});

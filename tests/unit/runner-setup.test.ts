@@ -104,9 +104,63 @@ describe('setup.sh: lista de agentes', () => {
     assert.doesNotMatch(r.out, /instalaría claude/);
     assert.doesNotMatch(r.out, /instalaría codex/);
     assert.doesNotMatch(r.out, /instalaría agy/);
-    // gh y az devops forman parte del runner siempre (criterio 4)
+    // gh y az devops forman parte del runner por defecto (criterio 4)
     assert.match(r.out, /instalaría gh/);
     assert.match(r.out, /azure-cli/);
+    // D-J: con pi en la lista se planifica también supi (sugerencias de prompt)
+    assert.match(r.out, /instalaría supi@/);
+    const manifest = fs.readFileSync(s.manifest, 'utf8');
+    assert.match(manifest, /^pkg=supi version=\d/m);
+    assert.match(manifest, /^tool=gh installed=yes$/m);
+    assert.match(manifest, /^tool=az installed=yes$/m);
+  });
+
+  it('sin pi no se planifica supi (D-J)', async () => {
+    const r = await runSetup(['--agents', 'copilot'], { env: sandbox('nopi').env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /instalaría supi|pkg=supi/);
+  });
+
+  it('--with-bond planifica bond y lo deja en el manifiesto (D-H/P4)', async () => {
+    const s = sandbox('bond');
+    const r = await runSetup(['--agents', 'pi', '--with-bond'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /instalaría bond@\d+\.\d+\.\d+ .*«bond setup --yes»/);
+    const manifest = fs.readFileSync(s.manifest, 'utf8');
+    assert.match(manifest, /^pkg=bond version=\d+\.\d+\.\d+ config_sha256=none credentials=no$/m);
+  });
+
+  it('sin --with-bond no se planifica bond (P4)', async () => {
+    const s = sandbox('nobond');
+    const r = await runSetup(['--agents', 'pi'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /instalaría bond|bond setup/);
+    assert.doesNotMatch(fs.readFileSync(s.manifest, 'utf8'), /pkg=bond/);
+  });
+
+  it('--with-bond sin pin BOND_VERSION falla claro (D-H)', async () => {
+    const s = sandbox('nobondpin');
+    const dir = fs.mkdtempSync(path.join(tmp, 'versions-'));
+    const vf = path.join(dir, 'versions.env');
+    const versionsSrc = path.join(REPO, 'runner', 'versions.env');
+    fs.copyFileSync(versionsSrc, vf);
+    fs.writeFileSync(vf, fs.readFileSync(vf, 'utf8').replace(/^BOND_VERSION=.*/m, 'BOND_VERSION='));
+    const r = await runSetup(['--agents', 'pi', '--with-bond'], { env: { ...s.env, VERSIONS_FILE: vf } });
+    assert.notStrictEqual(r.code, 0);
+    assert.match(r.out, /BOND_VERSION/);
+  });
+
+  it('--skip-gh / --skip-az omiten las CLIs de sistema y queda en el manifiesto', async () => {
+    const s = sandbox('skips');
+    const r = await runSetup(['--agents', 'pi', '--skip-gh', '--skip-az'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /gh omitido por --skip-gh/);
+    assert.match(r.out, /azure-cli omitido por --skip-az/);
+    assert.doesNotMatch(r.out, /instalaría gh/);
+    assert.doesNotMatch(r.out, /instalaría azure-cli/);
+    const manifest = fs.readFileSync(s.manifest, 'utf8');
+    assert.match(manifest, /^tool=gh installed=skipped$/m);
+    assert.match(manifest, /^tool=az installed=skipped$/m);
   });
 });
 

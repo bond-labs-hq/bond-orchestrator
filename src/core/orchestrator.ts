@@ -11,7 +11,7 @@ import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
 import { HcClient, HcError, machineNameForRun, type HcMachineInfo } from '../runner/hc-client.ts';
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
-import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerVersions } from '../runner/image-builder.ts';
+import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerBuildOptions, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
 import {
   assertHubPushTarget,
@@ -168,7 +168,7 @@ export class Orchestrator {
   private missingContainerStrikes = new Map<string, number>();
   // P2 criterion 7: guard against concurrent image rebuilds.
   private rebuildInFlight = false;
-  private rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void>;
+  private rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void>;
   // P4: deliveries in progress (verify, commit, push, PR), one per run.
   private deliveries = new Map<string, Promise<Run>>();
   // P4: a token given explicitly at start (not stored); delivery falls back to the stored one.
@@ -193,7 +193,7 @@ export class Orchestrator {
     dockerClient: DockerClient,
     config: AppConfig,
     // P2 criterion 7: injectable for tests; the real docker build is never run in unit/UI tests.
-    rebuildImpl: (image: string, versions?: RunnerVersions) => Promise<void> = rebuildRunnerImageImpl,
+    rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void> = rebuildRunnerImageImpl,
     hcClient: HcClient = new HcClient(),
     github: GitHubClient = new GitHubClient()
   ) {
@@ -1309,7 +1309,7 @@ export class Orchestrator {
     const n = Number(/\/t(\d+)$/.exec(run.hc_terminal || '')?.[1] || '1') + 1;
     const terminal = await this.hcClient.startTerminal(
       run.hc_machine,
-      this.agentCommandFor(ticket, message),
+      await this.resolveAgentCommand(run.container_name, ticket, message),
       '/workspace/repo',
       `agent-${n}`
     );
@@ -2729,7 +2729,7 @@ fi
       }
 
       const agentCwd = options.skipClone ? '/workspace' : '/workspace/repo';
-      const hcTerminal = await this.hcClient.startTerminal(hcMachine, this.agentCommandFor(ticket), agentCwd);
+      const hcTerminal = await this.hcClient.startTerminal(hcMachine, await this.resolveAgentCommand(containerInfo.containerName, ticket), agentCwd);
       this.runRepo.update(run.id, { hc_terminal: hcTerminal });
       await this.hcClient.assertTerminalAlive(hcTerminal);
 
@@ -2842,6 +2842,43 @@ fi
       return prompt ? ['pi', '--model', ticket.model, prompt] : ['pi', '--model', ticket.model];
     }
     return prompt ? [ticket.agent, prompt] : [ticket.agent];
+  }
+
+  /**
+   * D-G (image plan): the launch command is `bond tui --agent <agente>` - bond is the
+   * harness (skills, AGENTS.md, sync, decisions, the rich agent bar); the ticket prompt
+   * travels after `--` so it reaches the agent as its first message (runner/SPIKE-BOND.md).
+   * Falls back to the bare launcher (agentCommandFor) when runner_launcher is "pi", an
+   * explicit BOND_APP_AGENT_COMMAND wins, the image has no bond with `tui`, or the clone
+   * is not a bond repo - there bond would stop to offer `bond init`.
+   */
+  async resolveAgentCommand(
+    containerName: string | null | undefined,
+    ticket: Ticket,
+    promptOverride?: string
+  ): Promise<string[]> {
+    if (this.config.runnerLauncher !== 'bond' || this.config.agentCommand || !containerName) {
+      return this.agentCommandFor(ticket, promptOverride);
+    }
+    try {
+      const probe = await this.dockerClient.exec(containerName, [
+        'sh', '-c',
+        'command -v bond >/dev/null 2>&1 && bond tui --help >/dev/null 2>&1 && [ -f "/workspace/repo/.bond/bond.toml" ]',
+      ]);
+      if (probe.exitCode !== 0) return this.agentCommandFor(ticket, promptOverride);
+    } catch {
+      return this.agentCommandFor(ticket, promptOverride);
+    }
+    if (!isValidAgent(ticket.agent)) {
+      throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
+    }
+    const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
+    const prompt = (promptOverride ?? story).trim();
+    const argv = ['bond', 'tui', '--agent', ticket.agent, '--'];
+    // P4 (D-D): el modelo solo aplica a pi; viaja tras `--` junto al encargo.
+    if (ticket.agent === 'pi' && ticket.model) argv.push('--model', ticket.model);
+    if (prompt) argv.push(prompt);
+    return argv;
   }
 
   /**
@@ -3220,20 +3257,36 @@ fi
 
   /**
    * P2 criterion 7 (D7): rebuild the runner image with the new pinned versions of
-   * bond, hc and the agents. Credentials are never touched: they never live in
-   * the image and nothing secret is passed to the build.
+   * bond, hc and the agents. Image plan P2: the body may also pick the agent list and
+   * optional staged config/credentials; the data dir root for their validation is
+   * injected here, never taken from the request.
+   * Credentials are never touched by a plain rebuild: they never live in the image
+   * unless explicitly staged (D-A) and nothing secret goes on the docker command line.
    */
-  async rebuildRunnerImage(versions: RunnerVersions = {}): Promise<{ image: string; rebuilt_at: string; credentials_touched: false }> {
+  async rebuildRunnerImage(
+    versions: RunnerVersions = {},
+    extras: {
+      agents?: string[];
+      skip_az?: boolean;
+      skip_gh?: boolean;
+      config_dir?: string;
+      credentials_file?: string;
+    } = {}
+  ): Promise<{ image: string; rebuilt_at: string; credentials_touched: boolean }> {
     if (this.rebuildInFlight) {
       throw new RebuildInProgressError('A rebuild is already in progress');
     }
     this.rebuildInFlight = true;
     try {
-      await this.rebuildImpl(this.config.runnerImage, versions);
+      await this.rebuildImpl(this.config.runnerImage, {
+        ...versions,
+        ...extras,
+        data_dir: this.config.dataDir,
+      });
       return {
         image: this.config.runnerImage,
         rebuilt_at: new Date().toISOString(),
-        credentials_touched: false,
+        credentials_touched: extras.credentials_file !== undefined,
       };
     } finally {
       this.rebuildInFlight = false;

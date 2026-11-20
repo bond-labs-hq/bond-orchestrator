@@ -152,7 +152,10 @@ describe('hc client (P3, D19)', () => {
 describe('Orchestrator hc session (P3 criteria 3 and 4, unit level)', () => {
   it('registers the run container as an hc machine, starts the agent terminal, and forgets the machine on cancel', async () => {
     const hc = new FakeHcClient();
-    const { orchestrator, ticketRepo, runRepo, docker, cleanup } = setup({}, hc);
+    // P5 (D-G): the default launcher wraps the agent in `bond tui`; this test covers the
+    // machine/terminal wiring, so it pins the bare launcher (the bond default is covered
+    // in launcher-bond.test.ts).
+    const { orchestrator, ticketRepo, runRepo, docker, cleanup } = setup({ runnerLauncher: 'pi' }, hc);
     try {
       const ticket = ticketRepo.create({
         title: 'hc', repo_url: 'https://github.com/org/repo.git', agent: 'pi', prompt: 'arregla el test',

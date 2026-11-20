@@ -116,6 +116,7 @@ export default class BondBoard extends View {
       // Plan bond-app-nuevo-ticket (P2): la issue se busca, no se pega (D2/D4). Jira hasta P3.
       this.issueProvider = "github";
       this.pickedIssue = null;
+      this.carryBody = true; // lleva el cuerpo de la issue a la historia salvo que se desmarque
       this.issuePanel = null;
       this.issues = null;
       this.issuesLoading = false;
@@ -182,7 +183,7 @@ export default class BondBoard extends View {
         if (!needsWizard(state)) return;
         wizardOffered = true;
         openOverlay({
-          mod: "bond-settings", kind: "dialog", modal: true, width: 560,
+          mod: "bond-settings", kind: "dialog", modal: true, width: 560, height: 0.92,
           props: { view: "wizard", step: 1 },
         });
       } catch {
@@ -349,6 +350,7 @@ export default class BondBoard extends View {
     const check = validateNewTicket({
       title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
       base: v("base"), agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
+      story: this.carryBody && this.pickedIssue ? String(this.pickedIssue.body ?? "") : "",
     });
     this.errors = check.errors;
     this.error = null;
@@ -1247,6 +1249,36 @@ export default class BondBoard extends View {
     });
   }
 
+  // Check del alta: el cuerpo de la issue viaja como historia del ticket (primer mensaje
+  // del agente). Sin esto el agente arranca sin la US.
+  issueBodyRow() {
+    const t = theme();
+    const bodyText = String(this.pickedIssue?.body ?? "").trim();
+    if (!bodyText) return null;
+    return h_flex()
+      .id("iss-carry-body")
+      .gap(7)
+      .items_center()
+      .px(2)
+      .py(3)
+      .cursor_pointer()
+      .text_color(t.foreground)
+      .font_family(UI.fontSans)
+      .text_size(UI.text.small)
+      .on_click((_e, cx) => {
+        this.carryBody = !this.carryBody;
+        cx.notify();
+      })
+      .child(
+        div()
+          .w(13).h(13).rounded(3).border_1()
+          .border_color(this.carryBody ? t.accent : t.border)
+          .bg(this.carryBody ? t.accent : t.input)
+          .child(div().text_size(10).text_center().text_color(t.chrome).child(this.carryBody ? "✓" : ""))
+      )
+      .child(`Llevar el cuerpo de la issue a la historia (${bodyText.length} caracteres). Sin marcar, el agente arranca sin la US.`);
+  }
+
   pickIssue(it) {
     this.pickedIssue = it;
     this.issuePanel = null;
@@ -1402,6 +1434,10 @@ export default class BondBoard extends View {
     ];
     if (badge) body.push(badge);
     if (panel) body.push(panel);
+    if (this.pickedIssue && String(this.pickedIssue.body ?? "").trim()) {
+      const row = this.issueBodyRow();
+      if (row) body.push(row);
+    }
     body.push(
       this.field("Dónde trabaja", h_flex().gap(6).flex_wrap()
         .children(TICKET_MODES.map((m) => this.choice(`mode-${m.id}`, m.label, this.mode === m.id, () => { this.mode = m.id; }))), null),

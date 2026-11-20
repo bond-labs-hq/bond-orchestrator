@@ -697,7 +697,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(boardSrc, /Haz clic para lanzar/, 'pista de la tarjeta Ready');
   });
 
-  it('wizard W-P2: cuatro pasos (agentes, credenciales, gh, imagen con rebuild plano anotado), «Configuración» editable y disparador (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+  it('wizard W-P2: cuatro pasos (agentes, credenciales, gh, imagen con rebuild por agentes), «Configuración» editable y disparador (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync('herdr-app', ['check', dir, '--print-spec'], {
         env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
@@ -778,18 +778,26 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(s3.includes('GITHUB (D20)') && s3.includes('Usar mi sesión de gh'), 'gh con sesión local lista');
     assert.ok(s3.includes('puedes conectarlo luego desde Ajustes'));
 
-    // 4. Paso 4: estado de la imagen y rebuild plano anotado (la P2 del plan de la
-    //    imagen aún no acepta la lista de agentes en /system/rebuild).
+    // 4. Paso 4: estado de la imagen y rebuild ya con la lista de agentes (image plan P2).
     const s4 = checkSpec(settings('wizard-step4', [forceSetup(SETUP()), ...toWizard(4)]));
     assert.match(s4, /check passed/);
     assert.ok(s4.includes('PASO 4 DE 4') && s4.includes('imagen ausente'));
-    assert.ok(s4.includes('P2 del plan de la imagen'), 'nota: rebuild plano mientras tanto');
+    assert.ok(s4.includes('Rebuild instalará en la imagen: pi, claude'), 'el rebuild lleva los agentes elegidos');
+
+    const s4none = checkSpec(settings('wizard-step4-noagents', [
+      forceSetup(SETUP({ agents_selected: [] })),
+      ...toWizard(4),
+    ]));
+    assert.ok(s4none.includes('imagen mínima'), 'sin agentes elegidos: aviso de rebuild mínimo (pi)');
     assert.ok(s4.includes('Al finalizar quedará pendiente') && s4.includes('Finalizar'));
 
     const s4b = checkSpec(settings('wizard-step4-image', [
-      forceSetup(SETUP({ complete: true, github: { configured: true, login: 'octo' }, image: { present: true, agents: ['pi', 'claude'] } })),
+      forceSetup(SETUP({ complete: true, agents_selected: ['pi', 'copilot'], github: { configured: true, login: 'octo' }, image: { present: true, agents: ['pi', 'claude'] } })),
       ...toWizard(4),
     ]));
+    assert.match(s4b, /check passed/);
+    assert.ok(s4b.includes('imagen presente · agentes en la imagen: pi, claude'), 'manifiesto de la imagen');
+    assert.ok(s4b.includes('Rebuild instalará en la imagen: pi, copilot'), 'el rebuild lleva los agentes elegidos');
     assert.match(s4b, /check passed/);
     assert.ok(s4b.includes('imagen presente · agentes en la imagen: pi, claude'), 'manifiesto de la imagen');
     assert.ok(!s4b.includes('Al finalizar quedará pendiente'), 'nada pendiente: sin aviso');
@@ -872,9 +880,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const builder = checkSpec(settings('pi-builder', CRED_PI, []));
     assert.match(builder, /check passed/);
     assert.ok(builder.includes('modelo local / OpenAI-compatible'), 'título del formulario');
-    for (const f of ['NOMBRE DEL PROVIDER', 'BASE URL', 'API KEY (OPCIONAL)', 'MODELOS (IDS, UNO POR LÍNEA)']) {
+    for (const f of ['NOMBRE DEL PROVIDER', 'BASE URL', 'API KEY (OPCIONAL)']) {
       assert.ok(builder.includes(f), `campo ${f}`);
     }
+    // W-P5: sin campo MODELOS duplicado y sin botón de cargar (la lista sale sola).
+    assert.ok(!builder.includes('MODELOS (IDS'), 'sin textarea duplicado con la lista');
+    assert.ok(!builder.includes('Cargar del provider'), 'sin botón de cargar');
     assert.ok(builder.includes('Modo avanzado: pegar JSON'), 'toggle al modo avanzado');
     assert.ok(builder.includes('no se comprueba la red'), 'criterio 5: guardar no toca la red');
 
@@ -896,10 +907,14 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(src, /const built = buildPiModelsDoc\(\{[\s\S]{0,260}?if \(built\.error\)/, 'guardar usa el builder');
     assert.match(src, /const badJson = validateConfigJson\(configJson\)/, 'el JSON pegado se parsea antes de guardar');
     assert.match(src, /body: \{ config_json: configJson, provider \}/);
+    // W-P5: la carga se dispara al perder el foco la URL, y el diálogo tiene cuerpo con
+    // scroll para que los botones (Guardar/Cancelar) queden siempre visibles.
+    assert.match(src, /this\.piUrl\.on\("blur"/, 'carga automática al perder el foco la URL');
+    assert.ok(src.includes('max_h(520).overflow_y_scrollbar()'), 'cuerpo del diálogo con scroll');
 
     // 5. El paso 2 del wizard dice que pi ofrece el formulario (plan: «la entrada de pi
     //    ofrece modelo local / OpenAI-compatible»).
-    assert.ok(src.includes('«modelo local / OpenAI-compatible» (nombre, URL, clave opcional y modelos)'), 'pista del paso 2');
+    assert.ok(src.includes('«modelo local / OpenAI-compatible» (nombre, URL, clave opcional)'), 'pista del paso 2');
   });
 
   it('wizard W-P4: multiselector de modelos cargado del provider y modelo de sugerencias (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -935,14 +950,15 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     //    con fallo de red aviso + entrada manual sigue operativa.
     const loaded = checkSpec(settings('wp4-loaded', [LIST, CHECKED]));
     assert.match(loaded, /check passed/);
-    assert.ok(loaded.includes('Cargar del provider'), 'botón de listar (proxy POST /setup/models)');
+    assert.ok(!loaded.includes('Cargar del provider'), 'W-P5: sin botón, la lista se carga al perder el foco la URL');
+    assert.ok(!loaded.includes('MODELOS (IDS'), 'W-P5: sin campo duplicado, solo la lista');
     assert.ok(loaded.includes('pi-model-gpt-4o') && loaded.includes('pi-model-llama-3b_free') && loaded.includes('pi-model-otro_modelo_raro'), 'filas por modelo (id saneado)');
     assert.ok(loaded.includes('[x]') && loaded.includes('[ ]'), 'checkboxes: marcados y sin marcar');
     assert.ok(loaded.includes('solo esos entran en el models.json'), 'criterio 2 a la vista');
 
     const loading = checkSpec(settings('wp4-loading', [['this.piListBusy = false;', 'this.piListBusy = true; //']]));
     assert.match(loading, /check passed/);
-    assert.ok(loading.includes('Cargando modelos…'), 'estado cargando');
+    assert.ok(loading.includes('Cargando modelos del provider'), 'estado cargando animado');
 
     const failed = checkSpec(settings('wp4-error', [['this.piListError = null;', 'this.piListError = "No se pudieron listar los modelos (could not reach the provider). Puedes escribirlos a mano arriba."; //']]));
     assert.match(failed, /check passed/);
@@ -959,12 +975,24 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(nothingChecked, /check passed/);
     assert.ok(!nothingChecked.includes('MODELO PARA SUGERENCIAS'), 'sin marcados no hay selector de sugerencias');
 
+    // W-P5 (regresiones del usuario): el id que se guarda lleva prefijo `provider/`
+    // (así lo espera supi/pi), la elección se persiste al hacer clic —no solo al
+    // Guardar— y la elección explícita manda mientras su modelo siga marcado.
+    const mainSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
+    assert.match(mainSrc, /suggestions_model: cur \? this\.piFullId\(cur\) : null/, 'id de sugerencia con prefijo provider/');
+    assert.match(mainSrc, /setPiSuggest\(cx, id\)[\s\S]{0,500}?api\("\/setup"/, 'la elección de sugerencia se guarda al hacer clic');
+    assert.match(mainSrc, /if \(checked\.includes\(this\.piSuggest\)\) return this\.piSuggest;/, 'la elección explícita no se ancla en el primero');
+    // W-P5: overlays altos acotados a la ventana (height: 0.92) con cuerpo que rota
+    // dentro; así los botones nunca se cortan por debajo del borde.
+    assert.ok(mainSrc.includes('width: 480, height: 0.92'), 'overlay de credencial con altura acotada');
+    assert.match(mainSrc, /v_flex\(\)\.flex_1\(\)\.min_h\(0\)\.overflow_y_scrollbar\(\)/, 'cuerpo con scroll cuando el overlay va acotado');
+
     // 3. Contrato con el orquestador: la lista va al proxy con la clave solo en el body
     //    de esa petición, y la elección viaja en PUT /setup { suggestions_model }.
     const src = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(src, /const body = \{ base_url: url \};\n\s*const key = this\.piKey\.value\(\)\.trim\(\);\n\s*if \(key\) body\.api_key = key;/, 'la key solo viaja en la petición de listado');
     assert.match(src, /await api\("\/setup\/models", \{ method: "POST", body \}\)/);
-    assert.match(src, /api\("\/setup", \{ method: "PUT", body: \{ suggestions_model: this\.currentSuggest\(\) \} \}\)/, 'la elección viaja en PUT /setup');
+    assert.match(src, /api\("\/setup", \{ method: "PUT", body: \{ suggestions_model: cur \? this\.piFullId\(cur\) : null \} \}\)/, 'la elección viaja en PUT /setup');
     // «Renovar» sin tocar el selector no borra la elección guardada.
     assert.match(src, /this\.checkedModels\(\)\.length > 0 \|\| this\.piSuggest !== undefined/);
   });

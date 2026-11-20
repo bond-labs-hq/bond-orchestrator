@@ -63,6 +63,21 @@ export default class BondSettings extends View {
       this.piListError = null; // network problems: aviso, and manual entry stays open
       this.piSuggest = undefined; // undefined = untouched (the heuristic proposes); "" = «sin sugerencias»
       this.piSavedSuggestions = null; // suggestions_model as the orchestrator has it (GET /setup)
+      this.piProviderName = String(p.provider ?? "").trim(); // fallback prefix for full ids
+      // W-P5: the list loads by itself when the URL field loses focus (no button), and
+      // a small animated line marks the wait.
+      this.piLoadedUrl = null; // base URL the current list (or its error) reflects
+      this.piSpin = 0;
+      this.piUrl.on("blur", (_ev, cx) => {
+        const url = normalizeBaseUrl(this.piUrl.value());
+        if (!url || url === this.piLoadedUrl || this.piListBusy) return;
+        this.loadPiModels(cx);
+      });
+      cx.timer.every(220, (cx) => {
+        if (!this.piListBusy) return;
+        this.piSpin = (this.piSpin + 1) % 4;
+        cx.notify();
+      });
       cx.spawn(async (cx) => {
         try {
           const s = await api("/setup");
@@ -271,8 +286,9 @@ export default class BondSettings extends View {
         // is only sent when there is something to say (checked models or an explicit
         // pick), so «Renovar» without touching the selector never erases the stored one.
         if (this.isPi && !this.advanced && (this.checkedModels().length > 0 || this.piSuggest !== undefined)) {
+          const cur = this.currentSuggest();
           try {
-            await api("/setup", { method: "PUT", body: { suggestions_model: this.currentSuggest() } });
+            await api("/setup", { method: "PUT", body: { suggestions_model: cur ? this.piFullId(cur) : null } });
           } catch (e) {
             notify({ title: "Credencial guardada, pero no el modelo de sugerencias", body: String(e?.message ?? e), level: "warning" });
           }
@@ -295,12 +311,28 @@ export default class BondSettings extends View {
     return parseModelIds(this.piModels.value());
   }
 
-  /** Current suggestions pick: the explicit one, else the saved one if still checked,
-   * else the heuristic proposal (free → cheap → first) over the checked models. */
+  // W-P5: pi habilita modelos como `<provider>/<id>` y supi espera ese id completo;
+  // el diálogo trabaja con ids pelados y aquí se prefija con el nombre del provider.
+  piFullId(id) {
+    const name = this.piName.value().trim() || this.piProviderName || "pi";
+    return `${name}/${id}`;
+  }
+
+  /** Current suggestions pick: the explicit one (only while its model stays checked),
+   * else the saved one if still checked, else the heuristic proposal
+   * (free → cheap → first) over the checked models. */
   currentSuggest() {
-    if (this.piSuggest !== undefined) return this.piSuggest || null;
     const checked = this.checkedModels();
-    if (this.piSavedSuggestions && checked.includes(this.piSavedSuggestions)) return this.piSavedSuggestions;
+    if (this.piSuggest !== undefined) {
+      if (!this.piSuggest) return null; // «sin sugerencias» explícito
+      // W-P5: la elección explícita manda sobre los marcados; si su modelo se desmarcó,
+      // se cae al guardado/heurística en vez de quedarse anclado en el primero.
+      if (checked.includes(this.piSuggest)) return this.piSuggest;
+    }
+    if (this.piSavedSuggestions) {
+      const saved = checked.find((id) => this.piFullId(id) === this.piSavedSuggestions || id === this.piSavedSuggestions);
+      if (saved) return saved;
+    }
     return suggestSuggestionModel(checked);
   }
 
@@ -317,6 +349,7 @@ export default class BondSettings extends View {
     }
     this.piListBusy = true;
     this.piListError = null;
+    this.piUrl.set_loading(true);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -327,10 +360,12 @@ export default class BondSettings extends View {
         this.piModelList = Array.isArray(res?.models) ? res.models : [];
         if (this.piModelList.length === 0) this.piListError = "El provider no devolvió modelos: escríbelos a mano.";
       } catch (e) {
-        this.piListError = `No se pudieron listar los modelos (${String(e?.message ?? e)}). Puedes escribirlos a mano arriba.`;
+        this.piListError = `No se pudieron listar los modelos (${String(e?.message ?? e)}). Escribe los ids a mano, uno por línea:`;
         this.piModelList = null;
       } finally {
+        this.piLoadedUrl = url; // same URL blurring again must not nag-reload
         this.piListBusy = false;
+        this.piUrl.set_loading(false);
         cx.notify();
       }
     });
@@ -345,6 +380,16 @@ export default class BondSettings extends View {
   setPiSuggest(cx, id) {
     this.piSuggest = id ?? "";
     cx.notify();
+    // W-P5: la elección se persiste al hacer clic (no solo al Guardar), así al reabrir
+    // el diálogo sale marcada la misma y no la primera.
+    cx.spawn(async () => {
+      const cur = this.currentSuggest();
+      try {
+        await api("/setup", { method: "PUT", body: { suggestions_model: cur ? this.piFullId(cur) : null } });
+      } catch {
+        /* orquestador no alcanza: Guardar lo reintenta */
+      }
+    });
   }
 
   rebuild(cx) {
@@ -490,16 +535,23 @@ export default class BondSettings extends View {
     });
   }
 
-  // Step 4 rebuild: plain (POST /system/rebuild does not take an agent list until the
-  // image plan's P2 is accepted), and it keeps the wizard open to finish after.
+  // Step 4 rebuild (image plan P2): carries the agents chosen in step 1 so the image is
+  // built with runner/setup.sh installing exactly those; it keeps the wizard open to
+  // finish after.
   wizRebuild(cx) {
     if (this.rbBusy) return;
+    const agents = this.selectedAgents();
+    if (!agents.length) {
+      this.error = "Elige al menos un agente en el paso 1 antes de reconstruir.";
+      cx.notify();
+      return;
+    }
     this.rbBusy = true;
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await api("/system/rebuild", { method: "POST", body: {} });
+        const res = await api("/system/rebuild", { method: "POST", body: { agents } });
         notify({ title: "Imagen reconstruida", body: String(res?.image ?? ""), level: "success" });
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -548,7 +600,7 @@ export default class BondSettings extends View {
         .child(div().text_size(11).text_color(t.dim).child(`Asistente: ${s.setup_done ? "terminado" : "sin terminar"}`)))
       .child(h_flex().pt(2)
         .child(this.button("wiz-reopen", "Reabrir asistente", false, () => openOverlay({
-          mod: "bond-settings", kind: "dialog", modal: true, width: 560,
+          mod: "bond-settings", kind: "dialog", modal: true, width: 560, height: 0.92,
           props: { view: "wizard", step: 1 },
         }))))
       .child(div().text_size(11).text_color(t.dim).child("Cada pieza se edita abajo: gh, credenciales y rebuild."));
@@ -561,7 +613,7 @@ export default class BondSettings extends View {
       .child(div().flex_1().text_size(UI.text.small).text_color(c.configured ? t.working : t.dim).truncate()
         .child(c.configured ? `credencial${c.provider ? ` · ${c.provider}` : ""}` : "sin credencial"))
       .child(this.button(`renew-${c.agent}`, c.configured ? "Renovar" : "Iniciar", false, () => openOverlay({
-        mod: "bond-settings", kind: "dialog", modal: true, width: 480,
+        mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
         props: { view: "credential", agent: c.agent, provider: c.provider ?? "" },
       })));
     return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).font_family("JetBrains Mono").overflow_y_scrollbar()
@@ -584,13 +636,19 @@ export default class BondSettings extends View {
       .child(div().text_size(UI.text.small).text_color(t.dim).child("El rebuild no toca ni renueva las credenciales."));
   }
 
-  renderDialog(title, body, actions) {
+  renderDialog(title, body, actions, fit = false) {
     const t = theme();
+    // W-P5: con `fit` el diálogo ocupa la altura acotada del overlay (height: 0.92)
+    // y el cuerpo rota dentro de ella; sin `fit`, tope de 520 px y botones fijos.
+    const bodyWrap = fit
+      ? v_flex().flex_1().min_h(0).overflow_y_scrollbar()
+      : v_flex().max_h(520).overflow_y_scrollbar();
     return v_flex().id("bond-settings-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .when(fit, (el) => el.h_full())
       .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(title))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
-      .children(body)
+      .child(bodyWrap.gap(10).children(body))
       .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
       .child(h_flex().pt(8).gap(8).justify_end().children(actions));
   }
@@ -626,13 +684,13 @@ export default class BondSettings extends View {
           .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(name))
           .child(div().flex_1().text_size(UI.text.small).text_color(configured ? t.working : t.dim).truncate().child(status))
           .child(this.button(`wiz-cred-${name}`, configured ? "Renovar" : "Iniciar", false, () => openOverlay({
-            mod: "bond-settings", kind: "dialog", modal: true, width: 480,
+            mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
             props: { view: "credential", agent: name, provider: c?.provider ?? "" },
           })));
       });
       return v_flex().gap(6)
         .child(div().text_size(11.5).text_color(t.muted).child("Inicia sesión con cada agente y pega aquí su config (D7). Hace falta al menos un agente con credencial para poder finalizar."))
-        .child(div().text_size(11).text_color(t.dim).child("pi no necesita escribir JSON: «Iniciar» abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional y modelos); «Cargar del provider» lista los modelos para marcarlos con checkboxes y entre ellos se elige el de sugerencias. El paquete supi aún no está en la imagen del runner (P2 del plan de la imagen, pendiente): la elección se guarda y queda inactiva hasta que lo incluya. La config completa se sigue pudiendo pegar en «modo avanzado»."))
+        .child(div().text_size(11).text_color(t.dim).child("pi no necesita escribir JSON: «Iniciar» abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional); al salir del campo URL se cargan los modelos del provider para marcarlos con checkboxes, y entre ellos se elige el de sugerencias. El paquete supi aún no está en la imagen del runner (P2 del plan de la imagen, pendiente): la elección se guarda y queda inactiva hasta que lo incluya. La config completa se sigue pudiendo pegar en «modo avanzado»."))
         .when(rows.length === 0, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child("No hay agentes elegidos: vuelve atrás y elige al menos uno.")))
         .children(rows)
         .when(!this.anyCredential(), (el) => el.child(div().text_size(11).text_color(t.blocked).child("Finalizar exige al menos un agente con credencial.")));
@@ -644,12 +702,14 @@ export default class BondSettings extends View {
     }
     const img = this.setup.image ?? {};
     return v_flex().gap(6)
-      .child(div().text_size(11.5).text_color(t.muted).child("La imagen del runner se construye con «Rebuild», con las versiones fijadas de bond, hc y los agentes."))
+      .child(div().text_size(11.5).text_color(t.muted).child("La imagen del runner se construye con «Rebuild», con las versiones fijadas de bond, hc y los agentes elegidos en el paso 1."))
       .child(div().id("wiz-image-state").text_size(UI.text.small).font_semibold()
         .text_color(img.present ? t.working : t.blocked)
         .child(img.present ? `imagen presente${img.agents?.length ? ` · agentes en la imagen: ${img.agents.join(", ")}` : ""}` : "imagen ausente: «Rebuild» la construye"))
-      .child(div().text_size(11).text_color(t.muted)
-        .child("Nota: el orquestador aún no acepta la lista de agentes en el rebuild (eso es la P2 del plan de la imagen, aún no aceptada); este rebuild es plano, con las versiones fijadas del script."))
+      .child(div().text_size(11).text_color(t.dim)
+        .child(this.selectedAgents().length
+          ? `Rebuild instalará en la imagen: ${this.selectedAgents().join(", ")} (más gh y la CLI de Azure DevOps).`
+          : "Aún no has elegido agentes: «Rebuild» construiría la imagen mínima (pi)."))
       .child(h_flex().gap(6)
         .child(this.button("wiz-rebuild", this.rbBusy ? "Reconstruyendo…" : "Rebuild", false, (cx) => this.wizRebuild(cx))))
       .when(!this.setup.complete, (el) => el.child(div().text_size(11).text_color(t.dim).child(`Al finalizar quedará pendiente: ${this.pendingParts(this.setup).join(" · ")}. Podrás arreglarlo desde Ajustes.`)));
@@ -667,11 +727,11 @@ export default class BondSettings extends View {
       ? this.button("wiz-next", this.busy && this.step === 1 ? "Guardando…" : "Siguiente", true, (cx) => this.wizNext(cx))
       : this.button("wiz-finish", this.busy ? "Guardando…" : "Finalizar", true, (cx) => this.wizFinish(cx)));
     return v_flex().id("bond-wizard").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .w_full().h_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child("Asistente de configuración"))
         .child(div().text_size(UI.text.small).text_color(t.dim).child(`PASO ${this.step} DE 4 · Esc`)))
       .child(steps)
-      .child(this.wizardStepBody())
+      .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().gap(10).child(this.wizardStepBody()))
       .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
       .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
       .child(h_flex().pt(8).gap(8).justify_end().children(actions))
@@ -693,10 +753,10 @@ export default class BondSettings extends View {
         this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
         this.button("cred-mode", "Usar el formulario", false, (cx) => this.toggleMode(cx)),
         this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
-      ]);
+      ], true);
     }
     return this.renderDialog("Credencial de pi · modelo local / OpenAI-compatible", [
-      div().text_size(11.5).text_color(t.dim).child("Pi se conecta a un endpoint compatible (Ollama, LM Studio, vLLM, una LAN…). El wizard monta el models.json por ti; no se comprueba la red: se guarda tal cual. La lista de modelos solo se pide al pulsar «Cargar del provider»."),
+      div().text_size(11.5).text_color(t.dim).child("Pi se conecta a un endpoint compatible (Ollama, LM Studio, vLLM, una LAN…). El wizard monta el models.json por ti; no se comprueba la red: se guarda tal cual. La lista de modelos se carga sola al salir del campo URL."),
       label("NOMBRE DEL PROVIDER"),
       input(this.piName),
       label("BASE URL"),
@@ -704,27 +764,30 @@ export default class BondSettings extends View {
       div().text_size(11).text_color(t.dim).child("Si no le pones ruta, se añade /v1 (donde suelen servir estos servidores)."),
       label("API KEY (OPCIONAL)"),
       input(this.piKey),
-      label("MODELOS (IDS, UNO POR LÍNEA)"),
-      Textarea.new(this.piModels).h(88).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
-      h_flex().gap(6).items_center()
-        .child(this.button("pi-load-models", this.piListBusy ? "Cargando modelos…" : "Cargar del provider", false, (cx) => this.loadPiModels(cx)))
-        .when(Boolean(this.piModelList), (el) => el.child(div().text_size(11).text_color(t.dim)
-          .child(`${this.piModelList.length} del provider: marca los que vayas a usar; solo esos entran en el models.json.`))),
-      // Criterio 1: con URL inalcanzable, aviso; la entrada manual sigue operativa arriba.
-      ...(this.piListError
-        ? [div().id("pi-list-error").text_size(11).text_color(t.blocked).child(this.piListError)]
+      div().text_size(11).text_color(t.dim).child("pi exige que el provider lleve una clave aunque el servidor no la compruebe: si la tuya no pide, escribe «none». Con una URL vacía, rellénala siempre."),
+      // W-P5: no «Cargar» button and no duplicated MODELOS field: the list loads on the
+      // URL blur (tiny animated line while waiting) and the checkboxes are the only UI.
+      ...(this.piListBusy
+        ? [h_flex().id("pi-loading").gap(6).items_center().child(div().text_size(11).text_color(t.working)
+            .child(`Cargando modelos del provider ${"·".repeat(this.piSpin + 1)}`))]
         : []),
-      // Cargada la lista, multiselector de checkboxes: marcar añade/quita la línea del
-      // textarea, que es lo que luego serializa el builder (criterio 2).
+      // Criterio 1: with an unreachable URL the only fallback is this compact manual field.
+      ...(this.piListError
+        ? [div().id("pi-list-error").text_size(11).text_color(t.blocked).child(this.piListError),
+           label("MODELOS (IDS, UNO POR LÍNEA)"),
+           Textarea.new(this.piModels).h(72).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12)]
+        : []),
       ...(this.piModelList
-        ? this.piModelList.map((id) => {
+        ? [div().text_size(11).text_color(t.dim)
+            .child(`${this.piModelList.length} del provider: marca los que vayas a usar; solo esos entran en el models.json.`),
+           ...[...new Set([...this.piModelList, ...this.checkedModels()])].map((id) => {
             const on = this.checkedModels().includes(id);
             return h_flex().id(`pi-model-${slug(id)}`).gap(8).items_center().px(4).py(2).rounded(UI.radius).cursor_pointer()
               .hover((s) => s.bg(t.hover))
               .on_click((_e, cx) => this.togglePiModel(cx, id))
               .child(div().w(34).text_size(UI.text.body).text_color(on ? t.working : t.dim).child(on ? "[x]" : "[ ]"))
               .child(div().flex_1().text_size(UI.text.small).text_color(t.foreground).truncate().child(id));
-          })
+          })]
         : []),
       // Elegir «para sugerencias» solo entre los marcados (heurística free → barato →
       // primero, o «sin sugerencias»). La elección viaja en PUT /setup y el orquestador
@@ -734,7 +797,7 @@ export default class BondSettings extends View {
       this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
       this.button("cred-mode", "Modo avanzado: pegar JSON", false, (cx) => this.toggleMode(cx)),
       this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
-    ]);
+    ], true);
   }
 
   toggleMode(cx) {
@@ -778,7 +841,7 @@ export default class BondSettings extends View {
       ], [
         this.button("cred-back", "Volver", false, () => closeOverlay(p.overlay)),
         this.button("cred-save", this.busy ? "Guardando…" : "Guardar", true, (cx) => this.saveCredential(cx)),
-      ]);
+      ], true);
     }
     if (this.view === "rebuild") {
       return this.renderDialog("¿Reconstruir la imagen del runner?", [

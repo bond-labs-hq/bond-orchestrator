@@ -1,9 +1,13 @@
-# bond-app runner image (P3, D19; P5): bond, pi, herdr-core (hc) and herdr. No sshd and no
+# bond-app runner image (P3, D19; P5 herdr; P2/P4 del plan de agentes: AGENTS + setup.sh
+# + bond). herdr-core (hc) and herdr are pinned here; the agent CLIs (pi, copilot, ...) and
+# bond itself are installed by runner/setup.sh with the pins from runner/versions.env. No sshd and no
 # published ports: the host reaches the container only through `docker exec` (hc machine
-# --via). P5: herdr is back so each run can host a bond team (one agent per hub repo, in
-# herdr panes); its TUI runs inside the run's hc terminal.
-# No credentials are baked in: the GitHub token and the agent config arrive per run on
-# stdin of `docker exec` (D8, D7).
+# --via). herdr is in so each run can host a bond team (one agent per hub repo, in herdr
+# panes); its TUI runs inside the run's hc terminal.
+# No credentials are baked in by default: the GitHub token and the agent config arrive per
+# run on stdin of `docker exec` (D8, D7). Baking config (--config) or credentials
+# (--credentials) happens only through the staged build directories below; an image built
+# with credentials is a local secret (D-A), never pushed.
 
 FROM node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
 
@@ -15,8 +19,19 @@ ARG HC_SHA256=82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877
 # HERDR_VERSION must also pass the matching HERDR_SHA256.
 ARG HERDR_VERSION=v0.9.3
 ARG HERDR_SHA256=18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7
-ARG BOND_VERSION=1.15.0
-ARG PI_VERSION=1.5.1
+# P4 (image plan): bond comes from setup.sh --with-bond with the BOND_VERSION pin in
+# versions.env (1.16.4+: `bond tui` exists; runner/SPIKE-BOND.md). Non-empty here
+# overrides the pin file, like PI_VERSION below.
+ARG BOND_VERSION=
+# P2 (image plan): the agent list baked into the image, comma separated (setup.sh's set).
+# The default keeps the "current" image parity: pi only.
+ARG AGENTS=pi
+# System CLIs: gh is in by default; azure-cli + azure-devops are heavy and only Azure
+# DevOps tickets need them, so the rebuild skips them unless SKIP_AZ=0 is asked for.
+ARG SKIP_AZ=1
+ARG SKIP_GH=0
+# Optional override of the pi pin in versions.env (empty = use the pin file).
+ARG PI_VERSION=
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates procps curl \
@@ -36,12 +51,8 @@ RUN curl -fsSL -o /usr/local/bin/herdr \
  && echo "${HERDR_SHA256}  /usr/local/bin/herdr" | sha256sum -c - \
  && chmod 0755 /usr/local/bin/herdr && herdr --version
 
-# bond and pi from the public npm registry, exact versions. `bond team` needs herdr (P5).
-RUN npm install -g --registry=https://registry.npmjs.org/ \
-      @jmanuelcorral/bond@${BOND_VERSION} \
-      @earendil-works/pi-coding-agent@${PI_VERSION} \
- && npm cache clean --force \
- && bond --version && pi --version
+# The agent CLIs, supi and bond no longer come from here: setup.sh installs them with
+# versions.env pins (P2/P4).
 
 # Unprivileged user for hc and the agent. Its uid differs from the host user's
 # so nothing the host mounts with uid 1000 is readable by it.
@@ -56,6 +67,24 @@ RUN useradd --create-home --uid 10001 --shell /bin/bash runner \
 COPY --chown=runner:runner herdr-config.toml /home/runner/.config/herdr/config.toml
 COPY --chown=runner:runner pi-trust.json /home/runner/.pi/agent/trust.json
 RUN ln -sf /home/runner/.pi/agent/trust.json /home/runner/.pi/agent/trusted.json
+
+# P2 (image plan): setup.sh lives in the image too (criterion: the image carries the
+# script and the /opt/runner-agents manifest). The build stages optional config and
+# credentials next to the Dockerfile (image-builder.ts); ".none" means "nothing staged".
+COPY setup.sh versions.env credentials.example.env /opt/runner/
+COPY config.example /opt/runner/config.example
+COPY build-config /tmp/build-config
+COPY build-creds /tmp/build-creds
+RUN chmod 0755 /opt/runner/setup.sh \
+ && if [ -n "${PI_VERSION}" ]; then sed -i "s/^PI_VERSION=.*/PI_VERSION=${PI_VERSION}/" /opt/runner/versions.env; fi \
+ && if [ -n "${BOND_VERSION}" ]; then sed -i "s/^BOND_VERSION=.*/BOND_VERSION=${BOND_VERSION}/" /opt/runner/versions.env; fi \
+ && set -- --agents "${AGENTS}" --with-bond \
+ && if [ "${SKIP_AZ}" = "1" ]; then set -- "$@" --skip-az; fi \
+ && if [ "${SKIP_GH}" = "1" ]; then set -- "$@" --skip-gh; fi \
+ && { [ -f /tmp/build-config/.none ] || set -- "$@" --config /tmp/build-config; } \
+ && { [ -f /tmp/build-creds/.none ] || set -- "$@" --credentials /tmp/build-creds/env; } \
+ && /opt/runner/setup.sh "$@" \
+ && rm -rf /tmp/build-config /tmp/build-creds
 
 COPY entrypoint.sh runner-clone.sh healthcheck.sh /usr/local/lib/runner/
 RUN chmod 0755 /usr/local/lib/runner/*.sh \

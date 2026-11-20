@@ -39,6 +39,8 @@ export interface AssignedIssue {
   labels: string[];
   ready: boolean;
   updated_at: string;
+  /** Cuerpo de la issue (la US); recortado. El alta de ticket lo lleva como historia. */
+  body?: string;
 }
 
 export class GitHubClient {
@@ -169,6 +171,7 @@ export class GitHubClient {
         labels,
         ready: labels.some((l) => l.toLowerCase() === 'ready'),
         updated_at: String(row?.updated_at ?? ''),
+        body: String(row?.body ?? '').slice(0, 8000),
       });
     }
     issues.sort((a, b) => (Number(b.ready) - Number(a.ready)) || String(b.updated_at).localeCompare(String(a.updated_at)));
@@ -230,6 +233,7 @@ export class GitHubClient {
         labels,
         ready: labels.some((l) => l.toLowerCase() === 'ready'),
         updated_at: String(row?.updated_at ?? ''),
+        body: String(row?.body ?? '').slice(0, 8000),
         assigned_to_me: Boolean(login) && assignees.includes(login),
       });
     }

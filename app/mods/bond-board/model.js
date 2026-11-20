@@ -516,6 +516,10 @@ export function validateNewTicket(form) {
   else if (verify.some((c) => c.length > 2000)) errors.verify = "Un comando es demasiado largo";
   else body.verify_commands = verify;
 
+  // La US: el cuerpo de la issue elegida (check mediante); sin esto el agente arranca sin contexto.
+  const story = String(f.story ?? "").trim();
+  if (story) body.story = story.slice(0, 8000);
+
   const issueUrl = String(f.issue_url ?? f.issue ?? "").trim();
   if (issueUrl) {
     if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*(?:[#?].*)?$/.test(issueUrl)) {

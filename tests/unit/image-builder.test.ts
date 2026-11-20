@@ -1,8 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   rebuildRunnerImage,
+  stageBuildContext,
+  validateRunnerAgents,
   InvalidVersionError,
+  InvalidBuildOptionsError,
   RunnerBuildError,
   type DockerExec,
 } from '../../src/runner/image-builder.ts';
@@ -51,10 +57,10 @@ describe('image-builder: rebuildRunnerImage (real function, fake execFile)', () 
     assert.ok(args.includes('HC_VERSION=0.1.20'));
     assert.ok(args.includes(`HC_SHA256=${'a'.repeat(64)}`));
     assert.ok(args.includes('PI_VERSION=1.6.0-beta_2'));
-    // every --build-arg is immediately followed by its KEY=value pair
+    // every --build-arg is immediately followed by its KEY=value pair (AGENTS always comes too)
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--build-arg') {
-        assert.match(args[i + 1], /^(BOND_VERSION|HC_VERSION|HC_SHA256|PI_VERSION)=/);
+        assert.match(args[i + 1], /^(BOND_VERSION|HC_VERSION|HC_SHA256|PI_VERSION|AGENTS)=/);
       }
     }
   });
@@ -98,5 +104,144 @@ describe('image-builder: rebuildRunnerImage (real function, fake execFile)', () 
     } finally {
       console.error = origError;
     }
+  });
+});
+
+/**
+ * Image plan P2: the rebuild carries the agent list (--build-arg AGENTS) and stages the
+ * optional config/credentials into the build context, with the data-dir containment and
+ * 0600 checks the plan demands. No docker build runs here either.
+ */
+describe('image-builder: agent list and staged config/credentials (image plan P2)', () => {
+  const runnerContext = path.join(import.meta.dirname, '..', '..', 'runner');
+  interface Call { args: string[] }
+  const calls: Call[] = [];
+  const okExec: DockerExec = async (_f, args) => {
+    calls.push({ args });
+    return { stdout: '', stderr: '' };
+  };
+
+  it('always passes AGENTS; default keeps parity with the current image (pi only)', async () => {
+    calls.length = 0;
+    await rebuildRunnerImage('img:1', {}, okExec);
+    assert.ok(calls[0].args.includes('AGENTS=pi'), 'default agent list is pi');
+    assert.ok(!calls[0].args.some((a) => a.startsWith('SKIP_AZ=')), 'no SKIP_* args: the Dockerfile decides');
+
+    await rebuildRunnerImage('img:1', { agents: ['pi', 'copilot'] }, okExec);
+    assert.ok(calls[1].args.includes('AGENTS=pi,copilot'));
+
+    await rebuildRunnerImage('img:1', { skip_az: false, skip_gh: true }, okExec);
+    assert.ok(calls[2].args.includes('SKIP_AZ=0') && calls[2].args.includes('SKIP_GH=1'));
+  });
+
+  it('rejects unknown, duplicated or empty agent lists before touching docker', async () => {
+    calls.length = 0;
+    for (const bad of [['nope'], ['pi', 'pi'], [], ['pi', 42 as unknown as string], 'pi' as unknown]) {
+      await assert.rejects(() => rebuildRunnerImage('img:1', { agents: bad as string[] }, okExec), InvalidBuildOptionsError);
+    }
+    assert.deepStrictEqual(validateRunnerAgents(['agy', 'pi']), ['agy', 'pi']);
+    assert.strictEqual(calls.length, 0);
+  });
+
+  it('stages .none markers when nothing is asked, and restores them after the build', async () => {
+    calls.length = 0;
+    let seenDuringBuild: { cfg: string[]; creds: string[] } | null = null;
+    const peek: DockerExec = async (_f, args) => {
+      const ctx = String(args.at(-1));
+      seenDuringBuild = {
+        cfg: fs.readdirSync(path.join(ctx, 'build-config')),
+        creds: fs.readdirSync(path.join(ctx, 'build-creds')),
+      };
+      return { stdout: '', stderr: '' };
+    };
+    await rebuildRunnerImage('img:1', {}, peek);
+    assert.deepStrictEqual(seenDuringBuild, { cfg: ['.none'], creds: ['.none'] });
+    assert.ok(fs.existsSync(path.join(runnerContext, 'build-config', '.none')));
+    assert.ok(fs.existsSync(path.join(runnerContext, 'build-creds', '.none')));
+  });
+
+  it('stages a 0600 credentials file from inside the data dir and keeps its mode', async () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-ib-'));
+    const creds = path.join(data, 'creds.env');
+    fs.writeFileSync(creds, 'GH_TOKEN=secret\n', { mode: 0o600 });
+    let modeDuringBuild = '';
+    let sawEnv = false;
+    const peek: DockerExec = async (_f, args) => {
+      const env = path.join(String(args.at(-1)), 'build-creds', 'env');
+      sawEnv = fs.existsSync(env);
+      modeDuringBuild = (fs.statSync(env).mode & 0o777).toString(8);
+      return { stdout: '', stderr: '' };
+    };
+    await rebuildRunnerImage('img:1', { credentials_file: creds, data_dir: data }, peek);
+    assert.ok(sawEnv, 'credentials staged as build-creds/env');
+    assert.strictEqual(modeDuringBuild, '600', 'staged copy stays 0600');
+    fs.rmSync(data, { recursive: true, force: true });
+  });
+
+  it('rejects paths outside the data dir, non-0600 files and missing data_dir (V)', async () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-ib-'));
+    const outside = path.join(os.tmpdir(), 'bond-ib-outside.env');
+    fs.writeFileSync(outside, 'GH_TOKEN=x\n', { mode: 0o600 });
+    const loose = path.join(data, 'loose.env');
+    fs.writeFileSync(loose, 'GH_TOKEN=x\n', { mode: 0o644 });
+    const traversal = path.join(data, '..', 'bond-ib-outside.env');
+
+    await assert.rejects(
+      () => rebuildRunnerImage('img:1', { credentials_file: outside, data_dir: data }, okExec),
+      InvalidBuildOptionsError,
+      'path outside data dir must be rejected'
+    );
+    await assert.rejects(
+      () => rebuildRunnerImage('img:1', { credentials_file: traversal, data_dir: data }, okExec),
+      InvalidBuildOptionsError,
+      '.. traversal must be rejected (realpath containment)'
+    );
+    await assert.rejects(
+      () => rebuildRunnerImage('img:1', { credentials_file: loose, data_dir: data }, okExec),
+      /0600/,
+      'wrong mode must be rejected'
+    );
+    await assert.rejects(
+      () => rebuildRunnerImage('img:1', { credentials_file: loose }, okExec),
+      /data_dir/,
+      'staging without a data dir root must be refused'
+    );
+    assert.strictEqual(calls.length, 0);
+    fs.rmSync(data, { recursive: true, force: true });
+    fs.rmSync(outside, { force: true });
+  });
+
+  it('stages a config_dir from inside the data dir without the .none marker', async () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-ib-'));
+    const cfg = path.join(data, 'runner-config');
+    fs.mkdirSync(path.join(cfg, 'pi'), { recursive: true });
+    fs.writeFileSync(path.join(cfg, 'pi', 'models.json'), '{"providers":{}}');
+    let listing: string[] = [];
+    const peek: DockerExec = async (_f, args) => {
+      const dir = path.join(String(args.at(-1)), 'build-config');
+      listing = fs.readdirSync(dir);
+      return { stdout: '', stderr: '' };
+    };
+    await rebuildRunnerImage('img:1', { config_dir: cfg, data_dir: data }, peek);
+    assert.deepStrictEqual(listing, ['pi'], 'config staged; no .none marker alongside');
+    fs.rmSync(data, { recursive: true, force: true });
+  });
+
+  it('the Dockerfile wires AGENTS + setup.sh and keeps hc/herdr/bond pins (criteria 1-4)', () => {
+    const docker = fs.readFileSync(path.join(runnerContext, 'Dockerfile'), 'utf8');
+    assert.match(docker, /ARG AGENTS=pi/, 'default AGENTS keeps current-image parity');
+    assert.ok(docker.includes('/opt/runner/setup.sh "$@"'), 'setup.sh is invoked at build time');
+    assert.ok(docker.includes('--agents "${AGENTS}"'));
+    for (const pin of ['ARG HC_VERSION=', 'ARG HERDR_VERSION=']) {
+      assert.ok(docker.includes(pin), `pin kept: ${pin}`);
+    }
+    // P4 (D-H): bond is installed by setup.sh --with-bond with the versions.env pin
+    // (1.16.4+: `bond tui` exists); ARG BOND_VERSION only overrides the pin at build.
+    assert.ok(docker.includes('--with-bond'), 'bond installed by setup.sh (P4)');
+    assert.ok(!/@jmanuelcorral\/bond@/.test(docker), 'bond no longer installed inline in the Dockerfile');
+    const versions = fs.readFileSync(path.join(runnerContext, 'versions.env'), 'utf8');
+    assert.match(versions, /^BOND_VERSION=1\.16\.\d+$/m, 'bond pinned >= 1.16.4 (first with tui)');
+    assert.ok(!/pi-coding-agent/.test(docker), 'pi now comes from setup.sh, not the Dockerfile');
+    assert.ok(docker.includes('build-config') && docker.includes('build-creds'), 'staged dirs COPYed');
   });
 });

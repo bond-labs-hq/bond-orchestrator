@@ -1,0 +1,109 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Orchestrator } from '../../src/core/orchestrator.ts';
+import { DockerClient } from '../../src/runner/docker-client.ts';
+import { loadConfig } from '../../src/config.ts';
+import type { Ticket } from '../../src/types.ts';
+
+/**
+ * P5 (D-G): the run launches `bond tui --agent <agente>` inside the container, with the
+ * ticket prompt after `--`. Fallbacks to the bare launcher: runner_launcher="pi", an
+ * explicit BOND_APP_AGENT_COMMAND, an image without a `tui`-capable bond, or a clone
+ * that is not a bond repo (bond would stop to offer `bond init`).
+ */
+class FakeBondDocker extends DockerClient {
+  execCalls: string[][] = [];
+  probeResult = 0;
+  probeThrows = false;
+
+  override async exec(containerName: string, command: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    this.execCalls.push(command);
+    if (this.probeThrows) throw new Error('container gone');
+    return { stdout: '', stderr: '', exitCode: this.probeResult };
+  }
+}
+
+function makeOrchestrator(opts: { launcher?: 'bond' | 'pi'; agentCommand?: string[] | null } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-test-'));
+  const config = loadConfig({
+    dataDir,
+    runnerLauncher: opts.launcher ?? 'bond',
+    agentCommand: opts.agentCommand ?? null,
+  });
+  const orch = Object.create(Orchestrator.prototype) as any;
+  orch.config = config;
+  const docker = new FakeBondDocker();
+  orch.dockerClient = docker;
+  return { orch: orch as Orchestrator, docker };
+}
+
+function ticket(over: Partial<Ticket> = {}): Ticket {
+  return {
+    agent: 'pi',
+    story: 'como usuario quiero X',
+    prompt: 'haz Y',
+    model: 'llamaswap/flash-halogen',
+    ...over,
+  } as Ticket;
+}
+
+describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
+  it('pi con modelo: bond tui --agent pi -- --model <m> <prompt>', async () => {
+    const { orch, docker } = makeOrchestrator();
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket());
+    assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    assert.strictEqual(docker.execCalls.length, 1, 'sondea si la imagen tiene bond util y el repo es bond');
+    assert.match(docker.execCalls[0].join(' '), /bond tui --help/);
+    assert.match(docker.execCalls[0].join(' '), /\.bond\/bond\.toml/);
+  });
+
+  it('agente sin modelo y sin prompt: termina tras -- sin argumentos', async () => {
+    const { orch } = makeOrchestrator();
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'copilot', model: undefined, story: undefined, prompt: undefined }));
+    assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'copilot', '--']);
+  });
+
+  it('promptOverride viaja literal tras -- (nudge/steer)', async () => {
+    const { orch } = makeOrchestrator();
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket(), 'responde SOLO: hola');
+    assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--', '--model', 'llamaswap/flash-halogen', 'responde SOLO: hola']);
+  });
+
+  it('sin bond util en la imagen cae al agente pelado (fallback)', async () => {
+    const { orch, docker } = makeOrchestrator();
+    docker.probeResult = 1;
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket());
+    assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+  });
+
+  it('si el exec del sondeo falla, fallback sin romper el arranque', async () => {
+    const { orch, docker } = makeOrchestrator();
+    docker.probeThrows = true;
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket({ model: undefined }));
+    assert.deepStrictEqual(argv, ['pi', 'como usuario quiero X\n\nhaz Y']);
+  });
+
+  it('runner_launcher="pi": nunca sondea ni envuelve (fallback configurado)', async () => {
+    const { orch, docker } = makeOrchestrator({ launcher: 'pi' });
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket());
+    assert.deepStrictEqual(argv, ['pi', '--model', 'llamaswap/flash-halogen', 'como usuario quiero X\n\nhaz Y']);
+    assert.strictEqual(docker.execCalls.length, 0);
+  });
+
+  it('BOND_APP_AGENT_COMMAND explícita manda sobre bond', async () => {
+    const { orch, docker } = makeOrchestrator({ agentCommand: ['bash'] });
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket());
+    assert.deepStrictEqual(argv, ['bash']);
+    assert.strictEqual(docker.execCalls.length, 0);
+  });
+
+  it('sin contenedor (todavía) no hay sondeo: comando pelado', async () => {
+    const { orch, docker } = makeOrchestrator();
+    const argv = await orch.resolveAgentCommand(null, ticket());
+    assert.match(argv[0], /^pi$/);
+    assert.strictEqual(docker.execCalls.length, 0);
+  });
+});

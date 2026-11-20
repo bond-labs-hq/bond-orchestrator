@@ -64,10 +64,14 @@ mask() { printf 'setup.sh: %s (valor no registrado)\n' "$*"; }
 
 usage() {
   cat <<'EOF'
-Uso: setup.sh --agents pi,copilot [--config DIR] [--credentials FICHERO]
+Uso: setup.sh --agents pi,copilot [--config DIR] [--credentials FICHERO] [--skip-gh] [--skip-az] [--with-bond]
   --agents LISTA        agentes a instalar, separados por comas (pi, claude, codex, copilot, agy)
   --config DIR          config por agente (subcarpeta por agente, un fichero cada una; sin secretos)
   --credentials FICHERO fichero 0600 con GH_TOKEN/CLAUDE_TOKEN/CODEX_TOKEN (opcional; ver credentials.example.env)
+  --skip-gh             no instalar gh (por defecto, sí se instala)
+  --skip-az             no instalar azure-cli + extensión azure-devops (por defecto, sí se instala)
+  --with-bond           instala bond (pin BOND_VERSION de versions.env) y deja su config de
+                        máquina hecha para el usuario runner (D-H/D-I; ver runner/SPIKE-BOND.md)
 EOF
 }
 
@@ -87,6 +91,9 @@ config_spec() {
 AGENTS_RAW=""
 CONFIG_DIR=""
 CRED_FILE=""
+SKIP_GH=0
+SKIP_AZ=0
+WITH_BOND=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --agents) [ $# -ge 2 ] || die "--agents necesita un valor (p. ej. --agents pi,copilot)"
@@ -95,6 +102,9 @@ while [ "$#" -gt 0 ]; do
       CONFIG_DIR="$2"; shift 2 ;;
     --credentials) [ $# -ge 2 ] || die "--credentials necesita un fichero"
       CRED_FILE="$2"; shift 2 ;;
+    --skip-gh) SKIP_GH=1; shift ;;
+    --skip-az) SKIP_AZ=1; shift ;;
+    --with-bond) WITH_BOND=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "opción desconocida: $1 (usa --help)" ;;
   esac
@@ -230,6 +240,8 @@ install_system_deps() {
 }
 
 install_gh() {
+  if [ "$SKIP_GH" = "1" ]; then GH_STATE="skipped"; log "gh omitido por --skip-gh"; return 0; fi
+  GH_STATE="yes"
   if [ "$DRY_RUN" = "1" ]; then log "dry-run: instalaría gh (repo apt oficial de GitHub)"; return 0; fi
   am_root || die "instalar gh requiere root"
   local keyring=/usr/share/keyrings/githubcli-archive-keyring.gpg
@@ -241,6 +253,8 @@ install_gh() {
 }
 
 install_az() {
+  if [ "$SKIP_AZ" = "1" ]; then AZ_STATE="skipped"; log "azure-cli omitido por --skip-az"; return 0; fi
+  AZ_STATE="yes"
   if [ "$DRY_RUN" = "1" ]; then log "dry-run: instalaría azure-cli + extensión azure-devops"; return 0; fi
   am_root || die "instalar azure-cli requiere root"
   local keyring=/etc/apt/keyrings/microsoft.gpg
@@ -290,6 +304,49 @@ install_agents() {
       agy) install_agy ;;
     esac
   done
+}
+
+# supi: sugerencias de prompt para pi (D-J del plan de la imagen). Solo con pi en la
+# lista; el supi/config.json que bond-app inyecta por run es inerte sin este paquete.
+install_supi() {
+  agent_requested pi || return 0
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: instalaría supi@$SUPI_VERSION (npm @mrclrchtr/supi-prompt-suggestions)"; SUPI_DONE=1; return 0; fi
+  command -v npm >/dev/null 2>&1 || die "supi se instala con npm y npm no está en el PATH"
+  npm install -g --registry=https://registry.npmjs.org "@mrclrchtr/supi-prompt-suggestions@$SUPI_VERSION" >/dev/null
+  npm cache clean --force >/dev/null 2>&1 || true
+  SUPI_DONE=1
+  log "supi instalado: @$SUPI_VERSION (sugerencias de prompt para pi)"
+}
+
+# bond: el harness que lanzará el agente (D-G/D-H). Versión fijada en versions.env
+# (1.16.4: antes no existe `bond tui`). Además de la CLI, deja la config de máquina del
+# usuario runner horneada: `bond setup --yes` (integraciones de Herdr y skills, que son
+# lo que pinta la barra de estado del agente) y [update] auto=false (D-I: nada de
+# actualizaciones sorpresa en un contenedor; el pin lo manda la imagen).
+install_bond() {
+  [ "$WITH_BOND" = "1" ] || return 0
+  [ -n "${BOND_VERSION:-}" ] || die "--with-bond necesita BOND_VERSION en $VERSIONS_FILE"
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: instalaría bond@$BOND_VERSION (npm @jmanuelcorral/bond) + «bond setup --yes»"; BOND_DONE=1; return 0; fi
+  command -v npm >/dev/null 2>&1 || die "bond se instala con npm y npm no está en el PATH"
+  local have
+  have="$(bond --version 2>/dev/null || true)"
+  if [ "$have" = "$BOND_VERSION" ]; then
+    log "bond ya presente: $have"
+  else
+    log "instalando bond@$BOND_VERSION (npm @jmanuelcorral/bond)"
+    npm install -g --registry=https://registry.npmjs.org "@jmanuelcorral/bond@$BOND_VERSION" >/dev/null
+    npm cache clean --force >/dev/null 2>&1 || true
+    [ "$(bond --version 2>/dev/null)" = "$BOND_VERSION" ] || die "bond instalado pero «bond --version» no responde $BOND_VERSION"
+  fi
+  # Config de máquina no interactiva (escribe en el HOME del usuario runner).
+  as_runner bond setup --yes --no-suggestions >/dev/null || die "bond setup --yes falló"
+  local conf="$RUNNER_HOME/.bond/config.toml"
+  if [ -f "$conf" ] && ! grep -q '^\[update\]' "$conf"; then
+    printf '\n[update]\nauto = false\n' >> "$conf"
+  fi
+  chown_if_runner "$conf"
+  BOND_DONE=1
+  log "bond instalado: $(bond --version) (config de máquina lista)"
 }
 
 install_agy() {
@@ -395,6 +452,10 @@ install_credentials() {
 # --- Manifiesto -----------------------------------------------------------------------
 # Formato: comentario de cabecera + una línea por agente instalado:
 #   agent=<nombre> version=<versión instalada o pin> config_sha256=<sha256|none> credentials=<yes|no>
+# y una línea pkg=<paquete> ... por soporte no-agente instalado (supi); parseRunnerManifest
+# solo lee las líneas agent=.
+# Las líneas tool=<gh|az> installed=<yes|skipped> reflejan si las CLIs de sistema se
+# instalaron u omitieron (--skip-gh/--skip-az).
 write_manifest() {
   local tmp agent has_cred line
   tmp="$(mktemp "${MANIFEST_PATH}.XXXXXX")"
@@ -407,6 +468,14 @@ write_manifest() {
       line="agent=$agent version=$(version_of "$agent") config_sha256=${CONFIG_HASH[$agent]:-none} credentials=$has_cred"
       printf '%s\n' "$line"
     done
+    if [ -n "${SUPI_DONE:-}" ]; then
+      printf 'pkg=supi version=%s config_sha256=none credentials=no\n' "$SUPI_VERSION"
+    fi
+    if [ -n "${BOND_DONE:-}" ]; then
+      printf 'pkg=bond version=%s config_sha256=none credentials=no\n' "$(bond --version 2>/dev/null || echo "$BOND_VERSION")"
+    fi
+    printf 'tool=gh installed=%s\n' "${GH_STATE:-yes}"
+    printf 'tool=az installed=%s\n' "${AZ_STATE:-yes}"
   } > "$tmp"
   mv "$tmp" "$MANIFEST_PATH"
   chmod 0644 "$MANIFEST_PATH"
@@ -419,6 +488,8 @@ install_system_deps
 install_gh
 install_az
 install_agents
+install_supi
+install_bond
 install_config
 install_credentials
 write_manifest

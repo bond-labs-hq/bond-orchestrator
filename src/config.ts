@@ -26,6 +26,13 @@ export interface AppConfig {
    * e.g. '["bash"]' for a stub session without a paid agent.
    */
   agentCommand: string[] | null;
+  /**
+   * D-G (image plan): how a run launches its agent. `bond` (default): `bond tui --agent X`
+   * inside the container - bond is the harness (skills, AGENTS.md, sync, decisions, the
+   * status bar). `pi`: the bare agent CLI. A `bond` run falls back to the bare launcher
+   * when the image has no usable bond or the repo is not a bond repo.
+   */
+  runnerLauncher: 'bond' | 'pi';
   /** P4 criterion 3: verification failures in a row before the run goes to `blocked`. */
   maxVerifyFailures: number;
   /** P4: time limit of each verify command. */
@@ -133,6 +140,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     memory: process.env.BOND_APP_MEMORY || '2g',
     pidsLimit: parseInt(process.env.BOND_APP_PIDS_LIMIT || '200', 10),
     agentCommand: parseAgentCommand(process.env.BOND_APP_AGENT_COMMAND),
+    runnerLauncher: process.env.RUNNER_LAUNCHER === 'pi' ? 'pi' : 'bond',
     maxVerifyFailures: Math.max(1, parseInt(process.env.BOND_APP_MAX_VERIFY_FAILURES || '3', 10) || 3),
     verifyTimeoutMs: 10 * 60 * 1000,
     analysisCommand: parseAnalysisCommand(process.env.BOND_APP_ANALYSIS_COMMAND),

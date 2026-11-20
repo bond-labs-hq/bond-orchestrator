@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,10 +30,38 @@ export interface RunnerVersions {
   pi?: string;
 }
 
+/**
+ * Image plan P2: what a rebuild bakes besides versions. `agents` is the setup.sh agent
+ * list (default ['pi'], parity with the current image). `config_dir` and `credentials_file`
+ * are absolute paths that must live inside `data_dir` (validated: no traversal, no
+ * symlink escape); they get staged into the build context for the duration of the build.
+ */
+export interface RunnerBuildOptions extends RunnerVersions {
+  agents?: string[];
+  /** System CLIs (setup.sh --skip-gh / --skip-az); az is heavy and rarely needed. */
+  skip_az?: boolean;
+  skip_gh?: boolean;
+  config_dir?: string;
+  credentials_file?: string;
+  /** Root the staged paths must resolve inside of (the orchestrator injects its data dir). */
+  data_dir?: string;
+}
+
+/** The agent list runner/setup.sh accepts (kept in sync; setup.sh is still the judge). */
+export const RUNNER_AGENT_NAMES = ['pi', 'claude', 'codex', 'copilot', 'agy'] as const;
+
 export class InvalidVersionError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'InvalidVersionError';
+  }
+}
+
+/** P2 (image plan): bad agents/config_dir/credentials_file; the server maps it to 400. */
+export class InvalidBuildOptionsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidBuildOptionsError';
   }
 }
 
@@ -57,16 +86,115 @@ export type DockerExec = (
   options: Record<string, unknown>
 ) => Promise<unknown>;
 
+/** Validate the agent list: non-empty array of known names, no duplicates. */
+export function validateRunnerAgents(agents: unknown): string[] {
+  if (!Array.isArray(agents) || agents.length === 0) {
+    throw new InvalidBuildOptionsError("'agents' must be a non-empty array of agent names");
+  }
+  const out: string[] = [];
+  for (const a of agents) {
+    if (typeof a !== 'string' || !a) {
+      throw new InvalidBuildOptionsError("'agents' must contain non-empty strings");
+    }
+    if (!(RUNNER_AGENT_NAMES as readonly string[]).includes(a)) {
+      throw new InvalidBuildOptionsError(
+        `unsupported agent '${a}': setup.sh installs ${RUNNER_AGENT_NAMES.join(', ')}`
+      );
+    }
+    if (out.includes(a)) {
+      throw new InvalidBuildOptionsError(`duplicate agent in 'agents': '${a}'`);
+    }
+    out.push(a);
+  }
+  return out;
+}
+
 /**
- * P2 criterion 7 (D7): rebuild the runner image to pick up new pinned versions of
- * bond, hc and the agents. Credentials are never part of the image, so a rebuild
- * never touches them; nothing secret is passed to `docker build`.
+ * A staged path (config_dir / credentials_file) must be absolute and resolve — following
+ * symlinks — inside data_dir. Rejects traversal ('..') and symlink escape (V).
+ */
+function assertInsideDataDir(p: string, dataDir: string, label: string): string {
+  if (!path.isAbsolute(p)) {
+    throw new InvalidBuildOptionsError(`'${label}' must be an absolute path inside the data dir`);
+  }
+  const root = fs.realpathSync(dataDir);
+  let real: string;
+  try {
+    real = fs.realpathSync(p);
+  } catch {
+    throw new InvalidBuildOptionsError(`'${label}' does not exist: not a readable path`);
+  }
+  if (real !== root && !real.startsWith(root + path.sep)) {
+    throw new InvalidBuildOptionsError(`'${label}' must stay inside the data dir`);
+  }
+  return real;
+}
+
+/**
+ * Stage the optional config/credentials into the build context and return a cleanup that
+ * restores the empty (".none") state. The Dockerfile COPYs both directories unconditionally:
+ * build-config/.none / build-creds/.none mean "nothing staged".
+ */
+export function stageBuildContext(
+  context: string,
+  options: Pick<RunnerBuildOptions, 'config_dir' | 'credentials_file' | 'data_dir'>
+): () => void {
+  const configDir = path.join(context, 'build-config');
+  const credsDir = path.join(context, 'build-creds');
+
+  const resetDir = (dir: string) => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.none'), '');
+  };
+  resetDir(configDir);
+  resetDir(credsDir);
+
+  if (options.config_dir !== undefined) {
+    const src = assertInsideDataDir(options.config_dir, options.data_dir ?? '', 'config_dir');
+    if (!fs.statSync(src).isDirectory()) {
+      throw new InvalidBuildOptionsError("'config_dir' is not a directory");
+    }
+    fs.rmSync(configDir, { recursive: true, force: true });
+    fs.cpSync(src, configDir, { recursive: true });
+    fs.rmSync(path.join(configDir, '.none'), { force: true });
+  }
+  if (options.credentials_file !== undefined) {
+    const src = assertInsideDataDir(
+      options.credentials_file,
+      options.data_dir ?? '',
+      'credentials_file'
+    );
+    const st = fs.statSync(src);
+    if (!st.isFile()) {
+      throw new InvalidBuildOptionsError("'credentials_file' is not a regular file");
+    }
+    if ((st.mode & 0o777) !== 0o600) {
+      throw new InvalidBuildOptionsError("'credentials_file' must have mode 0600");
+    }
+    fs.writeFileSync(path.join(credsDir, 'env'), fs.readFileSync(src), { mode: 0o600 });
+    fs.chmodSync(path.join(credsDir, 'env'), 0o600);
+    fs.rmSync(path.join(credsDir, '.none'), { force: true });
+  }
+
+  return () => {
+    resetDir(configDir);
+    resetDir(credsDir);
+  };
+}
+
+/**
+ * P2 criterion 7 (D7) + image plan P2: rebuild the runner image to pick up new pinned
+ * versions and a new agent list. Credentials only ever reach the build through the
+ * staged 0600 file when explicitly asked for (D-A: that image is a local secret);
+ * nothing secret is passed on the docker command line.
  */
 export async function rebuildRunnerImage(
   image: string,
-  versions: RunnerVersions = {},
+  options: RunnerBuildOptions = {},
   exec: DockerExec = execFileAsync as unknown as DockerExec
 ): Promise<void> {
+  const { agents, skip_az, skip_gh, config_dir, credentials_file, data_dir, ...versions } = options;
   const args: string[] = ['build', '--pull'];
   if ((versions.hc === undefined) !== (versions.hc_sha256 === undefined)) {
     throw new InvalidVersionError("'hc' and 'hc_sha256' go together: a new hc version needs its checksum");
@@ -98,10 +226,20 @@ export async function rebuildRunnerImage(
     }
     args.push('--build-arg', `${argName}=${value}`);
   }
-  args.push('-t', image, runnerBuildContext);
 
+  // Image plan P2: the agent list (default pi = parity with the current image) and the
+  // optional staged config/credentials.
+  const agentList = agents === undefined ? ['pi'] : validateRunnerAgents(agents);
+  args.push('--build-arg', `AGENTS=${agentList.join(',')}`);
+  if (skip_az !== undefined) args.push('--build-arg', `SKIP_AZ=${skip_az ? '1' : '0'}`);
+  if (skip_gh !== undefined) args.push('--build-arg', `SKIP_GH=${skip_gh ? '1' : '0'}`);
+  if ((config_dir !== undefined || credentials_file !== undefined) && !data_dir) {
+    throw new InvalidBuildOptionsError("'data_dir' is required to stage config or credentials");
+  }
+
+  const cleanup = stageBuildContext(runnerBuildContext, { config_dir, credentials_file, data_dir });
   try {
-    await exec('docker', args, {
+    await exec('docker', [...args, '-t', image, runnerBuildContext], {
       env: { ...process.env, DOCKER_BUILDKIT: '0' },
       timeout: BUILD_TIMEOUT_MS,
       maxBuffer: 32 * 1024 * 1024,
@@ -111,5 +249,7 @@ export async function rebuildRunnerImage(
     // Full docker output stays in the orchestrator's log only, never in the HTTP body.
     console.error(`[bond-app] docker build failed for ${image}: ${detail}`);
     throw new RunnerBuildError(`Runner image build failed for ${image}`);
+  } finally {
+    cleanup();
   }
 }

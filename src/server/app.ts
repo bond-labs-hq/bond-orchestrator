@@ -12,7 +12,7 @@ import {
   JsonParseError,
   PayloadTooLargeError,
 } from '../core/orchestrator.ts';
-import { InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
+import { InvalidBuildOptionsError, InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubApiError } from '../runner/github-client.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
@@ -723,9 +723,12 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
-      // P2 criterion 7 (D7): rebuild the runner image without touching credentials.
-      // Optional body {bond?, hc?, hc_sha256?, herdr?, herdr_sha256?, pi?} pins new versions via --build-arg (review M4);
-      // a new hc version needs its checksum (P2 debt N1).
+      // P2 criterion 7 (D7) + image plan P2: rebuild the runner image. Optional JSON body
+      // {bond?, hc?, hc_sha256?, herdr?, herdr_sha256?, pi?} pins new versions via --build-arg
+      // (review M4; a new hc version needs its checksum, P2 debt N1), and {agents?}
+      // (non-empty string array) picks the agent list baked by runner/setup.sh. Optional
+      // config_dir / credentials_file name paths inside the data dir (validated by the
+      // builder; credentials must be 0600, and an image built with them is a local secret, D-A).
       if (pathname === '/api/v1/system/rebuild' && method === 'POST') {
         let body: Record<string, unknown> = {};
         // Optional JSON body; readJson resolves {} on an empty body, and this keeps
@@ -736,7 +739,29 @@ export function createServer(orchestrator: Orchestrator): Server {
           const value = body[key];
           if (value !== undefined) versions[key] = String(value);
         }
-        const result = await orchestrator.rebuildRunnerImage(versions);
+        const extras: {
+          agents?: string[];
+          skip_az?: boolean;
+          skip_gh?: boolean;
+          config_dir?: string;
+          credentials_file?: string;
+        } = {};
+        if (body.agents !== undefined) {
+          if (!Array.isArray(body.agents) || body.agents.length === 0) {
+            sendJson(400, { error: "'agents' must be a non-empty array of agent names" });
+            return;
+          }
+          extras.agents = body.agents.map((a) => String(a));
+        }
+        for (const key of ['skip_az', 'skip_gh'] as const) {
+          const value = body[key];
+          if (typeof value === 'boolean') extras[key] = value;
+        }
+        for (const key of ['config_dir', 'credentials_file'] as const) {
+          const value = body[key];
+          if (typeof value === 'string' && value.trim()) extras[key] = value.trim();
+        }
+        const result = await orchestrator.rebuildRunnerImage(versions, extras);
         sendJson(200, result);
         return;
       }
@@ -748,7 +773,7 @@ export function createServer(orchestrator: Orchestrator): Server {
         sendJson(409, { error: (err as Error).message });
         return;
       }
-      if (err instanceof InvalidVersionError || err instanceof JsonParseError || err instanceof ValidationError) {
+      if (err instanceof InvalidVersionError || err instanceof InvalidBuildOptionsError || err instanceof JsonParseError || err instanceof ValidationError) {
         sendJson(400, { error: (err as Error).message });
         return;
       }

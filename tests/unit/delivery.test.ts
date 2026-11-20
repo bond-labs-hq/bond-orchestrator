@@ -231,7 +231,8 @@ describe('P4 delivery pipeline (criteria 1, 3, 4)', () => {
   });
 
   it('a nudge to an agent that exited starts a new agent terminal with the message', async () => {
-    const { orchestrator, docker, hc } = setup({ maxVerifyFailures: 1 });
+    // runnerLauncher 'pi' (P5): the default bond wrap is covered in launcher-bond.test.ts.
+    const { orchestrator, docker, hc } = setup({ maxVerifyFailures: 1, runnerLauncher: 'pi' });
     docker.verifyExit = 1;
     const { runId } = await startedRun(orchestrator);
     const run = orchestrator.runRepo.get(runId)!;
