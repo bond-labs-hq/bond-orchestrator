@@ -1499,7 +1499,7 @@ export default class BondBoard extends View {
   renderCardMenu(p) {
     const t = theme();
     const card = p.card ?? (this.tickets && this.runs ? buildCards(this.tickets, this.runs, this.agentStatus).find((c) => c.id === p.cardId) : null) ?? {};
-    const item = (id, label, icon, danger, action) =>
+    const item = (id, label, icon, danger, action, keep = false) =>
       h_flex()
         .id(id)
         .h(28)
@@ -1514,7 +1514,7 @@ export default class BondBoard extends View {
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          closeOverlay(p.overlay);
+          if (!keep) closeOverlay(p.overlay);
           action(cx);
         })
         .child(div().w(16).text_size(UI.text.small).text_center().child(icon))
@@ -1539,19 +1539,19 @@ export default class BondBoard extends View {
         el.child(item(`menu-shell-${card.id}`, "Shell del contenedor", "", false, (cx) => this.openContainerShell(card, cx)))
       )
       .when(Boolean(card.canLaunch), (el) =>
-        el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card)))
+        el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card), true))
       )
       .when(Boolean(card.canDeliver), (el) =>
-        el.child(item(`menu-deliver-${card.id}`, "Entregar…", "↑", false, () => this.openDeliver(card)))
+        el.child(item(`menu-deliver-${card.id}`, "Entregar…", "↑", false, () => this.openDeliver(card), true))
       )
       .when(Boolean(card.canNudge), (el) =>
-        el.child(item(`menu-nudge-${card.id}`, "Desbloquear…", "💬", false, () => this.openNudge(card)))
+        el.child(item(`menu-nudge-${card.id}`, "Desbloquear…", "💬", false, () => this.openNudge(card), true))
       )
       .when(Boolean(card.canFinish), (el) =>
-        el.child(item(`menu-finish-${card.id}`, "Terminado…", "✓", false, () => this.openFinish(card)))
+        el.child(item(`menu-finish-${card.id}`, "Terminado…", "✓", false, () => this.openFinish(card), true))
       )
       .when(Boolean(card.canApprove), (el) =>
-        el.child(item(`menu-approve-${card.id}`, "Aprobar arreglos…", "✓", false, () => this.openApprove(card)))
+        el.child(item(`menu-approve-${card.id}`, "Aprobar arreglos…", "✓", false, () => this.openApprove(card), true))
       )
       .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) =>
         el.child(item(`menu-pr-${card.id}`, "Abrir PR", "↗", false, () => this.openPr(card)))
@@ -1565,10 +1565,10 @@ export default class BondBoard extends View {
         el.child(item(`menu-copy-docker-${card.id}`, "Copiar docker exec", "📋", false, (cx) => this.copyToClipboard(card.containerCommand, cx)))
       )
       .when(Boolean(card.canCancel), (el) =>
-        el.child(item(`menu-cancel-${card.id}`, "Cancelar run…", "✕", true, () => this.openCancel(card)))
+        el.child(item(`menu-cancel-${card.id}`, "Cancelar run…", "✕", true, () => this.openCancel(card), true))
       )
       .child(div().h(1).my(2).bg(t.border))
-      .child(item(`menu-delete-${card.id}`, "Borrar ticket…", "🗑", true, () => this.openDelete(card)));
+      .child(item(`menu-delete-${card.id}`, "Borrar ticket…", "🗑", true, () => this.openDelete(card), true));
   }
 
   render() {
