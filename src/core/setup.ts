@@ -39,6 +39,8 @@ export interface SetupStateInputs {
   suggestions_model?: string | null;
   /** D-M1: the default working model for pi; null = provider baked default. */
   default_model?: string | null;
+  /** P3: full model ids configured for pi (provider/id). */
+  models?: string[];
 }
 
 /**
@@ -67,6 +69,7 @@ export function buildSetupState(inputs: SetupStateInputs): SetupState {
     image: inputs.image,
     suggestions_model: inputs.suggestions_model ?? null,
     default_model: inputs.default_model ?? null,
+    models: inputs.models ?? [],
   };
 }
 

@@ -335,6 +335,8 @@ export interface SetupState {
   suggestions_model: string | null;
   /** D-M1: default working model for pi; null = provider baked default. */
   default_model: string | null;
+  /** P3: full model ids configured for pi (provider/id). */
+  models: string[];
 }
 
 /** gh / GitHub tokens: gho_…, ghp_…, github_pat_… — one word, no whitespace. */

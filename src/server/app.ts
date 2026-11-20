@@ -664,6 +664,7 @@ export function createServer(orchestrator: Orchestrator): Server {
             setup_done?: boolean;
             suggestions_model?: string | null;
             default_model?: string | null;
+            models?: string[];
           } = {};
           if (body.agents_selected !== undefined) {
             const sel: unknown = body.agents_selected;
@@ -702,6 +703,15 @@ export function createServer(orchestrator: Orchestrator): Server {
               sendJson(400, { error: "'default_model' must be a string or null" });
               return;
             }
+          }
+          if (body.models !== undefined) {
+            const m = body.models;
+            if (!Array.isArray(m) || m.some((x) => typeof x !== 'string')) {
+              sendJson(400, { error: "'models' must be an array of strings" });
+              return;
+            }
+            const sanitized = (m as string[]).map((x) => x.trim()).filter(Boolean);
+            selection.models = [...new Set(sanitized)];
           }
           orchestrator.saveSetup(selection);
           sendJson(200, await orchestrator.getSetupState());

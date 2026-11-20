@@ -249,6 +249,10 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(withModel.ok, true);
     assert.strictEqual(withModel.body.model, 'llamaswap/flash-halogen');
 
+    const nonPiModel = board.validateNewTicket({ ...base, agent: 'claude', mode: 'repo', repo: 'https://github.com/org/api', model: 'llamaswap/flash-halogen' });
+    assert.strictEqual(nonPiModel.ok, true);
+    assert.strictEqual(nonPiModel.body.model, undefined, 'no model for non-pi agent');
+
     assert.deepStrictEqual(board.TEAM_ENGINES, [
       { id: 'hc', label: 'Paneles nativos (hc)' },
       { id: 'herdr', label: 'TUI clásica (herdr)' },

@@ -3440,6 +3440,7 @@ fi
       image,
       suggestions_model: selection.suggestions_model,
       default_model: selection.default_model,
+      models: selection.models,
     });
   }
 
@@ -3449,6 +3450,7 @@ fi
     setup_done?: boolean;
     suggestions_model?: string | null;
     default_model?: string | null;
+    models?: string[];
   }): void {
     this.settingsRepo.saveSetupSelection(selection);
   }

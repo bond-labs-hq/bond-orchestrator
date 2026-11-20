@@ -38,6 +38,8 @@ const SELECTED_TICKET_KEY = "bond.selected_ticket";
 // W-P2: the wizard is offered once per session (D-W2: afterwards it lives in Ajustes).
 let wizardOffered = false;
 
+const slug = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
+
 function spanishStateLabel(col, status) {
   const s = String(status || col || "").toLowerCase();
   if (s === "waiting" || s === "blocked") return "● EN ESPERA";
@@ -106,6 +108,16 @@ export default class BondBoard extends View {
       this.agent = "pi";
       this.team_engine = "hc";
       this.errors = {};
+      this.setup = null;
+      this.selectedModel = null; // null = '(por defecto)'
+      cx.spawn(async (cx) => {
+        try {
+          this.setup = await api("/setup");
+        } catch {
+          this.setup = null;
+        }
+        cx.notify();
+      });
       this.fields = {
         title: InputState.new({ placeholder: "título del ticket" }),
         model: InputState.new({ placeholder: "por defecto" }),
@@ -351,9 +363,18 @@ export default class BondBoard extends View {
     if (this.busy) return;
     const p = props();
     const v = (k) => this.fields[k].value();
+    let modelVal = null;
+    if (this.agent === "pi") {
+      const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
+      if (models.length > 0) {
+        modelVal = this.selectedModel || null;
+      } else {
+        modelVal = v("model") || null;
+      }
+    }
     const check = validateNewTicket({
       title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
-      base: v("base"), model: v("model"), agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
+      base: v("base"), model: modelVal, agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
       story: this.carryBody && this.pickedIssue ? String(this.pickedIssue.body ?? "") : "",
     });
     this.errors = check.errors;
@@ -1371,6 +1392,23 @@ export default class BondBoard extends View {
       .when(Boolean(it.ready), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child("ready")));
   }
 
+  renderModelSelector(models) {
+    const defaultLabel = this.setup?.default_model
+      ? `(por defecto — ${this.setup.default_model})`
+      : "(por defecto)";
+    const isDefault = !this.selectedModel;
+    return h_flex().id("model-selector").gap(6).flex_wrap()
+      .child(this.choice("model-choice-default", defaultLabel, isDefault, () => {
+        this.selectedModel = null;
+      }))
+      .children(models.map((m) => {
+        const on = this.selectedModel === m;
+        return this.choice(`model-choice-${slug(m)}`, m, on, () => {
+          this.selectedModel = m;
+        });
+      }));
+  }
+
   renderCreate(p) {
     const t = theme();
     const e = this.errors ?? {};
@@ -1466,8 +1504,15 @@ export default class BondBoard extends View {
         .child(div().w(90).child(this.field("Timeout min", input("timeout"), e.timeout))),
       this.field("Agente", h_flex().gap(6).flex_wrap()
         .children(AGENTS.map((a) => this.choice(`agent-${a}`, a, this.agent === a, () => { this.agent = a; }))), e.agent),
-      this.field("Modelo", input("model"), e.model),
     );
+    if (this.agent === "pi") {
+      const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
+      if (models.length > 0) {
+        body.push(this.field("Modelo", this.renderModelSelector(models), e.model));
+      } else {
+        body.push(this.field("Modelo", input("model"), e.model));
+      }
+    }
     if (this.mode !== "repo") {
       body.push(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
         .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null));

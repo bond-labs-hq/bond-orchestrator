@@ -458,7 +458,7 @@ export function validateNewTicket(form) {
   const base = String(f.base ?? "").trim();
   if (base && !BRANCH.test(base)) errors.base = "Rama no válida";
 
-  const model = String(f.model ?? "").trim();
+  const model = agent === "pi" && f.model ? String(f.model).trim() : null;
 
   const body = { title, agent };
   if (model) body.model = model;

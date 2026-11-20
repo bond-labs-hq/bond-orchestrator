@@ -727,6 +727,23 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
     assert.match(boardSrc, /if \(!card\.run\) \{[\s\S]{0,260}?this\.openLaunch\(card\);\n      return;/, 'ready sin run abre el lanzador');
     assert.match(boardSrc, /Haz clic para lanzar/, 'pista de la tarjeta Ready');
+
+    // 6. P3: Selector de modelo en el diálogo de crear ticket con agente pi y setup.models
+    const withModels = checkSpec(patch('create-model-selector', [
+      ['this.setup = null;', 'this.setup = { default_model: "llamaswap/flash-halogen", models: ["llamaswap/flash-halogen", "ollama/qwen2.5"] };'],
+    ]));
+    assert.match(withModels, /check passed/);
+    assert.ok(withModels.includes('model-selector') && withModels.includes('model-choice-default'), 'selector de modelos activo');
+    assert.ok(withModels.includes('(por defecto — llamaswap/flash-halogen)'), 'opcion por defecto con default_model');
+    assert.ok(withModels.includes('model-choice-llamaswap_flash-halogen'), 'opcion de modelo');
+
+    // 7. P3: Con agente distinto de pi, el campo Modelo se oculta
+    const nonPi = checkSpec(patch('create-non-pi', [
+      ['this.agent = "pi";', 'this.agent = "claude";'],
+      ['this.setup = null;', 'this.setup = { default_model: "llamaswap/flash-halogen", models: ["llamaswap/flash-halogen"] };'],
+    ]));
+    assert.match(nonPi, /check passed/);
+    assert.ok(!nonPi.includes('model-selector') && !nonPi.includes('model-choice-default'), 'selector oculto con agente no-pi');
   });
 
   it('wizard W-P2: cuatro pasos (agentes, credenciales, gh, imagen con rebuild por agentes), «Configuración» editable y disparador (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -1017,6 +1034,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const mainSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(mainSrc, /suggestions_model: cur \? this\.piFullId\(cur\) : null/, 'id de sugerencia con prefijo provider/');
     assert.match(mainSrc, /default_model: curDef \? this\.piFullId\(curDef\) : null/, 'id de default_model con prefijo provider/');
+    assert.match(mainSrc, /default_model: curDef \? this\.piFullId\(curDef\) : null,\s*models/, 'models enviado en PUT /setup junto a default_model');
+    assert.match(mainSrc, /if \(Array\.isArray\(s\?\.models\) && s\.models\.length > 0 && !this\.piModels\.value\(\)\.trim\(\)\)/, 'precarga de models desde GET /setup');
     assert.match(mainSrc, /setPiSuggest\(cx, id\)[\s\S]{0,500}?api\("\/setup"/, 'la elección de sugerencia se guarda al hacer clic');
     assert.match(mainSrc, /setPiDefault\(cx, id\)[\s\S]{0,500}?api\("\/setup"/, 'la elección de default se guarda al hacer clic');
     assert.match(mainSrc, /if \(checked\.includes\(this\.piSuggest\)\) return this\.piSuggest;/, 'la elección explícita no se ancla en el primero');

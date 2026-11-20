@@ -145,7 +145,13 @@ export class SettingsRepository {
   }
 
   /** The stored wizard state; unset means nothing selected and the wizard has not run. */
-  getSetupSelection(): { setup_done: boolean; agents_selected: string[]; suggestions_model: string | null; default_model: string | null } {
+  getSetupSelection(): {
+    setup_done: boolean;
+    agents_selected: string[];
+    suggestions_model: string | null;
+    default_model: string | null;
+    models: string[];
+  } {
     const setupDone = this.getSetting('setup_done') === 'true';
     let agentsSelected: string[] = [];
     const raw = this.getSetting('agents_selected');
@@ -179,7 +185,26 @@ export class SettingsRepository {
         // corrupt: same as unset; PUT overwrites it.
       }
     }
-    return { setup_done: setupDone, agents_selected: agentsSelected, suggestions_model: suggestionsModel, default_model: defaultModel };
+    // P3: full model ids configured for pi; corrupt or unset reads as [].
+    let models: string[] = [];
+    const rawModels = this.getSetting('pi_models');
+    if (rawModels !== null) {
+      try {
+        const parsed = JSON.parse(rawModels);
+        if (Array.isArray(parsed)) {
+          models = parsed.map((m) => String(m).trim()).filter(Boolean);
+        }
+      } catch {
+        // corrupt: fallback to []
+      }
+    }
+    return {
+      setup_done: setupDone,
+      agents_selected: agentsSelected,
+      suggestions_model: suggestionsModel,
+      default_model: defaultModel,
+      models,
+    };
   }
 
   /** Persists only the fields given (setup_done only via an explicit write, W-P1). */
@@ -188,6 +213,7 @@ export class SettingsRepository {
     setup_done?: boolean;
     suggestions_model?: string | null;
     default_model?: string | null;
+    models?: string[];
   }): void {
     if (selection.agents_selected !== undefined) {
       this.setSetting('agents_selected', JSON.stringify(selection.agents_selected));
@@ -201,6 +227,9 @@ export class SettingsRepository {
     }
     if (selection.default_model !== undefined) {
       this.setSetting('default_model', JSON.stringify(selection.default_model));
+    }
+    if (selection.models !== undefined) {
+      this.setSetting('pi_models', JSON.stringify(selection.models));
     }
   }
 }

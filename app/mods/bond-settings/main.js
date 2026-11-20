@@ -85,6 +85,25 @@ export default class BondSettings extends View {
           const s = await api("/setup");
           if (typeof s?.suggestions_model === "string") this.piSavedSuggestions = s.suggestions_model;
           if (typeof s?.default_model === "string") this.piSavedDefault = s.default_model;
+          if (Array.isArray(s?.models) && s.models.length > 0 && !this.piModels.value().trim()) {
+            let currentProv = this.piName.value().trim() || this.piProviderName;
+            if (!currentProv) {
+              const firstSlash = s.models[0].indexOf("/");
+              if (firstSlash > 0) {
+                currentProv = s.models[0].slice(0, firstSlash);
+                this.piName.set_value(currentProv);
+                this.piProviderName = currentProv;
+              }
+            }
+            const bareModels = s.models.map((m) => {
+              if (currentProv && m.startsWith(`${currentProv}/`)) {
+                return m.slice(currentProv.length + 1);
+              }
+              const slash = m.indexOf("/");
+              return slash >= 0 ? m.slice(slash + 1) : m;
+            });
+            this.piModels.set_value(bareModels.join("\n"));
+          }
           cx.notify();
         } catch {
           /* orchestrator unreachable: the form works without the saved choice */
@@ -298,8 +317,15 @@ export default class BondSettings extends View {
         }
         if (this.isPi && !this.advanced && (this.checkedModels().length > 0 || this.piDefault !== undefined)) {
           const curDef = this.currentDefault();
+          const models = this.checkedModels().map((id) => this.piFullId(id));
           try {
-            await api("/setup", { method: "PUT", body: { default_model: curDef ? this.piFullId(curDef) : null } });
+            await api("/setup", {
+              method: "PUT",
+              body: {
+                default_model: curDef ? this.piFullId(curDef) : null,
+                models,
+              },
+            });
           } catch (e) {
             notify({ title: "Credencial guardada, pero no el modelo por defecto", body: String(e?.message ?? e), level: "warning" });
           }
@@ -423,8 +449,15 @@ export default class BondSettings extends View {
     cx.notify();
     cx.spawn(async () => {
       const cur = this.currentDefault();
+      const models = this.checkedModels().map((m) => this.piFullId(m));
       try {
-        await api("/setup", { method: "PUT", body: { default_model: cur ? this.piFullId(cur) : null } });
+        await api("/setup", {
+          method: "PUT",
+          body: {
+            default_model: cur ? this.piFullId(cur) : null,
+            models,
+          },
+        });
       } catch {
         /* orquestador no alcanza: Guardar lo reintenta */
       }

@@ -177,13 +177,13 @@ describe('SettingsRepository setup store (app_settings)', () => {
   it('unset reads as no selection and setup_done false; only given fields change', () => {
     const db = initDatabase(':memory:');
     const repo = new SettingsRepository(db);
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [], suggestions_model: null, default_model: null });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [], suggestions_model: null, default_model: null, models: [] });
 
     repo.saveSetupSelection({ agents_selected: ['pi', 'agy'] });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null, models: [] });
 
     repo.saveSetupSelection({ setup_done: true });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null, models: [] });
 
     repo.saveSetupSelection({ setup_done: false });
     assert.strictEqual(repo.getSetupSelection().setup_done, false);
@@ -224,6 +224,21 @@ describe('SettingsRepository setup store (app_settings)', () => {
 
     repo.setSetting('default_model', 'no-es-json');
     assert.strictEqual(repo.getSetupSelection().default_model, null);
+  });
+
+  it('P3: pi_models stores a JSON string array and tolerates corrupt data', () => {
+    const db = initDatabase(':memory:');
+    const repo = new SettingsRepository(db);
+    assert.deepStrictEqual(repo.getSetupSelection().models, []);
+
+    repo.saveSetupSelection({ models: ['llamaswap/flash-halogen', 'ollama/qwen2.5'] });
+    assert.deepStrictEqual(repo.getSetupSelection().models, ['llamaswap/flash-halogen', 'ollama/qwen2.5']);
+
+    repo.setSetting('pi_models', 'no-es-json');
+    assert.deepStrictEqual(repo.getSetupSelection().models, []);
+
+    repo.setSetting('pi_models', JSON.stringify({ not: 'an array' }));
+    assert.deepStrictEqual(repo.getSetupSelection().models, []);
   });
 });
 
@@ -351,6 +366,26 @@ describe('GET/PUT /api/v1/setup', () => {
     assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { default_model: '  ' } })).body.default_model, null);
     assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { default_model: 42 } })).status, 400);
     assert.strictEqual((await req('/api/v1/setup')).body.default_model, null);
+  });
+
+  it('P3: PUT models accepts a sanitized list of strings and GET /setup returns it', async () => {
+    const initRes = await req('/api/v1/setup');
+    assert.deepStrictEqual(initRes.body.models, []);
+
+    const put = await req('/api/v1/setup', {
+      method: 'PUT',
+      body: {
+        models: ['  llamaswap/flash-halogen  ', 'ollama/qwen2.5', '', '  ', 'ollama/qwen2.5'],
+      },
+    });
+    assert.strictEqual(put.status, 200);
+    assert.deepStrictEqual(put.body.models, ['llamaswap/flash-halogen', 'ollama/qwen2.5']);
+
+    const get = await req('/api/v1/setup');
+    assert.deepStrictEqual(get.body.models, ['llamaswap/flash-halogen', 'ollama/qwen2.5']);
+
+    assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { models: 'not-an-array' } })).status, 400);
+    assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { models: [123] } })).status, 400);
   });
 });
 
