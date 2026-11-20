@@ -194,7 +194,12 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
       assert.strictEqual(res, true);
       assert.strictEqual(docker.execCalls.length, 3, 'probe, init and commit');
       assert.match(docker.execCalls[1].join(' '), /bond init --yes --agents claude/);
-      assert.match(docker.execCalls[2].join(' '), /git -c user\.name=bond-app -c user\.email=bond-app@localhost commit -m "chore: bond init"/);
+      const commitCmd = docker.execCalls[2].join(' ');
+      assert.match(commitCmd, /\/\.agents\//, 'los dirs de runtime van a .git/info/exclude');
+      assert.match(commitCmd, /git add \.bond\/bond\.toml/, 'solo se stagea bond.toml (y AGENTS.md si procede)');
+      assert.match(commitCmd, /git add AGENTS\.md/);
+      assert.doesNotMatch(commitCmd, /git add -A/);
+      assert.match(commitCmd, /git -c user\.name=bond-app -c user\.email=bond-app@localhost commit -q -m "chore: bond init"/);
     });
   });
 });

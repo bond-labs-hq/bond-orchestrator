@@ -25,3 +25,7 @@ Cuando el repo clonado de un run no tiene .bond/bond.toml, el orquestador ejecut
 ## Rejected alternatives
 
 Bondificar sin commitear (a descartar: AGENTS.md queda modificado y sucio en el árbol, y el repo no conserva la bondificación tras el run); exigir bond init manual y seguir cayendo a pelado (rechazado explícitamente por el usuario).
+
+### Enmienda (2026-11-20, tras probar en vivo)
+
+El commit «chore: bond init» es mínimo, como en bond-hub: se stagean solo `.bond/bond.toml` y `AGENTS.md` (este solo si `bond init` lo ha creado o modificado). El resto de lo que escribe `bond init` son ficheros de runtime del puesto de trabajo (`.agents/`, `.pi/` y similares): se quedan en el disco del contenedor para que el agente los use, pero se añaden a `.git/info/exclude` para que ni ese commit ni los `git add -A` del agente arrastren nunca esos ficheros al PR. El repo sigue quedando bondificado tras el run (bond.toml + AGENTS.md viajan en el PR).

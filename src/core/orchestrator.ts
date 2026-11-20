@@ -2978,9 +2978,11 @@ fi
    * P4 (D-U): Auto-bondify repository if it lacks .bond/bond.toml.
    * If config.runnerLauncher === 'bond' and ticket.bondify !== false:
    * Probes `command -v bond >/dev/null 2>&1 && [ ! -f /workspace/repo/.bond/bond.toml ]`.
-   * If true, runs in /workspace/repo `bond init --yes --agents <ticket.agent>`,
-   * stages with `git add -A` and commits with:
-   * `git -c user.name=bond-app -c user.email=bond-app@localhost commit -m "chore: bond init"`.
+   * If true, runs in /workspace/repo `bond init --yes --agents <ticket.agent>`, then commits
+   * the MINIMAL bondification à la bond-hub: only `.bond/bond.toml` (and `AGENTS.md` when bond
+   * init created or modified it). The runtime output of bond init (`.agents/`, `.pi/`, ...)
+   * stays on disk for the agent but is appended to `.git/info/exclude` so neither this commit
+   * nor the agent's own `git add -A` ever carries it into the PR.
    * Emits agentEvent on completion or failure.
    *
    * Pi non-interactive trust: /workspace is already trusted in /home/runner/.pi/agent/trust.json
@@ -3041,7 +3043,10 @@ fi
         [
           'sh',
           '-c',
-          'cd /workspace/repo && git add -A && git -c user.name=bond-app -c user.email=bond-app@localhost commit -m "chore: bond init"',
+          'cd /workspace/repo && printf "%s\\n" /.agents/ /.pi/ /.claude/ /.codex/ >> .git/info/exclude'
+            + ' && git add .bond/bond.toml'
+            + ' && { git add AGENTS.md 2>/dev/null || true; }'
+            + ' && { git diff --cached --quiet || git -c user.name=bond-app -c user.email=bond-app@localhost commit -q -m "chore: bond init"; }',
         ],
         'runner',
         15000
