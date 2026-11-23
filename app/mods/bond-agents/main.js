@@ -3,7 +3,7 @@
 // fetched from GET /api/v1/runs/:id/team-status within the container.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, shared, setShared, readTextFile, writeTextFile, appHome } from "herdr";
+import { theme, run, shared, setShared, readTextFile, writeTextFile, appHome, panes } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
 import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections } from "./model.js";
@@ -14,6 +14,78 @@ import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATE
 const PANELS_KEY = "bond.agents.panels";
 const MAX_PANELS = 4;
 const RUNTERM_ID = "bond-runterm";
+
+/**
+ * Pure decision function for the Agents panel view modes (PESTAÑAS vs PANELES).
+ * Returns { keep: string[], park: string[], panels: string[] }.
+ *
+ * @param {string|null} mode - "pestañas" / "tabs" or "paneles" / "panels" or null/"off"
+ * @param {Array<string|object>} terminals - Live terminals of the run (addresses or {address, state, exit_code})
+ * @param {Iterable<string>} keptAddrs - Terminal addresses currently kept as panes/tabs in the window
+ * @returns {{ keep: string[], park: string[], panels: string[] }}
+ */
+export function planViewActions(mode, terminals, keptAddrs) {
+  const norm = String(mode ?? "").toLowerCase().trim();
+  const isPanels = norm === "paneles" || norm === "panels";
+  const isTabs = norm === "pestañas" || norm === "pestanas" || norm === "tabs";
+
+  // Filter and extract unique live terminal addresses
+  const liveList = [];
+  const seenAddrs = new Set();
+  for (const t of terminals ?? []) {
+    if (!t) continue;
+    if (typeof t === "object") {
+      if (t.exit_code !== null && t.exit_code !== undefined) continue;
+      if (t.state && t.state !== "live") continue;
+    }
+    const addr = typeof t === "string" ? t : (t.address || t.terminal);
+    if (!addr || seenAddrs.has(addr)) continue;
+    seenAddrs.add(addr);
+    liveList.push(addr);
+  }
+
+  const keptSet = new Set(keptAddrs ?? []);
+
+  if (isPanels) {
+    // Modo PANELES (C3):
+    // Layout gets up to 4 blocks (MAX_PANELS), with /t1 first
+    const leader = liveList.find((a) => a.endsWith("/t1"));
+    const nonLeaders = liveList.filter((a) => !a.endsWith("/t1"));
+    const panels = (leader ? [leader, ...nonLeaders] : nonLeaders).slice(0, MAX_PANELS);
+
+    // Park ALL kept panes/tabs of this run; keep none as tabs
+    const park = Array.from(keptSet);
+    const keep = [];
+
+    return { keep, park, panels };
+  }
+
+  if (isTabs) {
+    // Modo PESTAÑAS (C2):
+    // Delegates are live terminals that do NOT end with /t1
+    const delegates = liveList.filter((a) => !a.endsWith("/t1"));
+    const delegateSet = new Set(delegates);
+
+    // Keep live delegates not yet kept
+    const keep = delegates.filter((a) => !keptSet.has(a));
+
+    // Park kept addresses that are no longer live delegates (excluding /t1 orchestrator)
+    const park = Array.from(keptSet).filter((a) => !a.endsWith("/t1") && !delegateSet.has(a));
+
+    // No layout blocks in tabs mode
+    const panels = [];
+
+    return { keep, park, panels };
+  }
+
+  // Off / Inactive / Run ended (C5):
+  // Layout has no blocks; all kept panes of the run are parked
+  return {
+    keep: [],
+    park: Array.from(keptSet),
+    panels: [],
+  };
+}
 
 export default class BondAgents extends View {
   init(_props, cx) {
@@ -89,24 +161,8 @@ export default class BondAgents extends View {
         this.teamStatusByRun = statusMap;
         this.terminalsByRun = terminalsMap;
 
-        // P4+: open each delegate terminal automatically as a pane of this
-        // window (terminal.keep), instead of waiting for a click on a peek
-        // overlay. Once per address; the leader (/t1) already has its pane.
-        // Skipped for runs in panel mode (the layout shows them instead).
-        if (!this.isPanels(targetRun?.id)) {
-          for (const t of terminalsMap[targetRun?.id] ?? []) {
-            const addr = t?.address;
-            if (!addr || addr.endsWith("/t1")) continue;
-            if (this.autoMirror.has(addr)) continue;
-            this.autoMirror.set(addr, targetRun.id);
-            try {
-              run("terminal.keep", { terminal: addr, place: "tab" });
-            } catch {}
-          }
-        }
-
-        // Keep the layout's panel blocks in sync with the live terminals.
-        await this.applyPanelLayout();
+        // C1: Reconcile view mode idempotently on EVERY refresh
+        await this.reconcileView();
       } catch (e) {
         this.loadError = String(e?.message ?? e);
       }
@@ -114,17 +170,132 @@ export default class BondAgents extends View {
     });
   }
 
+  isRunLive(run) {
+    if (!run || typeof run !== "object") return false;
+    const state = String(run.state || "").toLowerCase();
+    return ["running", "waiting", "verifying", "blocked", "analyzing"].includes(state);
+  }
+
+  getRunKeptAddresses(run, liveTerms) {
+    const kept = new Set();
+    const prefixes = new Set();
+    if (run?.hc_machine) prefixes.add(run.hc_machine);
+    if (run?.hc_terminal && run.hc_terminal.includes("/")) {
+      prefixes.add(run.hc_terminal.split("/")[0]);
+    }
+    if (run?.id) {
+      prefixes.add(`bond-${run.id}`);
+      prefixes.add(`bond-app-${run.id}`);
+    }
+    for (const t of liveTerms ?? []) {
+      const addr = typeof t === "string" ? t : t?.address;
+      if (addr && addr.includes("/")) {
+        prefixes.add(addr.split("/")[0]);
+      }
+    }
+
+    try {
+      const allPanes = panes() ?? [];
+      for (const p of allPanes) {
+        const term = p?.terminal;
+        if (!term || typeof term !== "string") continue;
+        for (const pref of prefixes) {
+          if (term === pref || term.startsWith(`${pref}/`)) {
+            kept.add(term);
+            break;
+          }
+        }
+      }
+    } catch {}
+
+    for (const [addr, rid] of this.autoMirror) {
+      if (rid === run?.id) {
+        kept.add(addr);
+      } else if (!rid && prefixes.size > 0) {
+        for (const pref of prefixes) {
+          if (addr.startsWith(`${pref}/`)) {
+            kept.add(addr);
+            break;
+          }
+        }
+      }
+    }
+
+    return kept;
+  }
+
+  async reconcileView() {
+    try {
+      const targetRun = this.selectedRunId
+        ? this.runs.find((r) => r.id === this.selectedRunId)
+        : (this.selectedTicketId ? this.runs.find((r) => r.ticket_id === this.selectedTicketId) : null);
+
+      const isLive = this.isRunLive(targetRun);
+
+      // Clean up any autoMirror tabs from other runs, or if no live run is selected
+      for (const [addr, rid] of [...this.autoMirror]) {
+        if (!isLive || !targetRun || rid !== targetRun.id) {
+          this.autoMirror.delete(addr);
+          try {
+            run("terminal.park", { terminal: addr });
+          } catch {}
+        }
+      }
+
+      if (!targetRun || !isLive) {
+        // Run not live or no run: layout must be clean and identical to installed (C5)
+        await this.applyPanelLayout([]);
+        return;
+      }
+
+      const rawTerms = this.terminalsByRun[targetRun.id] ?? [];
+      const liveTerms = rawTerms.filter((t) => {
+        if (t.exit_code !== null && t.exit_code !== undefined) return false;
+        if (t.state && t.state !== "live") return false;
+        return true;
+      });
+
+      const keptAddrs = this.getRunKeptAddresses(targetRun, liveTerms);
+      const mode = this.isPanels(targetRun.id) ? "paneles" : "pestañas";
+      const plan = planViewActions(mode, liveTerms, keptAddrs);
+
+      // Park actions (C3, C5)
+      for (const addr of plan.park) {
+        this.autoMirror.delete(addr);
+        try {
+          run("terminal.park", { terminal: addr });
+        } catch {}
+      }
+
+      // Keep actions (C2)
+      for (const addr of plan.keep) {
+        this.autoMirror.set(addr, targetRun.id);
+        try {
+          run("terminal.keep", { terminal: addr, place: "tab" });
+        } catch {}
+      }
+
+      // Layout panel sync (C2, C3, C5, C6)
+      await this.applyPanelLayout(plan.panels);
+    } catch {}
+  }
+
   focusAgent(row) {
     if (!row.pane) return;
     const addr = String(row.pane);
     try {
-      // Machine addresses (<machine>/<terminal>) are hc terminals: once kept
-      // as a pane just focus that block; otherwise peek (offer keep-as-tab).
       if (addr.includes("/")) {
-        if (this.autoMirror.has(addr)) {
+        const runId = this.selectedRunId;
+        if (this.isPanels(runId)) {
+          // PANELES: pane.focus of the layout block (C4)
           run("pane.focus", { terminal: addr });
         } else {
-          run("terminal.peek", { terminal: addr });
+          // PESTAÑAS: terminal.keep as tab + pane.focus, without peek (C4)
+          try {
+            run("terminal.keep", { terminal: addr, place: "tab" });
+            if (runId) this.autoMirror.set(addr, runId);
+          } catch {}
+          run("pane.focus", { terminal: addr });
         }
       } else {
         run("pane.focus", { pane: addr });
@@ -143,26 +314,15 @@ export default class BondAgents extends View {
 
   togglePanels(runId) {
     if (!runId) return;
-    if (!this.isPanels(runId)) {
-      // Entering panel mode: park the delegate tabs this mod kept for this run
-      // (the layout panels show them now; keeping both duplicates them).
-      for (const [addr, rid] of [...this.autoMirror]) {
-        if (rid !== runId) continue;
-        this.autoMirror.delete(addr);
-        try {
-          run("terminal.park", { terminal: addr });
-        } catch {}
-      }
-    }
     const modes = this.isPanels(runId) ? {} : { [runId]: true };
     setShared(PANELS_KEY, modes);
-    this.applyPanelLayout();
+    this.reconcileView();
   }
 
   /** Rewrite the layout's `bond-runterm` blocks from the live terminals of the
    * run in panel mode (max MAX_PANELS). herdr-app hot-reloads the layout file;
    * the write is guarded by the expected previous content. */
-  async applyPanelLayout() {
+  async applyPanelLayout(panelAddrs = null) {
     try {
       const name = String(shared("layout") || "bond");
       const path = `${appHome()}/layouts/${name}.json`;
@@ -181,35 +341,51 @@ export default class BondAgents extends View {
         }
       };
       strip(doc);
-      const runId = Object.keys(this.panelModes()).find((k) => this.panelModes()[k]);
-      if (runId) {
-        const terms = (this.terminalsByRun[runId] || []).slice(0, MAX_PANELS);
-        if (terms.length > 0) {
-          const find = (n, id) => {
-            if (!n || typeof n !== "object") return null;
-            if (n.id === id) return n;
-            for (const c of n.children || []) {
-              const r = find(c, id);
-              if (r) return r;
-            }
-            return null;
-          };
-          const host = find(doc, "console") || find(doc, "work") || doc;
-          if (Array.isArray(host.children)) {
-            host.children.push({
-              id: RUNTERM_ID,
-              type: "row",
-              size: { weight: 2 },
-              gap: 6,
-              children: terms.map((term) => ({
-                id: `${RUNTERM_ID}-${String(term.address).replace(/[^a-zA-Z0-9]/g, "_")}`,
-                type: "block",
-                size: { weight: 1 },
-                min: 280,
-                content: { terminal: term.address },
-              })),
+
+      let addrs = [];
+      if (Array.isArray(panelAddrs)) {
+        addrs = panelAddrs.slice(0, MAX_PANELS);
+      } else {
+        const runId = Object.keys(this.panelModes()).find((k) => this.panelModes()[k]);
+        if (runId) {
+          const targetRun = this.runs.find((r) => r.id === runId);
+          if (this.isRunLive(targetRun)) {
+            const terms = (this.terminalsByRun[runId] || []).filter((t) => {
+              if (t.exit_code !== null && t.exit_code !== undefined) return false;
+              if (t.state && t.state !== "live") return false;
+              return true;
             });
+            const plan = planViewActions("paneles", terms, []);
+            addrs = plan.panels;
           }
+        }
+      }
+
+      if (addrs.length > 0) {
+        const find = (n, id) => {
+          if (!n || typeof n !== "object") return null;
+          if (n.id === id) return n;
+          for (const c of n.children || []) {
+            const r = find(c, id);
+            if (r) return r;
+          }
+          return null;
+        };
+        const host = find(doc, "console") || find(doc, "work") || doc;
+        if (Array.isArray(host.children)) {
+          host.children.push({
+            id: RUNTERM_ID,
+            type: "row",
+            size: { weight: 2 },
+            gap: 6,
+            children: addrs.map((addr) => ({
+              id: `${RUNTERM_ID}-${String(addr).replace(/[^a-zA-Z0-9]/g, "_")}`,
+              type: "block",
+              size: { weight: 1 },
+              min: 280,
+              content: { terminal: addr },
+            })),
+          });
         }
       }
       const out = JSON.stringify(doc, null, 2);

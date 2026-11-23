@@ -1254,3 +1254,144 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(boardSrc, /on_mouse_down\("right", \(_e, cx\) => \{\s*cx\.stop_propagation\(\);\s*this\.openCardMenu\(card\);/, 'clic derecho preservado');
   });
 });
+
+describe('bond-agents view mode reconciler (plan bond-app-agentes-modos-view P1)', () => {
+  const agentsMainSrc = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
+
+  // Load pure planViewActions from main.js without herdr runtime dependencies
+  const loadPlanViewActions = (): ((
+    mode: string | null,
+    terminals: Array<string | { address?: string; terminal?: string; state?: string; exit_code?: number | null }>,
+    keptAddrs: Iterable<string>
+  ) => { keep: string[]; park: string[]; panels: string[] }) => {
+    const cleaned = agentsMainSrc
+      .replace(/import\s+[^;]+;\s*/g, '')
+      .replace(/export\s+default\s+class[\s\S]*$/, '')
+      .replace(/export\s+function\s+planViewActions/, 'function planViewActions');
+    return new Function(`${cleaned}; return planViewActions;`)();
+  };
+
+  const planViewActions = loadPlanViewActions();
+
+  it('C2: modo PESTAÑAS keeps live delegates as tabs, excludes /t1, and has no layout panels', () => {
+    const terms = ['bond-r1/t1', 'bond-r1/t2', 'bond-r1/t3'];
+    const res = planViewActions('pestañas', terms, []);
+    assert.deepStrictEqual(res.keep, ['bond-r1/t2', 'bond-r1/t3'], 'live delegates kept as tabs');
+    assert.strictEqual(res.keep.includes('bond-r1/t1'), false, 'leader /t1 never kept as delegate tab');
+    assert.deepStrictEqual(res.park, [], 'nothing to park initially');
+    assert.deepStrictEqual(res.panels, [], 'no layout blocks in pestañas mode');
+  });
+
+  it('C2 & C1: modo PESTAÑAS is idempotent and does not re-keep already kept delegates', () => {
+    const terms = ['bond-r1/t1', 'bond-r1/t2', 'bond-r1/t3'];
+    const kept = ['bond-r1/t2'];
+    const res = planViewActions('tabs', terms, kept);
+    assert.deepStrictEqual(res.keep, ['bond-r1/t3'], 'only unkept delegate kept');
+    assert.deepStrictEqual(res.park, []);
+    assert.deepStrictEqual(res.panels, []);
+
+    // When all are already kept:
+    const fullyKept = planViewActions('tabs', terms, ['bond-r1/t2', 'bond-r1/t3']);
+    assert.deepStrictEqual(fullyKept.keep, []);
+    assert.deepStrictEqual(fullyKept.park, []);
+    assert.deepStrictEqual(fullyKept.panels, []);
+  });
+
+  it('C2: modo PESTAÑAS parks kept addresses that are no longer live delegates (dead/exited)', () => {
+    const terms = ['bond-r1/t1', 'bond-r1/t2'];
+    const kept = ['bond-r1/t2', 'bond-r1/t3-dead'];
+    const res = planViewActions('pestañas', terms, kept);
+    assert.deepStrictEqual(res.keep, []);
+    assert.deepStrictEqual(res.park, ['bond-r1/t3-dead'], 'dead delegate parked');
+    assert.deepStrictEqual(res.panels, []);
+  });
+
+  it('C3: modo PANELES creates layout blocks (max 4, /t1 first) and parks ALL kept panes', () => {
+    const terms = ['bond-r1/t2', 'bond-r1/t3', 'bond-r1/t1'];
+    const kept = ['bond-r1/t2', 'bond-r1/t3'];
+    const res = planViewActions('paneles', terms, kept);
+    assert.deepStrictEqual(res.panels, ['bond-r1/t1', 'bond-r1/t2', 'bond-r1/t3'], '/t1 is sorted first');
+    assert.deepStrictEqual(res.keep, [], 'no tabs kept in panels mode');
+    assert.deepStrictEqual(res.park.sort(), ['bond-r1/t2', 'bond-r1/t3'].sort(), 'all kept panes parked');
+  });
+
+  it('C3: modo PANELES limits layout blocks to 4 and prevents duplicate addresses', () => {
+    const terms = ['bond-r1/t2', 'bond-r1/t1', 'bond-r1/t3', 'bond-r1/t4', 'bond-r1/t5', 'bond-r1/t2'];
+    const res = planViewActions('panels', terms, []);
+    assert.strictEqual(res.panels.length, 4, 'max 4 panels');
+    assert.strictEqual(res.panels[0], 'bond-r1/t1', '/t1 leader first');
+    assert.deepStrictEqual(res.panels, ['bond-r1/t1', 'bond-r1/t2', 'bond-r1/t3', 'bond-r1/t4']);
+    assert.strictEqual(new Set(res.panels).size, 4, 'no duplicates');
+  });
+
+  it('C3 & C1: modo PANELES is idempotent when already in target state', () => {
+    const terms = ['bond-r1/t1', 'bond-r1/t2'];
+    const res = planViewActions('paneles', terms, []);
+    assert.deepStrictEqual(res.panels, ['bond-r1/t1', 'bond-r1/t2']);
+    assert.deepStrictEqual(res.keep, []);
+    assert.deepStrictEqual(res.park, []);
+  });
+
+  it('transitions PESTAÑAS <-> PANELES are cleanly reversible and idempotent', () => {
+    const terms = ['bond-r1/t1', 'bond-r1/t2', 'bond-r1/t3'];
+
+    // 1. In pestañas mode: keeps t2, t3
+    const step1 = planViewActions('pestañas', terms, []);
+    assert.deepStrictEqual(step1.keep, ['bond-r1/t2', 'bond-r1/t3']);
+    assert.deepStrictEqual(step1.panels, []);
+
+    // 2. Switch to paneles with t2, t3 kept: parks both, opens 3 panels (/t1 first)
+    const step2 = planViewActions('paneles', terms, ['bond-r1/t2', 'bond-r1/t3']);
+    assert.deepStrictEqual(step2.park.sort(), ['bond-r1/t2', 'bond-r1/t3'].sort());
+    assert.deepStrictEqual(step2.panels, ['bond-r1/t1', 'bond-r1/t2', 'bond-r1/t3']);
+    assert.deepStrictEqual(step2.keep, []);
+
+    // 3. Switch back to pestañas: clears panels, re-keeps t2, t3
+    const step3 = planViewActions('pestañas', terms, []);
+    assert.deepStrictEqual(step3.keep, ['bond-r1/t2', 'bond-r1/t3']);
+    assert.deepStrictEqual(step3.panels, []);
+    assert.deepStrictEqual(step3.park, []);
+  });
+
+  it('C5: mode off / run not live / no run parks all kept panes and clears layout panels', () => {
+    const terms = ['bond-r1/t1', 'bond-r1/t2'];
+    const kept = ['bond-r1/t2'];
+    const resOff = planViewActions('off', terms, kept);
+    assert.deepStrictEqual(resOff.keep, []);
+    assert.deepStrictEqual(resOff.park, ['bond-r1/t2']);
+    assert.deepStrictEqual(resOff.panels, []);
+
+    const resNull = planViewActions(null, terms, kept);
+    assert.deepStrictEqual(resNull.keep, []);
+    assert.deepStrictEqual(resNull.park, ['bond-r1/t2']);
+    assert.deepStrictEqual(resNull.panels, []);
+  });
+
+  it('supports terminal objects and ignores dead/exited terminals', () => {
+    const termObjs = [
+      { address: 'bond-r1/t1', state: 'live' },
+      { address: 'bond-r1/t2', state: 'live', exit_code: null },
+      { address: 'bond-r1/t3', state: 'exited', exit_code: 0 },
+      { address: 'bond-r1/t4', state: 'dead' },
+    ];
+    const resPanels = planViewActions('paneles', termObjs, new Set(['bond-r1/t2']));
+    assert.deepStrictEqual(resPanels.panels, ['bond-r1/t1', 'bond-r1/t2']);
+    assert.deepStrictEqual(resPanels.park, ['bond-r1/t2']);
+
+    const resTabs = planViewActions('pestañas', termObjs, new Set());
+    assert.deepStrictEqual(resTabs.keep, ['bond-r1/t2']);
+    assert.deepStrictEqual(resTabs.panels, []);
+  });
+
+  it('C4: bond-agents main.js never uses terminal.peek for delegates', () => {
+    assert.strictEqual(agentsMainSrc.includes('terminal.peek'), false, 'no terminal.peek in bond-agents main.js');
+    assert.match(agentsMainSrc, /run\("terminal\.keep",\s*\{\s*terminal:\s*addr,\s*place:\s*"tab"\s*\}\)/, 'uses terminal.keep');
+    assert.match(agentsMainSrc, /run\("pane\.focus",\s*\{\s*terminal:\s*addr\s*\}\)/, 'uses pane.focus for terminal');
+  });
+
+  it('C1 & C6: bond-agents invokes reconcileView and uses writeTextFile guard', () => {
+    assert.match(agentsMainSrc, /reconcileView\(\)/, 'reconcileView method defined and called');
+    assert.match(agentsMainSrc, /writeTextFile\(path,\s*out,\s*text\)/, 'writeTextFile guarded by expected text');
+    assert.match(agentsMainSrc, /JSON\.stringify\(JSON\.parse\(text\)\)\s*!==\s*JSON\.stringify\(doc\)/, 'compares parsed JSON before writing');
+  });
+});
