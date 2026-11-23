@@ -66,6 +66,9 @@ describe('npm run app:install (P3)', () => {
     const bar = path.join(home, 'mods', 'bond-titlebar');
     for (const f of ['main.js', 'mod.json', 'close.svg', '.bond-app']) assert.ok(fs.existsSync(path.join(bar, f)), `bond-titlebar/${f}`);
     assert.strictEqual(fs.existsSync(path.join(bar, 'config.js')), false, 'the title bar does not call the API');
+    // The version chip comes from package.json, not a literal in main.js.
+    const pkgVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+    assert.ok(fs.readFileSync(path.join(bar, 'version.js'), 'utf8').includes(`export const VERSION = ${JSON.stringify(pkgVersion)};`));
     const tabsDir = path.join(home, 'mods', 'bond-tabs');
     for (const f of ['main.js', 'mod.json', 'close.svg', '.bond-app']) assert.ok(fs.existsSync(path.join(tabsDir, f)), `bond-tabs/${f}`);
     assert.strictEqual(fs.existsSync(path.join(tabsDir, 'config.js')), false, 'bond-tabs does not call the API');

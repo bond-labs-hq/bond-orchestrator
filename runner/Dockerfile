@@ -71,6 +71,11 @@ RUN ln -sf /home/runner/.pi/agent/trust.json /home/runner/.pi/agent/trusted.json
 # P2 (image plan): setup.sh lives in the image too (criterion: the image carries the
 # script and the /opt/runner-agents manifest). The build stages optional config and
 # credentials next to the Dockerfile (image-builder.ts); ".none" means "nothing staged".
+# D-BB/D-CC: BOND_APP=1 before setup.sh, so `bond setup` (as runner) installs the hc
+# variant of bond-delegate/bond-team; declared after it, the build saw no variable and
+# baked the classic Herdr skills. It is a flag, not a secret (D7).
+ENV BOND_TEAM_NO_TABLE=1 \
+    BOND_APP=1
 COPY setup.sh versions.env credentials.example.env /opt/runner/
 COPY config.example /opt/runner/config.example
 COPY build-config /tmp/build-config
@@ -90,9 +95,6 @@ COPY entrypoint.sh runner-clone.sh healthcheck.sh /usr/local/lib/runner/
 RUN chmod 0755 /usr/local/lib/runner/*.sh \
  && ln -s /usr/local/lib/runner/runner-clone.sh /usr/local/bin/runner-clone \
  && ln -s /usr/local/lib/runner/healthcheck.sh /usr/local/bin/runner-health
-
-ENV BOND_TEAM_NO_TABLE=1 \
-    BOND_APP=1
 
 HEALTHCHECK --interval=2s --timeout=2s --start-period=5s --retries=3 CMD ["/usr/local/bin/runner-health"]
 ENTRYPOINT ["/usr/local/lib/runner/entrypoint.sh"]

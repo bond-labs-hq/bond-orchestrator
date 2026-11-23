@@ -122,6 +122,24 @@ function validateApi(api: string): void {
   }
 }
 
+/** bond-app's version (package.json), for the title bar chip. */
+export function appVersion(): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as { version?: unknown };
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : 'dev';
+  } catch {
+    return 'dev';
+  }
+}
+
+function versionJs(version: string): string {
+  return [
+    '// Written by `npm run app:install` (bond-app) from package.json.',
+    `export const VERSION = ${JSON.stringify(version)};`,
+    '',
+  ].join('\n');
+}
+
 function configJs(api: string, tokenFile: string | null): string {
   return [
     '// Written by `npm run app:install` (bond-app). The token itself is never written here:',
@@ -246,6 +264,7 @@ export function install(opts: InstallOptions): InstallResult {
       for (const f of fs.readdirSync(path.join(appDir, 'brand')).filter((n) => n.endsWith('.svg'))) {
         fs.copyFileSync(path.join(appDir, 'brand', f), path.join(dest, 'brand', f));
       }
+      fs.writeFileSync(path.join(dest, 'version.js'), versionJs(appVersion()));
     }
     // Only mods that talk to the API carry a config.js (bond-titlebar doesn't).
     if (fs.existsSync(path.join(modsSrc, name, 'config.js'))) {

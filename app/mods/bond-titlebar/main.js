@@ -4,13 +4,14 @@
 // minimize, maximize/restore and close; on macOS the traffic lights stay, so it leaves room.
 //
 // Top Navigation Bar matching opendesign:
-// - Left: Bond logo (isotype + wordmark) and version chip (v0.1.20)
+// - Left: Bond logo (isotype + wordmark) and version chip (version.js, from package.json)
 // - Center: Global metrics banner: Tablero: N tickets, per-state dot counters, Gasto: $x / $y
 // - Right: Search input ("Buscar ticket o rama..."), + Nuevo Ticket (primary), Theme switcher (sun icon), Settings (layout.toggle)
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
 import { run, theme, layout, window as win, shared, setShared, openOverlay } from "herdr";
 import { logo, UI, stateColor, isDark } from "./brand.js";
+import { VERSION } from "./version.js";
 
 const ICONS = "mods/bond-titlebar";
 // Costes fuera por defecto (decisión 2026-11-19); mismo flag que CONFIG.costs en
@@ -137,7 +138,7 @@ export default class BondTitlebar extends View {
           .child(image(l.isotype).w(LOGO_H * l.isotypeRatio).h(LOGO_H).flex_none())
           .child(image(l.wordmark).w(wordH * l.wordmarkRatio).h(wordH).flex_none())
           .child(div().px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-            .text_size(UI.text.tiny).font_family("JetBrains Mono").font_medium().text_color(t.accent).child("v0.1.20"))
+            .text_size(UI.text.tiny).font_family("JetBrains Mono").font_medium().text_color(t.accent).child(`v${VERSION}`))
       )
       .child(div().flex_1())
       // Center: Global Metrics Banner

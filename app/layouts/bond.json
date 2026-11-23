@@ -14,7 +14,7 @@
       "id": "titlebar",
       "type": "block",
       "size": {
-        "px": 44
+        "px": 36
       },
       "window_drag": true,
       "content": {

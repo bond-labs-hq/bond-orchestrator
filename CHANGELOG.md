@@ -15,6 +15,12 @@
 - **Agente cerrado:** si el agente del run sale con un código distinto de 0 (por ejemplo,
   porque se cerró su pestaña en herdr-app), el run pasa a Waiting con aviso en vez de fallar
   y destruir el contenedor; un mensaje lo relanza.
+- **Skills hc en la imagen:** `ENV BOND_APP=1` va ahora antes del `RUN` de `setup.sh`. Antes,
+  `bond setup` se ejecutaba sin la variable y la imagen llevaba las skills de delegación
+  clásicas (Herdr), así que los delegados acababan en paneles de Herdr dentro del contenedor y
+  no aparecían en el panel Agentes. Hay que reconstruir la imagen.
+- **Barra de título:** pasa de 44 a 36 px. La versión se toma de `package.json`: el
+  instalador escribe `mods/bond-titlebar/version.js` y ya no sale «v0.1.20» fijo.
 
 ### Novedades
 
