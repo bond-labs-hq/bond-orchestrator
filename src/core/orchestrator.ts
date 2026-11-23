@@ -44,6 +44,7 @@ import {
   type RunState,
   type FailureReason,
   type TeamStatusRow,
+  type RunTerminal,
   type RunnerImageInfo,
   type SetupState,
 } from '../types.ts';
@@ -1791,6 +1792,64 @@ export class Orchestrator {
       return rows;
     } catch {
       return [await this.buildOrchestratorRow(run, ticket)];
+    }
+  }
+
+  /**
+   * P4: Proxy hc ls for the run's machine, returning live terminals with agent, state,
+   * turn, and where (cwd). Returns an empty list if machine is down or unreachable without breaking.
+   */
+  async getRunTerminals(runId: string): Promise<RunTerminal[]> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new ValidationError(`Run '${runId}' not found`);
+
+    const machine = run.hc_machine || (run.container_name ? machineNameForRun(run.id) : null);
+    if (!machine || !this.hcClient) {
+      return [];
+    }
+
+    try {
+      const listed = await this.hcClient.listTerminals(machine);
+      const ticket = this.ticketRepo.get(run.ticket_id);
+      const isLeaderTerminal = (t: { address?: string; name?: string }) =>
+        t.address?.endsWith('/t1') || t.name === 'agent' || t.name === 'hub leader';
+
+      // Accept only live terminals: exit_code must be null/undefined, state not dead/exited/closed/inactive
+      const live = (listed || []).filter((t) => {
+        if (t.exit_code !== null && t.exit_code !== undefined) return false;
+        if (t.state && t.state !== 'live') return false;
+        return true;
+      });
+
+      return live.map((t) => {
+        let agent = t.agent;
+        if (!agent || agent === 'agent' || /^t\d+$/.test(agent)) {
+          if (t.name && t.name !== 'agent' && !/^t\d+$/.test(t.name)) {
+            agent = t.name;
+          } else if (isLeaderTerminal(t)) {
+            agent = ticket?.mode === 'hub' ? 'hub leader' : (ticket?.agent || 'pi');
+          } else {
+            agent = t.name || 'agent';
+          }
+        }
+
+        const cwd = t.cwd || '';
+        return {
+          address: t.address,
+          name: t.name || t.address.split('/').pop() || 'agent',
+          agent,
+          state: t.state || 'live',
+          status: t.status ?? null,
+          turn: typeof t.turn === 'number' ? t.turn : 0,
+          where: cwd,
+          cwd,
+          labels: t.labels,
+          exit_code: t.exit_code ?? null,
+        };
+      });
+    } catch (err) {
+      console.warn(`[bond-app] Warning: unable to list terminals for run '${runId}' on machine '${machine}':`, err);
+      return [];
     }
   }
 

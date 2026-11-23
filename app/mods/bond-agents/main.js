@@ -13,6 +13,7 @@ export default class BondAgents extends View {
     this.runs = [];
     this.tickets = [];
     this.teamStatusByRun = {};
+    this.terminalsByRun = {};
     this.loadError = null;
     this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;
     this.selectedTicketId = shared(SELECTED_TICKET_KEY) ?? null;
@@ -52,24 +53,32 @@ export default class BondAgents extends View {
         this.tickets = tickets ?? [];
         this.loadError = null;
 
-        // Fetch team status only for the selected run
+        // Fetch team status and terminals only for the selected run
         const statusMap = {};
+        const terminalsMap = {};
         const targetRun = this.selectedRunId
           ? this.runs.find((r) => r.id === this.selectedRunId)
           : (this.selectedTicketId ? this.runs.find((r) => r.ticket_id === this.selectedTicketId) : null);
 
         if (targetRun) {
           try {
-            const res = await api(`/runs/${targetRun.id}/team-status`);
-            if (Array.isArray(res)) {
-              statusMap[targetRun.id] = res;
+            const [statusRes, termRes] = await Promise.allSettled([
+              api(`/runs/${targetRun.id}/team-status`),
+              api(`/runs/${targetRun.id}/terminals`),
+            ]);
+            if (statusRes.status === "fulfilled" && Array.isArray(statusRes.value)) {
+              statusMap[targetRun.id] = statusRes.value;
+            }
+            if (termRes.status === "fulfilled" && Array.isArray(termRes.value)) {
+              terminalsMap[targetRun.id] = termRes.value;
             }
           } catch {
-            // Graceful fallback if team status is unavailable
+            // Graceful fallback if endpoints are unavailable
           }
         }
 
         this.teamStatusByRun = statusMap;
+        this.terminalsByRun = terminalsMap;
       } catch (e) {
         this.loadError = String(e?.message ?? e);
       }
@@ -80,7 +89,7 @@ export default class BondAgents extends View {
   focusAgent(row) {
     if (row.pane) {
       try {
-        run("pane.focus", { pane: row.pane });
+        run("pane.focus", { pane: row.pane, terminal: row.pane });
       } catch {}
     }
   }
@@ -94,8 +103,8 @@ export default class BondAgents extends View {
     const ahead = String(row.aheadLabel ?? "-");
     const files = String(row.filesLabel ?? "-");
     const isLeader = agentName === "hub leader" || agentName === "Orquestador" || repoLabel === "orquestador" || row.agent?.name === "hub leader" || row.agent?.name === "Orquestador" || row.path === "/workspace/hub";
-    const roleTag = isLeader ? "Orquestador" : "Worker";
-    const rowBorder = isLeader ? (t.bond_indigo ?? t.accent) : t.border;
+    const roleTag = isLeader ? "Orquestador" : (row.isDelegate ? "Delegado" : "Worker");
+    const rowBorder = isLeader ? (t.bond_indigo ?? t.accent) : (row.isDelegate ? (t.bond_purple ?? t.accent) : t.border);
     const initials = isLeader ? "👑" : agentName.slice(0, 2).toUpperCase();
 
     return v_flex()
@@ -205,10 +214,10 @@ export default class BondAgents extends View {
             h_flex()
               .items_center()
               .justify_between()
-              .child(div().child("Git Worktree:"))
-              .child(div().font_semibold().text_color(t.working).child(`${ahead} commits · ${files} ficheros`))
+              .child(div().child(row.isDelegate ? "Where:" : "Git Worktree:"))
+              .child(div().font_semibold().text_color(t.working).child(row.isDelegate ? String(row.where || row.path || "-") : `${ahead} commits · ${files} ficheros`))
           )
-          .when(Boolean(row.branch), (el) =>
+          .when(Boolean(row.branch) && !row.isDelegate, (el) =>
             el.child(
               h_flex()
                 .items_center()
@@ -408,7 +417,8 @@ export default class BondAgents extends View {
       this.tickets,
       this.selectedRunId,
       this.teamStatusByRun,
-      this.selectedTicketId
+      this.selectedTicketId,
+      this.terminalsByRun
     );
     const hasRun = Boolean(sections[0]?.run);
     const activeCount = sections[0]?.rows?.length ?? 0;

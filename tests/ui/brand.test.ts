@@ -566,5 +566,65 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(unlaunchedSections.length, 1);
     assert.strictEqual(unlaunchedSections[0].run, null);
     assert.strictEqual(unlaunchedSections[0].rows.length, 0);
+
+    // P4: Delegate terminals reported by GET /runs/:id/terminals appear as rows in the panel
+    const runWithDelegates = [{ id: 'run-del', ticket_id: 't-del', state: 'running', hc_machine: 'bond-run-del', hc_terminal: 'bond-run-del/t1' }];
+    const ticketDel = [{ id: 't-del', title: 'Delegate Task', agent: 'pi' }];
+    const leaderTeamStatus = {
+      'run-del': [
+        {
+          branch: 'feat/delegate',
+          path: '/workspace/repo',
+          repo: 'orquestador',
+          state: 'trabajando',
+          ahead: 0,
+          files: [],
+          agent: { name: 'pi', kind: 'pi', status: 'working', pane: 'bond-run-del/t1' },
+        },
+      ],
+    };
+
+    // Case 1: Without delegates (terminalsByRun has only leader or is empty) -> panel is unchanged
+    const sectionsNoDelegates = agents.buildAgentsSections(
+      runWithDelegates,
+      ticketDel,
+      'run-del',
+      leaderTeamStatus,
+      null,
+      { 'run-del': [{ address: 'bond-run-del/t1', name: 'agent', agent: 'pi', state: 'live', where: '/workspace/repo' }] }
+    );
+    assert.strictEqual(sectionsNoDelegates.length, 1);
+    assert.strictEqual(sectionsNoDelegates[0].rows.length, 1, 'Without delegates, only orchestrator row is shown');
+    assert.strictEqual(sectionsNoDelegates[0].rows[0].agentName, 'pi');
+    assert.strictEqual(sectionsNoDelegates[0].rows[0].isDelegate, undefined);
+
+    // Case 2: With delegate terminal (t2 with agy) + an exited dead terminal (t3)
+    const sectionsWithDelegates = agents.buildAgentsSections(
+      runWithDelegates,
+      ticketDel,
+      'run-del',
+      leaderTeamStatus,
+      null,
+      {
+        'run-del': [
+          { address: 'bond-run-del/t1', name: 'agent', agent: 'pi', state: 'live', where: '/workspace/repo' },
+          { address: 'bond-run-del/t2', name: 'agy', agent: 'agy', state: 'live', status: 'working', where: '/workspace/repo' },
+          { address: 'bond-run-del/t3', name: 'old-agy', agent: 'agy', state: 'exited', exit_code: 0, where: '/workspace/repo' },
+        ],
+      }
+    );
+    assert.strictEqual(sectionsWithDelegates.length, 1);
+    assert.strictEqual(sectionsWithDelegates[0].rows.length, 2, 'Must include leader and live delegate, excluding dead terminal');
+
+    const [rowLeader, rowDelegate] = sectionsWithDelegates[0].rows;
+    assert.strictEqual(rowLeader.agentName, 'pi');
+    assert.strictEqual(rowLeader.pane, 'bond-run-del/t1');
+
+    assert.strictEqual(rowDelegate.agentName, 'agy');
+    assert.strictEqual(rowDelegate.isDelegate, true);
+    assert.strictEqual(rowDelegate.pane, 'bond-run-del/t2');
+    assert.strictEqual(rowDelegate.where, '/workspace/repo');
+    assert.strictEqual(rowDelegate.repoLabel, '/workspace/repo');
+    assert.strictEqual(rowDelegate.style.label, 'Trabajando');
   });
 });

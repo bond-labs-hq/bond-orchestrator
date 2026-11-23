@@ -60,8 +60,9 @@ export function repoDisplayName(row, ticket) {
  * @param {string|null} selectedRunId - Run ID selected in the board (shared)
  * @param {Record<string, Array>} teamStatusByRun - Map of runId -> team status rows
  * @param {string|null} [selectedTicketId] - Ticket ID selected in the board (shared)
+ * @param {Record<string, Array>} [terminalsByRun] - Map of runId -> live terminals from /runs/:id/terminals (P4)
  */
-export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRun, selectedTicketId) {
+export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRun, selectedTicketId, terminalsByRun) {
   if (!selectedRunId && !selectedTicketId) {
     return [];
   }
@@ -78,7 +79,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
 
   if (targetRun) {
     const ticket = ticketMap.get(targetRun.ticket_id) || null;
-    let rows = teamStatusByRun?.[targetRun.id] || [];
+    let rows = teamStatusByRun?.[targetRun.id] ? [...teamStatusByRun[targetRun.id]] : [];
 
     // Fallback if rows is empty (e.g. while API request is in flight)
     if (rows.length === 0) {
@@ -121,6 +122,67 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
       }];
     }
 
+    // P4: Merge delegate terminals reported by GET /runs/:id/terminals
+    const runTerminals = terminalsByRun?.[targetRun.id];
+    if (Array.isArray(runTerminals) && runTerminals.length > 0) {
+      const knownPanes = new Set(
+        rows.map((r) => r?.agent?.pane || r?.pane).filter(Boolean)
+      );
+      if (targetRun.hc_terminal) knownPanes.add(targetRun.hc_terminal);
+      if (targetRun.hc_machine) knownPanes.add(`${targetRun.hc_machine}/t1`);
+
+      const liveTerminals = runTerminals.filter((t) => {
+        if (t.exit_code !== null && t.exit_code !== undefined) return false;
+        if (t.state && t.state !== "live") return false;
+        return true;
+      });
+
+      for (const term of liveTerminals) {
+        const addr = term.address;
+        const isLeader = addr?.endsWith('/t1') || term.name === 'agent' || term.name === 'hub leader';
+        if (isLeader) {
+          if (rows[0]) {
+            rows[0].agent = rows[0].agent || {};
+            if (!rows[0].agent.pane || rows[0].agent.pane.endsWith('/t1')) {
+              rows[0].agent.pane = addr;
+            }
+            if (term.status && (!rows[0].agent.status || rows[0].agent.status === 'sin estado')) {
+              rows[0].agent.status = term.status;
+            }
+          }
+          knownPanes.add(addr);
+          continue;
+        }
+
+        if (knownPanes.has(addr)) {
+          continue;
+        }
+
+        const agentName = term.agent || term.name || "delegado";
+        const where = term.where || term.cwd || "/workspace/repo";
+        const status = term.status || term.state || "working";
+        rows.push({
+          branch: ticket?.target_branch || "",
+          path: where,
+          where,
+          repo: where,
+          state: typeof status === "string" ? status : (status?.state || "trabajando"),
+          ahead: 0,
+          files: [],
+          dirty: 0,
+          integrated: false,
+          isDelegate: true,
+          agent: {
+            name: agentName,
+            kind: agentName,
+            status,
+            pane: addr,
+          },
+        });
+        knownPanes.add(addr);
+      }
+    }
+
     return [{
       run: targetRun,
       ticket,
@@ -137,12 +199,13 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
           ...r,
           agentName: agent.name || agent.kind || "agente",
           agentStatus,
-          pane: agent.pane ?? null,
+          pane: agent.pane ?? r.pane ?? null,
           question: agent.question ?? null,
           aheadLabel: formatAhead(r?.ahead),
           filesLabel: formatFiles(r?.files),
-          repoLabel: repoDisplayName(r, ticket),
-          style: stateInfo(stateKey),
+          repoLabel: r.isDelegate ? (r.where || r.path || "delegado") : repoDisplayName(r, ticket),
+          where: r.where || r.path || null,
+          style: stateInfo(typeof stateKey === "string" ? stateKey : stateKey?.state),
         };
       }),
     }];

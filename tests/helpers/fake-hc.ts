@@ -4,7 +4,7 @@ import { HcClient, viaCommandFor } from '../../src/runner/hc-client.ts';
 export class FakeHcClient extends HcClient {
   machines = new Set<string>();
   machineTargets = new Map<string, string>();
-  terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string; name?: string; labels?: Record<string, string>; state?: string; status?: string; turn?: number; agent?: string }> = [];
+  terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string; name?: string; labels?: Record<string, string>; state?: string; status?: string; turn?: number; agent?: string; exit_code?: number | null }> = [];
   removed: string[] = [];
   added: string[] = [];
   sent: Array<{ address: string; text: string }> = [];
