@@ -3088,10 +3088,17 @@ fi
                   ? 'validation_error'
                   : startError instanceof HubMountError
                     ? 'hub_mount_failed'
-                    : 'container_error';
+                    : startError instanceof HcError && startError.kind === 'agent_exited'
+                      ? 'agent_exited'
+                      : 'container_error';
             if (startError instanceof HubMountError) {
               this.agentEvent(latest, 'hub.mount_failed', { error: startError.message.slice(0, 300) });
             }
+            // The start error used to be lost (only the launch dialog saw it): keep it as an
+            // event and in the orchestrator's log, so a failed run says why.
+            const message = startError instanceof Error ? startError.message : String(startError);
+            this.agentEvent(latest, 'run.start_failed', { reason: failureReason, error: message.slice(0, 500) });
+            console.error(`[bond-app] run ${runId} failed to start (${failureReason}): ${message}`);
             const { updated } = this.runRepo.updateStateConditionally(
               runId,
               oldState,
@@ -3192,7 +3199,9 @@ fi
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
     if (ticket.agent === 'agy') {
-      return ['agy', '--dangerously-skip-permissions', '-i', ...promptArgv];
+      // `-i` takes the first message: without one (a ticket with no story nor prompt) agy
+      // prints its usage and exits 2, and the run died as container_error right at start.
+      return ['agy', '--dangerously-skip-permissions', ...(promptArgv.length ? ['-i', ...promptArgv] : [])];
     }
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
@@ -3352,7 +3361,9 @@ fi
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     if (ticket.agent === 'pi' && model) argv.push('--model', model);
     if (ticket.agent === 'agy') {
-      argv.push('--dangerously-skip-permissions', '-i');
+      // `-i` only with a first message (see bareAgentCommand): agy exits 2 on a bare `-i`.
+      argv.push('--dangerously-skip-permissions');
+      if (promptArgv.length) argv.push('-i');
     }
     argv.push(...promptArgv);
     return argv;

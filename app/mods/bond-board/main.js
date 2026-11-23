@@ -249,6 +249,9 @@ export default class BondBoard extends View {
         closeOverlay(p.overlay);
       } catch (e) {
         this.error = String(e?.message ?? e);
+        // Also as a toast: the dialog may be gone by the time the start fails.
+        notify({ title: "No se pudo lanzar el run", body: this.error, level: "error" });
+        setShared(REFRESH_KEY, Date.now());
         this.busy = false;
         cx.notify();
       }

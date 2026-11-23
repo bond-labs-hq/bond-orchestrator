@@ -4,6 +4,13 @@
 
 ### Arreglos
 
+- **Runs de agy sin historia:** con un ticket sin historia ni prompt, agy se lanzaba con `-i`
+  sin argumento, salía con código 2 y el run moría al arrancar como `container_error`. Ahora
+  `-i` solo va cuando hay primer mensaje.
+- **El error de arranque ya no se pierde:** se guarda como evento `run.start_failed` y en el
+  log del orquestador; si el agente muere al arrancar, el motivo es `agent_exited` (no el
+  genérico `container_error`), y el tablero lo avisa también con una notificación aunque el
+  diálogo de lanzamiento ya no esté abierto.
 - **Cada run vivo en su espacio:** pulsar la tarjeta abre el espacio de la máquina del run,
   con el orquestador como primera pestaña. Antes, la terminal se ponía encima de la pestaña
   que estuviera abierta (a veces una shell del host).
@@ -43,9 +50,6 @@
 
 ### Novedades
 
-- **Iconos de agente en el panel Agentes:** cada fila lleva el icono de su agente (pi, agy,
-  Claude, Codex, Copilot…), el que herdr-app detecta para su terminal o, si no, el de su tipo;
-  las iniciales quedan para los que no tienen icono.
 - **gru y minions:** la terminal del orquestador de cada run se llama `gru` (como en bond) y
   el panel Agentes y la cabecera de panel muestran el nombre delante del programa («gru ·
   pi», «kevin · antigravity»). Con bond 1.16.7 o posterior, los delegados toman el primer

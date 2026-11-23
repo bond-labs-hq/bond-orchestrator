@@ -222,6 +222,13 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
       assert.deepStrictEqual(argv, ['agy', '--dangerously-skip-permissions', '-i', 'tarea agy']);
     });
 
+    it('agy sin historia ni prompt: sin -i (agy sale con 2 ante un -i suelto y el run moría al arrancar)', async () => {
+      const { orch } = makeOrchestrator();
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'agy', model: undefined, story: '', prompt: '' }));
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'agy', '--', '--dangerously-skip-permissions']);
+      assert.deepStrictEqual(orch.bareAgentCommand(ticket({ agent: 'agy', story: '' }), []), ['agy', '--dangerously-skip-permissions']);
+    });
+
     it('fallback pelado (agentCommandFor): ticket sin model y con default_model usa pi --model <default_model>', () => {
       const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
       const argv = orch.agentCommandFor(ticket({ model: undefined }));

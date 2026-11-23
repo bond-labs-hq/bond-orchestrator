@@ -213,6 +213,9 @@ describe('Orchestrator hc session (P3 criteria 3 and 4, unit level)', () => {
       const after = runRepo.get(run.id)!;
       assert.strictEqual(after.state, 'failed');
       assert.strictEqual(after.failure_reason, 'container_error');
+      const failed = orchestrator.eventBus.eventRepo.list({ runId: run.id }).map((e) => e.payload as unknown as { event?: string; payload: { error: string } }).find((p) => p.event === 'run.start_failed');
+      assert.ok(failed, 'the start error is kept as an event');
+      assert.match(failed.payload.error, /spawn failed/);
       assert.strictEqual(hc.machines.size, 0, 'no hc machine left behind');
       assert.ok(docker.removedContainers.includes(`bond-app-${run.id}`));
     } finally {
@@ -256,6 +259,7 @@ describe('Orchestrator hc session (P3 criteria 3 and 4, unit level)', () => {
       const run = orchestrator.createRun(ticket.id);
       await assert.rejects(() => orchestrator.startRunForTest(run.id, { skipClone: true }), /exited right after starting/);
       assert.strictEqual(runRepo.get(run.id)!.state, 'failed');
+      assert.strictEqual(runRepo.get(run.id)!.failure_reason, 'agent_exited', 'not the generic container_error');
       assert.strictEqual(hc.machines.size, 0);
     } finally {
       await orchestrator.stop();
