@@ -1,5 +1,22 @@
 # Changelog
 
+## Sin publicar
+
+### Novedades
+
+- **Delegación por hc dentro del run (D-BB):** `ENV BOND_APP=1` en la imagen del runner y
+  `-e BOND_APP=1` al crear el contenedor. Con bond 1.16.5 o posterior, los delegados son
+  terminales de la máquina hc del run (`t2`, `t3`…), no paneles de Herdr clásico. Fuera de la
+  imagen no cambia nada.
+- **`GET /api/v1/runs/:id/terminals`:** las terminales vivas de la máquina hc del run
+  (`hc ls`), con agente, estado y dirección. Devuelve una lista vacía si no hay máquina o hc.
+- **Panel Agentes con delegados:** una fila por agente de código vivo del run (orquestador y
+  delegados), que aparece y desaparece sola. npm, node, las shells y similares no cuentan
+  como agentes.
+- **Modos PESTAÑAS/PANELES por run:** delegados espejados como pestañas, o como bloques del
+  layout (hasta 4, orquestador primero). La reconciliación es idempotente y aparca los
+  espejados muertos o de otro run.
+
 ## v0.1.6 — 2026-11-23
 
 ### Novedades

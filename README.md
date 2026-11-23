@@ -27,6 +27,33 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   puertos publicados, y arranca el agente en una terminal de hc como `runner`. Pulsar la
   tarjeta abre esa terminal en herdr-app (`terminal.peek`). Al terminar, cancelar o
   reconciliar el run, la máquina se borra con el contenedor y su red.
+- **Delegación dentro del run (D-BB, D-CC):** la imagen del runner declara `ENV BOND_APP=1`
+  y el orquestador lo vuelve a pasar con `-e BOND_APP=1` al crear el contenedor, por si la
+  imagen es antigua. Es solo un indicador, no un secreto: las credenciales siguen entrando
+  por stdin (D7). Con esa variable, bond usa hc en vez de Herdr clásico. `bond team` y las
+  skills `bond-delegate`/`bond-team` arrancan cada delegado como otra terminal de la máquina
+  del run (`hc run --bg`; luego `hc send`, `hc read`, `hc wait`). El orquestador es `t1` y los
+  delegados `t2`, `t3`… No hay paneles hermanos dentro del contenedor.
+  `GET /api/v1/runs/:id/terminals` devuelve las terminales vivas de esa máquina (`hc ls`),
+  con agente, estado y dirección. Si el run no tiene máquina o hc no responde, devuelve una
+  lista vacía.
+- **Panel Agentes (`bond-agents`):** muestra, por run, el orquestador y sus delegados vivos
+  y los refresca solos: un delegado aparece al arrancar y desaparece al terminar. Solo
+  cuentan como agentes los agentes de código (bond, pi, agy/antigravity, claude, codex,
+  copilot, opencode, gemini, crush…). Los servidores de desarrollo y las shells (npm, node,
+  bash, python…) no tienen fila, no suman en «N activos» ni ocupan bloque. La terminal `t1`
+  siempre cuenta. Cada run tiene un botón para elegir entre dos modos:
+  - **PESTAÑAS** (por defecto): los delegados se espejan como pestañas de la ventana
+    (`terminal.keep`). «Sincronizar Terminal» enfoca la pestaña.
+  - **PANELES:** se reescriben los bloques `bond-runterm` del layout con las terminales vivas
+    del run, hasta 4 y con el orquestador primero. «Sincronizar Terminal» enfoca su bloque.
+
+  La reconciliación es idempotente. Aparca las pestañas espejadas cuyo agente ha muerto o
+  que son de otro run, y al pasar a PANELES aparca las del run. Nunca aparca una pestaña
+  viva que no sea un agente y que haya abierto el usuario. Si `/terminals` falla en un
+  refresco, no toca nada. Cuando el run termina, el layout vuelve a quedar como se instaló.
+  Fuera de la imagen del runner (en el host, sin `BOND_APP`), bond sigue delegando con Herdr
+  clásico, como siempre.
 
 **GitHub (D20):** en Ajustes, «Usar mi sesión de gh» guarda en el orquestador el token de
 `gh auth token` (base SQLite 0600, como las credenciales de agentes; la API solo dice si
