@@ -6,7 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, run, shared, setShared, readTextFile, writeTextFile, appHome, panes } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections } from "./model.js";
+import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, planMirrorPurge, filterParkable } from "./model.js";
 
 // Shared flag for per-run panel mode: { runId: true }. "Paneles" shows the run's
 // live terminals as layout blocks (max 4) rewritten into the layout file; the
@@ -14,6 +14,9 @@ import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATE
 const PANELS_KEY = "bond.agents.panels";
 const MAX_PANELS = 4;
 const RUNTERM_ID = "bond-runterm";
+// C8: terminals the mod mirrored (terminal.keep), { addr: runId }, kept in shared so a
+// reload of the mod still knows what it mirrored and can park it.
+const MIRROR_KEY = "bond.agents.mirrored";
 
 /**
  * Pure decision function for the Agents panel view modes (PESTAÑAS vs PANELES).
@@ -94,7 +97,7 @@ export default class BondAgents extends View {
     this.teamStatusByRun = {};
     this.terminalsByRun = {};
     // Delegates already mirrored into the window as panes (terminal.keep).
-    this.autoMirror = new Map(); // addr -> runId of terminals kept as tabs
+    this.autoMirror = this.loadMirror(); // addr -> runId of terminals kept as tabs (C8: persisted)
     this.loadError = null;
     this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;
     this.selectedTicketId = shared(SELECTED_TICKET_KEY) ?? null;
@@ -170,6 +173,24 @@ export default class BondAgents extends View {
     });
   }
 
+  loadMirror() {
+    const saved = shared(MIRROR_KEY);
+    const map = new Map();
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      for (const [addr, rid] of Object.entries(saved)) {
+        if (addr) map.set(addr, typeof rid === "string" ? rid : null);
+      }
+    }
+    return map;
+  }
+
+  /** Persist autoMirror in shared (C8), only when it changed: setShared re-renders every mod. */
+  saveMirror() {
+    const next = Object.fromEntries([...this.autoMirror].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    const prev = shared(MIRROR_KEY);
+    if (JSON.stringify(prev ?? {}) !== JSON.stringify(next)) setShared(MIRROR_KEY, next);
+  }
+
   isRunLive(run) {
     if (!run || typeof run !== "object") return false;
     const state = String(run.state || "").toLowerCase();
@@ -231,36 +252,53 @@ export default class BondAgents extends View {
         : (this.selectedTicketId ? this.runs.find((r) => r.ticket_id === this.selectedTicketId) : null);
 
       const isLive = this.isRunLive(targetRun);
+      // The selected run's terminals are known only if /terminals answered this refresh.
+      const termsKnown = Boolean(targetRun && Array.isArray(this.terminalsByRun[targetRun.id]));
+      const rawTerms = termsKnown ? this.terminalsByRun[targetRun.id] : [];
+      const liveTerms = rawTerms.filter((t) => {
+        if (t.exit_code !== null && t.exit_code !== undefined) return false;
+        if (t.state && t.state !== "live") return false;
+        return true;
+      });
+      // C7: only coding agents are mirrored as tabs or blocks; dev servers/shells are not.
+      const agentTerms = liveTerms.filter(isAgentTerminal);
 
-      // Clean up any autoMirror tabs from other runs, or if no live run is selected
-      for (const [addr, rid] of [...this.autoMirror]) {
-        if (!isLive || !targetRun || rid !== targetRun.id) {
-          this.autoMirror.delete(addr);
-          try {
-            run("terminal.park", { terminal: addr });
-          } catch {}
-        }
+      // C8: park mirrors of other runs, of runs no longer live, and of dead or non-agent
+      // terminals — including ones mirrored before a reload of the mod (persisted).
+      const purge = planMirrorPurge(this.autoMirror, {
+        currentRunId: targetRun?.id ?? null,
+        liveRunIds: this.runs.filter((r) => this.isRunLive(r)).map((r) => r.id),
+        liveAgentAddrs: termsKnown ? agentTerms.map((t) => t.address) : null,
+      });
+      for (const addr of purge.park) {
+        this.autoMirror.delete(addr);
+        try {
+          run("terminal.park", { terminal: addr });
+        } catch {}
       }
+      this.saveMirror();
 
       if (!targetRun || !isLive) {
         // Run not live or no run: layout must be clean and identical to installed (C5)
         await this.applyPanelLayout([]);
         return;
       }
-
-      const rawTerms = this.terminalsByRun[targetRun.id] ?? [];
-      const liveTerms = rawTerms.filter((t) => {
-        if (t.exit_code !== null && t.exit_code !== undefined) return false;
-        if (t.state && t.state !== "live") return false;
-        return true;
-      });
+      // /terminals failed this refresh: leave tabs and layout as they are (no churn).
+      if (!termsKnown) return;
 
       const keptAddrs = this.getRunKeptAddresses(targetRun, liveTerms);
       const mode = this.isPanels(targetRun.id) ? "paneles" : "pestañas";
-      const plan = planViewActions(mode, liveTerms, keptAddrs);
+      const plan = planViewActions(mode, agentTerms, keptAddrs);
+      // C8: never park a live pane the mod did not mirror unless PANELES gives it a block.
+      const park = filterParkable(plan.park, {
+        mode,
+        mirrored: this.autoMirror,
+        liveAddrs: liveTerms.map((t) => t.address),
+        liveAgentAddrs: agentTerms.map((t) => t.address),
+      });
 
       // Park actions (C3, C5)
-      for (const addr of plan.park) {
+      for (const addr of park) {
         this.autoMirror.delete(addr);
         try {
           run("terminal.park", { terminal: addr });
@@ -274,6 +312,7 @@ export default class BondAgents extends View {
           run("terminal.keep", { terminal: addr, place: "tab" });
         } catch {}
       }
+      this.saveMirror();
 
       // Layout panel sync (C2, C3, C5, C6)
       await this.applyPanelLayout(plan.panels);
@@ -293,7 +332,10 @@ export default class BondAgents extends View {
           // PESTAÑAS: terminal.keep as tab + pane.focus, without peek (C4)
           try {
             run("terminal.keep", { terminal: addr, place: "tab" });
-            if (runId) this.autoMirror.set(addr, runId);
+            if (runId) {
+              this.autoMirror.set(addr, runId);
+              this.saveMirror();
+            }
           } catch {}
           run("pane.focus", { terminal: addr });
         }
@@ -353,7 +395,7 @@ export default class BondAgents extends View {
             const terms = (this.terminalsByRun[runId] || []).filter((t) => {
               if (t.exit_code !== null && t.exit_code !== undefined) return false;
               if (t.state && t.state !== "live") return false;
-              return true;
+              return isAgentTerminal(t); // C7
             });
             const plan = planViewActions("paneles", terms, []);
             addrs = plan.panels;

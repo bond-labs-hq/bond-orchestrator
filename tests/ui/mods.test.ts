@@ -1395,3 +1395,149 @@ describe('bond-agents view mode reconciler (plan bond-app-agentes-modos-view P1)
     assert.match(agentsMainSrc, /JSON\.stringify\(JSON\.parse\(text\)\)\s*!==\s*JSON\.stringify\(doc\)/, 'compares parsed JSON before writing');
   });
 });
+
+describe('bond-agents solo agentes y purga de espejados (plan bond-app-agentes-modos-view P2)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let agentsModel: any;
+  const agentsMainSrc = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
+  let scratchDir = '';
+
+  before(async () => {
+    agentsModel = await import(path.join(modsDir, 'bond-agents', 'model.js'));
+    scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-agents-p2-'));
+  });
+  after(() => {
+    if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
+  });
+
+  const run = { id: 'r1', ticket_id: 't1', state: 'running', hc_machine: 'bond-run-r1', hc_terminal: 'bond-run-r1/t1' };
+  const terms = [
+    { address: 'bond-run-r1/t1', name: 't1', agent: 'bond', state: 'live', exit_code: null },
+    { address: 'bond-run-r1/t2', name: 't2', agent: 'npm', state: 'live', exit_code: null, where: '/workspace/repo' },
+    { address: 'bond-run-r1/t3', name: 'dev-agy-1', agent: 'antigravity', state: 'live', exit_code: null, where: '/workspace/repo' },
+  ];
+
+  it('C7: clasifica programas: agentes de código sí, dev-servers y shells no', () => {
+    for (const p of ['bond', 'pi', 'antigravity', 'agy', 'claude', 'claude-code', 'codex', 'copilot', 'github-copilot', 'opencode', 'gemini', 'gemini-cli', 'dev-agy-1', '/usr/bin/claude']) {
+      assert.strictEqual(agentsModel.isCodingAgentProgram(p), true, `${p} es agente`);
+    }
+    for (const p of ['npm', 'node', 'zsh', 'bash', 'sh', 'npx', 'pnpm', 'python3', 'npm-run-claude', '', null, undefined, 't2']) {
+      assert.strictEqual(agentsModel.isCodingAgentProgram(p), false, `${p} no es agente`);
+    }
+  });
+
+  it('C7: la terminal del orquestador (/t1, bond) es agente; npm no; los delegados reales sí', () => {
+    assert.strictEqual(agentsModel.isAgentTerminal(terms[0]), true);
+    assert.strictEqual(agentsModel.isAgentTerminal({ address: 'bond-run-r1/t1', agent: 'zsh' }), true, '/t1 siempre');
+    assert.strictEqual(agentsModel.isAgentTerminal(terms[1]), false);
+    assert.strictEqual(agentsModel.isAgentTerminal(terms[2]), true);
+    assert.strictEqual(agentsModel.isAgentTerminal({ address: 'm/t4', name: 'dev-server' }), false, 'sin programa conocido');
+    assert.strictEqual(agentsModel.isAgentTerminal({ address: 'm/t5', program: { key: 'claude' } }), true, 'program.key de herdr');
+  });
+
+  it('C7: el panel no lista ni cuenta la terminal npm; sí bond y antigravity', () => {
+    const sections = agentsModel.buildAgentsSections([run], [{ id: 't1', title: 'T' }], 'r1', {}, null, { r1: terms });
+    const panes = sections[0].rows.map((r: { pane: string }) => r.pane);
+    assert.deepStrictEqual(panes, ['bond-run-r1/t1', 'bond-run-r1/t3']);
+    assert.strictEqual(sections[0].rows.length, 2, '«2 activos», npm fuera');
+    assert.ok(!sections[0].rows.some((r: { agentName: string }) => r.agentName === 'npm'));
+  });
+
+  it('C7: filas de team-status con programa no-agente (hub) fuera; sin programa o líder se quedan', () => {
+    const rows = [
+      { repo: 'orquestador', path: '/workspace/hub', agent: { name: 'hub leader', kind: 'bond', pane: 'bond-run-r1/t1' } },
+      { repo: 'web', agent: { name: 't2', kind: 'npm', pane: 'bond-run-r1/t2' } },
+      { repo: 'api', agent: { name: 'api', kind: 'pi', pane: 'bond-run-r1/t3' } },
+      { repo: 'x', agent: { name: 'pi', pane: 'w1:p1' } },
+    ];
+    const sections = agentsModel.buildAgentsSections([run], [], 'r1', { r1: rows }, null, {});
+    assert.deepStrictEqual(sections[0].rows.map((r: { repo: string }) => r.repo), ['orquestador', 'api', 'x']);
+  });
+
+  it('C8: purga los espejados de runs terminados, de otros runs y de terminales muertas o no-agente', () => {
+    const mirrored = new Map<string, string | null>([
+      ['bond-run-r1/t3', 'r1'], // vivo y agente: se queda
+      ['bond-run-r1/t4', 'r1'], // muerto (no está en la lista viva)
+      ['bond-run-r1/t2', 'r1'], // npm espejado antes de P2: no es agente
+      ['bond-run-r0/t2', 'r0'], // run terminado
+      ['bond-run-r9/t2', 'r9'], // otro run vivo no seleccionado
+    ]);
+    const res = agentsModel.planMirrorPurge(mirrored, {
+      currentRunId: 'r1',
+      liveRunIds: ['r1', 'r9'],
+      liveAgentAddrs: ['bond-run-r1/t1', 'bond-run-r1/t3'],
+    });
+    assert.deepStrictEqual(res.park.sort(), ['bond-run-r0/t2', 'bond-run-r1/t2', 'bond-run-r1/t4', 'bond-run-r9/t2']);
+    assert.deepStrictEqual(res.keep, [['bond-run-r1/t3', 'r1']]);
+  });
+
+  it('C8: tras una recarga (mapa persistido como objeto) aparca lo espejado si ya no hay run vivo; idempotente', () => {
+    const persisted = { 'bond-run-r0/t2': 'r0', 'bond-run-r0/t3': 'r0' };
+    const none = agentsModel.planMirrorPurge(persisted, { currentRunId: null, liveRunIds: [] });
+    assert.deepStrictEqual(none.park.sort(), ['bond-run-r0/t2', 'bond-run-r0/t3']);
+    assert.deepStrictEqual(none.keep, []);
+    const again = agentsModel.planMirrorPurge({}, { currentRunId: null, liveRunIds: [] });
+    assert.deepStrictEqual(again, { park: [], keep: [] }, 'segunda pasada sin acciones');
+  });
+
+  it('C8: si /terminals no respondió (liveAgentAddrs null) no aparca por vivacidad', () => {
+    const res = agentsModel.planMirrorPurge({ 'bond-run-r1/t3': 'r1' }, { currentRunId: 'r1', liveRunIds: ['r1'], liveAgentAddrs: null });
+    assert.deepStrictEqual(res.park, []);
+  });
+
+  it('C8: nunca aparca panes vivos del usuario que el mod no espejó (salvo bloque en PANELES)', () => {
+    const live = ['bond-run-r1/t1', 'bond-run-r1/t2', 'bond-run-r1/t3'];
+    const agents = ['bond-run-r1/t1', 'bond-run-r1/t3'];
+    // pestañas: t2 (npm, abierto por el usuario) vivo y no espejado → no; t5 muerto → sí; t6 espejado → sí
+    assert.deepStrictEqual(
+      agentsModel.filterParkable(['bond-run-r1/t2', 'bond-run-r1/t5', 'bond-run-r1/t6'], { mode: 'pestañas', mirrored: new Map([['bond-run-r1/t6', 'r1']]), liveAddrs: live, liveAgentAddrs: agents }),
+      ['bond-run-r1/t5', 'bond-run-r1/t6'],
+    );
+    // paneles: el agente t3 tiene bloque → se aparca su pestaña; npm t2 sigue sin tocarse
+    assert.deepStrictEqual(
+      agentsModel.filterParkable(['bond-run-r1/t2', 'bond-run-r1/t3'], { mode: 'paneles', mirrored: [], liveAddrs: live, liveAgentAddrs: agents }),
+      ['bond-run-r1/t3'],
+    );
+  });
+
+  it('C8: main.js persiste autoMirror en shared y reconcileView usa la purga y el filtro de agentes', () => {
+    assert.match(agentsMainSrc, /const MIRROR_KEY = "bond\.agents\.mirrored"/);
+    assert.match(agentsMainSrc, /this\.autoMirror = this\.loadMirror\(\)/, 'se recupera de shared al iniciar');
+    assert.match(agentsMainSrc, /setShared\(MIRROR_KEY, next\)/, 'se guarda en shared');
+    assert.match(agentsMainSrc, /planMirrorPurge\(this\.autoMirror/, 'purga en reconcileView');
+    assert.match(agentsMainSrc, /planViewActions\(mode, agentTerms, keptAddrs\)/, 'PANELES/PESTAÑAS solo con agentes (C7)');
+    assert.match(agentsMainSrc, /filterParkable\(plan\.park/, 'protege panes del usuario');
+  });
+
+  it('C7: el panel renderizado no muestra la fila npm y cuenta «2 activos»', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const dir = path.join(scratchDir, 'bond-agents-npm');
+    fs.cpSync(path.join(modsDir, 'bond-agents'), dir, {
+      recursive: true,
+      filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+    });
+    const main = path.join(dir, 'main.js');
+    let src = fs.readFileSync(main, 'utf8');
+    const repl: Array<[string, string]> = [
+      ['this.runs = [];', `this.runs = ${JSON.stringify([run])};`],
+      ['this.tickets = [];', `this.tickets = ${JSON.stringify([{ id: 't1', title: 'Ticket P2' }])};`],
+      ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "r1";'],
+      ['this.terminalsByRun = {};', `this.terminalsByRun = ${JSON.stringify({ r1: terms })};`],
+      ['    this.refresh(cx);\n    cx.timer', '    cx.timer'],
+    ];
+    for (const [find, replace] of repl) {
+      assert.ok(src.includes(find), `'${find}' found`);
+      src = src.replace(find, replace);
+    }
+    fs.writeFileSync(main, src);
+    const spec = execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+      env: { ...process.env, HERDR_APP_HOME: path.join(scratchDir, 'home') },
+      encoding: 'utf8',
+      stdio: 'pipe',
+      timeout: 60_000,
+    });
+    assert.match(spec, /check passed/);
+    assert.ok(spec.includes('text "2 activos"'), '2 activos');
+    assert.ok(spec.includes('antigravity'), 'delegado antigravity listado');
+    assert.ok(!/agent-row-npm/.test(spec), 'sin fila npm');
+  });
+});

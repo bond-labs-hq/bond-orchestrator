@@ -51,6 +51,105 @@ export function repoDisplayName(row, ticket) {
   return "-";
 }
 
+// C7 (plan bond-app-agentes-modos-view P2): only coding agents count as agents in the
+// panel. A program is the one hc detected for the terminal (`agent` / `program.key`),
+// falling back to the terminal's name. Dev servers and shells (npm, node, zsh...) are
+// not agents: they get no row, no count in "N activos" and no block in PANELES.
+export const CODING_AGENTS = [
+  "bond", "pi", "antigravity", "agy", "claude", "codex", "copilot", "opencode",
+  "gemini", "aider", "amp", "goose", "qwen", "crush", "cursor", "kiro", "droid",
+];
+export const NON_AGENT_PROGRAMS = [
+  "npm", "npx", "pnpm", "yarn", "bun", "bunx", "deno", "node", "nodejs", "vite",
+  "zsh", "bash", "sh", "dash", "fish", "nu", "pwsh", "shell", "python", "python3",
+  "uv", "make", "cargo", "go", "docker", "tail", "less", "watch", "nvim", "vim",
+];
+const LEADER_NAMES = ["agent", "hub leader", "hub-leader", "leader", "orquestador"];
+
+function programTokens(program) {
+  const raw = String(program ?? "").trim().toLowerCase();
+  if (!raw) return [];
+  const base = raw.split(/[\\/]/).pop() ?? raw;
+  return base.split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/** True if the detected program name is a known coding agent (claude-code, dev-agy-1, pi). */
+export function isCodingAgentProgram(program) {
+  const tokens = programTokens(program);
+  if (tokens.length === 0) return false;
+  if (NON_AGENT_PROGRAMS.includes(tokens[0])) return false;
+  return tokens.some((t) => CODING_AGENTS.includes(t));
+}
+
+/**
+ * True if a terminal of a run (from /runs/:id/terminals or herdr terminals()) is a coding
+ * agent. The run's orchestrator terminal (/t1 or a leader name) always is. A bare address
+ * string carries no program, so it is kept (callers filter objects before planning).
+ */
+export function isAgentTerminal(term) {
+  if (!term) return false;
+  if (typeof term === "string") return true;
+  const addr = String(term.address ?? term.terminal ?? "");
+  if (addr.endsWith("/t1") || LEADER_NAMES.includes(String(term.name ?? ""))) return true;
+  const program = term.agent || term.program?.key || term.name;
+  return isCodingAgentProgram(program);
+}
+
+/** Team-status row filter (C7): leader rows and rows without a program stay; a row whose
+ * detected program (agent.kind) is not a coding agent (e.g. npm in a hub) goes. */
+export function isAgentRow(row) {
+  const agent = row?.agent ?? {};
+  const pane = String(agent.pane ?? row?.pane ?? "");
+  if (pane.endsWith("/t1") || row?.repo === "orquestador" || row?.path === "/workspace/hub") return true;
+  if (LEADER_NAMES.includes(String(agent.name ?? ""))) return true;
+  if (!agent.kind) return true;
+  return isCodingAgentProgram(agent.kind);
+}
+
+/**
+ * C8: which terminals mirrored by the mod (terminal.keep, registered in `mirrored`)
+ * must be parked now. Pure: `mirrored` is a Map or an object addr -> runId.
+ * Parks a mirror when no live run is selected, it belongs to another run, its run is
+ * no longer live, or (when the selected run's live terminals are known) its terminal is
+ * no longer live or is not an agent. `liveAgentAddrs` null means "unknown" (API down):
+ * then nothing is parked for liveness, to avoid park/keep churn.
+ * @returns {{ park: string[], keep: Array<[string, string|null]> }}
+ */
+export function planMirrorPurge(mirrored, { currentRunId = null, liveRunIds = [], liveAgentAddrs = null } = {}) {
+  const entries = mirrored instanceof Map ? [...mirrored] : Object.entries(mirrored ?? {});
+  const liveRuns = new Set(liveRunIds ?? []);
+  const liveAddrs = liveAgentAddrs == null ? null : new Set(liveAgentAddrs);
+  const park = [];
+  const keep = [];
+  for (const [addr, rid] of entries) {
+    if (!addr) continue;
+    const gone = !currentRunId
+      || !liveRuns.has(currentRunId)
+      || (rid && rid !== currentRunId)
+      || (rid && !liveRuns.has(rid))
+      || (liveAddrs !== null && !liveAddrs.has(addr));
+    if (gone) park.push(addr);
+    else keep.push([addr, rid ?? null]);
+  }
+  return { park, keep };
+}
+
+/**
+ * C8: guard for the park list of planViewActions. A pane the mod did not mirror is the
+ * user's: it is parked only if its terminal is dead (no longer live on the run's
+ * machine) or, in PANELES, if it is a live agent that now has its own layout block (C3).
+ * A live non-agent (a dev server tab the user opened) is never parked.
+ * `liveAddrs` / `liveAgentAddrs`: the run's live terminals (all / agents only).
+ */
+export function filterParkable(park, { mode = null, mirrored = [], liveAddrs = [], liveAgentAddrs = [] } = {}) {
+  const mine = new Set(mirrored instanceof Map ? mirrored.keys() : (mirrored ?? []));
+  const live = new Set(liveAddrs ?? []);
+  const agents = new Set(liveAgentAddrs ?? []);
+  const norm = String(mode ?? "").toLowerCase();
+  const panels = norm === "paneles" || norm === "panels";
+  return (park ?? []).filter((addr) => mine.has(addr) || !live.has(addr) || (panels && agents.has(addr)));
+}
+
 /**
  * Builds the display list of run sections for the agents panel.
  * Shows ONLY the selected card's run/ticket; when none is selected, returns empty array
@@ -79,7 +178,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
 
   if (targetRun) {
     const ticket = ticketMap.get(targetRun.ticket_id) || null;
-    let rows = teamStatusByRun?.[targetRun.id] ? [...teamStatusByRun[targetRun.id]] : [];
+    let rows = teamStatusByRun?.[targetRun.id] ? teamStatusByRun[targetRun.id].filter(isAgentRow) : [];
 
     // Fallback if rows is empty (e.g. while API request is in flight)
     if (rows.length === 0) {
@@ -134,7 +233,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
       const liveTerminals = runTerminals.filter((t) => {
         if (t.exit_code !== null && t.exit_code !== undefined) return false;
         if (t.state && t.state !== "live") return false;
-        return true;
+        return isAgentTerminal(t); // C7: dev servers and shells are not agents
       });
 
       for (const term of liveTerminals) {
