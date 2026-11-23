@@ -91,7 +91,8 @@ RUN chmod 0755 /usr/local/lib/runner/*.sh \
  && ln -s /usr/local/lib/runner/runner-clone.sh /usr/local/bin/runner-clone \
  && ln -s /usr/local/lib/runner/healthcheck.sh /usr/local/bin/runner-health
 
-ENV BOND_TEAM_NO_TABLE=1
+ENV BOND_TEAM_NO_TABLE=1 \
+    BOND_APP=1
 
 HEALTHCHECK --interval=2s --timeout=2s --start-period=5s --retries=3 CMD ["/usr/local/bin/runner-health"]
 ENTRYPOINT ["/usr/local/lib/runner/entrypoint.sh"]

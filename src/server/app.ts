@@ -496,6 +496,27 @@ export function createServer(orchestrator: Orchestrator): Server {
         return;
       }
 
+      // P4: endpoint GET /runs/:id/terminals (proxy hc ls for the run's machine)
+      const runTerminalsMatch = pathname.match(/^(?:\/api\/v1)?\/runs\/([^/]+)\/terminals$/);
+      if (runTerminalsMatch && method === 'GET') {
+        const runId = runTerminalsMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        try {
+          const terminals = await orchestrator.getRunTerminals(runId);
+          sendJson(200, terminals);
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          sendJson(500, { error: (err as Error).message });
+        }
+        return;
+      }
+
       const runTransitionMatch =pathname.match(/^\/api\/v1\/runs\/([^/]+)\/transition$/);
       if (runTransitionMatch && method === 'POST') {
         const runId = runTransitionMatch[1];

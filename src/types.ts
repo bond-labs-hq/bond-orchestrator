@@ -393,3 +393,17 @@ export interface TeamStatusRow {
     notice?: boolean;
   };
 }
+
+/** P4: Live terminal of a run machine reported by hc. */
+export interface RunTerminal {
+  address: string;
+  name: string;
+  agent: string;
+  state: string;
+  status: unknown;
+  turn: number;
+  where: string;
+  cwd: string;
+  labels?: Record<string, string>;
+  exit_code?: number | null;
+}
