@@ -87,11 +87,17 @@ export default class BondAgents extends View {
   }
 
   focusAgent(row) {
-    if (row.pane) {
-      try {
-        run("pane.focus", { pane: row.pane, terminal: row.pane });
-      } catch {}
-    }
+    if (!row.pane) return;
+    const addr = String(row.pane);
+    try {
+      // Machine addresses (<machine>/<terminal>) are hc terminals: peek mirrors
+      // them over the tab (pane.focus only focuses a block that already exists).
+      if (addr.includes("/")) {
+        run("terminal.peek", { terminal: addr });
+      } else {
+        run("pane.focus", { pane: addr });
+      }
+    } catch {}
   }
 
   agentRow(row, t) {
