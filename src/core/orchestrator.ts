@@ -903,7 +903,7 @@ export class Orchestrator {
                   }
                   const cleanCwd = a.cwd?.replace(/\/+$/, '');
                   if (cleanCwd === '/workspace/hub') return true;
-                  if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+                  if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent' || a.name === 'gru')) return true;
                   return false;
                 };
                 const waiting = agents.filter(isWaiting);
@@ -1489,7 +1489,7 @@ export class Orchestrator {
       } catch {}
     }
 
-    const isGenericAgent = (name?: string) => !name || name === 'agent' || /^t\d+$/.test(name);
+    const isGenericAgent = (name?: string) => !name || name === 'agent' || name === 'gru' || /^t\d+$/.test(name);
 
     let listedAgent: string | undefined;
     if (isGenericAgent(t?.agent) && (run.hc_machine || run.hc_terminal || t?.address)) {
@@ -1706,7 +1706,7 @@ export class Orchestrator {
           }
           const cleanCwd = a.cwd?.replace(/\/+$/, '');
           if (cleanCwd === '/workspace/hub') return true;
-          if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+          if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent' || a.name === 'gru')) return true;
           return false;
         };
 
@@ -1822,7 +1822,7 @@ export class Orchestrator {
       const listed = await this.hcClient.listTerminals(machine);
       const ticket = this.ticketRepo.get(run.ticket_id);
       const isLeaderTerminal = (t: { address?: string; name?: string }) =>
-        t.address?.endsWith('/t1') || t.name === 'agent' || t.name === 'hub leader';
+        t.address?.endsWith('/t1') || t.name === 'gru' || t.name === 'agent' || t.name === 'hub leader';
 
       // Accept only live terminals: exit_code must be null/undefined, state not dead/exited/closed/inactive
       const live = (listed || []).filter((t) => {
@@ -1833,8 +1833,9 @@ export class Orchestrator {
 
       return live.map((t) => {
         let agent = t.agent;
-        if (!agent || agent === 'agent' || /^t\d+$/.test(agent)) {
-          if (t.name && t.name !== 'agent' && !/^t\d+$/.test(t.name)) {
+        // The orchestrator's terminal is named gru (agent in older runs): a name, not a program.
+        if (!agent || agent === 'agent' || agent === 'gru' || /^t\d+$/.test(agent)) {
+          if (t.name && t.name !== 'agent' && t.name !== 'gru' && !/^t\d+$/.test(t.name)) {
             agent = t.name;
           } else if (isLeaderTerminal(t)) {
             agent = ticket?.mode === 'hub' ? 'hub leader' : (ticket?.agent || 'pi');
@@ -2495,7 +2496,7 @@ export class Orchestrator {
                 }
                 const cleanCwd = a.cwd?.replace(/\/+$/, '');
                 if (cleanCwd === '/workspace/hub') return true;
-                if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent')) return true;
+                if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent' || a.name === 'gru')) return true;
                 return false;
               };
 

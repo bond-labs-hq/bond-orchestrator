@@ -153,7 +153,7 @@ export class HcClient {
     machine: string,
     argv: string[],
     cwd: string,
-    name = 'agent',
+    name = 'gru',
     labels: Record<string, string> = { 'herdr.space': 's1', 'herdr.tab': 't1' }
   ): Promise<string> {
     if (argv.length === 0) throw new HcError('Empty agent command', 'usage');
@@ -191,7 +191,7 @@ export class HcClient {
       foreground?: { name?: string };
     };
     const rawAgent = (res as any).agent || res.name || res.foreground?.name;
-    const isGeneric = rawAgent === 'agent' || (typeof rawAgent === 'string' && /^t\d+$/.test(rawAgent));
+    const isGeneric = rawAgent === 'agent' || rawAgent === 'gru' || (typeof rawAgent === 'string' && /^t\d+$/.test(rawAgent));
     const agent = isGeneric ? undefined : rawAgent;
     return {
       address,
@@ -279,7 +279,7 @@ export class HcClient {
           const detail = await this.getTerminal(t.address);
           return {
             ...detail,
-            agent: detail.agent && detail.agent !== 'agent' ? detail.agent : (t.agent || t.name),
+            agent: detail.agent && detail.agent !== 'agent' && detail.agent !== 'gru' ? detail.agent : (t.agent || t.name),
           };
         } catch {
           return {

@@ -64,7 +64,7 @@ export const NON_AGENT_PROGRAMS = [
   "zsh", "bash", "sh", "dash", "fish", "nu", "pwsh", "shell", "python", "python3",
   "uv", "make", "cargo", "go", "docker", "tail", "less", "watch", "nvim", "vim",
 ];
-const LEADER_NAMES = ["agent", "hub leader", "hub-leader", "leader", "orquestador"];
+const LEADER_NAMES = ["gru", "agent", "hub leader", "hub-leader", "leader", "orquestador"];
 
 function programTokens(program) {
   const raw = String(program ?? "").trim().toLowerCase();
@@ -104,6 +104,35 @@ export function isAgentRow(row) {
   if (LEADER_NAMES.includes(String(agent.name ?? ""))) return true;
   if (!agent.kind) return true;
   return isCodingAgentProgram(agent.kind);
+}
+
+/**
+ * herdr-app's icons (icons/<name>.svg in its home) for the coding agents, and whether each is a
+ * one-color glyph to tint (`currentColor`) or a picture with its own colors. Used when herdr
+ * has not detected the terminal's program (its `program.icon` wins).
+ */
+const AGENT_ICONS = {
+  pi: false, antigravity: false, claude: false, codex: false, crush: false, gemini: false,
+  copilot: true, opencode: true,
+};
+const ICON_ALIASES = { agy: "antigravity", "claude-code": "claude", "github-copilot": "copilot", "gemini-cli": "gemini" };
+
+/** The icon of an agent row: herdr's program for its terminal, else the agent kind's icon.
+ *  { icon, tint } or null (then the row shows initials). */
+export function agentIcon(program, kind) {
+  if (program?.icon) return { icon: program.icon, tint: Boolean(program.tint) };
+  const k = String(kind ?? "").trim().toLowerCase();
+  const name = ICON_ALIASES[k] ?? k;
+  return Object.prototype.hasOwnProperty.call(AGENT_ICONS, name) ? { icon: `icons/${name}.svg`, tint: AGENT_ICONS[name] } : null;
+}
+
+/** The terminal's own name to show before its program («gru · pi», «kevin · antigravity»):
+ *  gru, a minion or any given name; not hc's generic `agent` nor `tN`, nor the program again. */
+export function terminalName(term) {
+  const name = String(term?.name ?? "").trim();
+  if (!name || name === "agent" || /^t\d+$/.test(name)) return null;
+  const kind = String(term?.agent ?? term?.program?.key ?? "").trim();
+  return name === kind ? null : name;
 }
 
 /**
@@ -194,7 +223,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
 
       for (const term of liveTerminals) {
         const addr = term.address;
-        const isLeader = addr?.endsWith('/t1') || term.name === 'agent' || term.name === 'hub leader';
+        const isLeader = addr?.endsWith('/t1') || term.name === 'gru' || term.name === 'agent' || term.name === 'hub leader';
         if (isLeader) {
           if (rows[0]) {
             rows[0].agent = rows[0].agent || {};
@@ -204,6 +233,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
             if (term.status && (!rows[0].agent.status || rows[0].agent.status === 'sin estado')) {
               rows[0].agent.status = term.status;
             }
+            rows[0].minion = rows[0].minion || terminalName(term);
           }
           knownPanes.add(addr);
           continue;
@@ -227,6 +257,7 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
           dirty: 0,
           integrated: false,
           isDelegate: true,
+          minion: terminalName(term),
           agent: {
             name: agentName,
             kind: agentName,

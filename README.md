@@ -28,7 +28,9 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   `npm run app:install`.
 - **Sesión del run:** cada contenedor lleva herdr-core (`hc`); al arrancar el run, el
   orquestador lo registra como máquina de hc (`bond-<run>`) por `docker exec`, sin SSH ni
-  puertos publicados, y arranca el agente en una terminal de hc como `runner`. Pulsar la
+  puertos publicados, y arranca el agente en una terminal de hc como `runner`, llamada
+  `gru` como el orquestador de bond (los delegados toman el primer minion libre: kevin,
+  stuart…). Pulsar la
   tarjeta de un run vivo abre su propio espacio en herdr-app (el de su máquina, con el
   título del ticket), con el orquestador como primera pestaña. Al terminar, cancelar o
   reconciliar el run, la máquina se borra con el contenedor y su red.

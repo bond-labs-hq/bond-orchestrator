@@ -1,12 +1,12 @@
 // bond-agents: the bond layout's right-hand Agents panel (P7 Ampliación / criterion 8).
 // Shows per run what the live table showed: agents, repo, state, commits, files,
 // fetched from GET /api/v1/runs/:id/team-status within the container.
-import { View, div } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, shared, setShared, panes, spaces } from "herdr";
+import { theme, run, shared, setShared, panes, spaces, terminals } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, HIDDEN_KEY, INIT_TAB, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, HIDDEN_KEY, INIT_TAB, agentIcon, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -267,6 +267,12 @@ export default class BondAgents extends View {
     const roleTag = isLeader ? "Orquestador" : (row.isDelegate ? "Delegado" : "Worker");
     const rowBorder = isLeader ? (t.bond_indigo ?? t.accent) : (row.isDelegate ? (t.bond_purple ?? t.accent) : t.border);
     const initials = isLeader ? "👑" : agentName.slice(0, 2).toUpperCase();
+    // The agent's own icon (herdr's program for its terminal, else its kind's): pi, agy, claude...
+    let program = null;
+    try {
+      program = row.pane ? (terminals() ?? []).find((x) => x.address === row.pane)?.program ?? null : null;
+    } catch {}
+    const pic = agentIcon(program, row.agent?.kind || row.agentName);
 
     return v_flex()
       .id(`agent-row-${agentName}-${repoLabel}`)
@@ -301,7 +307,9 @@ export default class BondAgents extends View {
                   .font_semibold()
                   .font_family("JetBrains Mono")
                   .text_color(isLeader ? (t.bond_indigo ?? t.accent) : t.muted)
-                  .child(initials)
+                  .child(pic
+                    ? (pic.tint ? svg(pic.icon).size(16).text_color(t.foreground) : image(pic.icon).w(16).h(16))
+                    : initials)
               )
               .child(
                 v_flex()
@@ -316,7 +324,7 @@ export default class BondAgents extends View {
                           .font_semibold()
                           .font_family("JetBrains Mono")
                           .text_color(t.foreground)
-                          .child(agentName)
+                          .child(row.minion ? `${row.minion} · ${agentName}` : agentName)
                       )
                       .child(
                         div()

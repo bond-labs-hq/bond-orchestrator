@@ -1,5 +1,5 @@
 // bond-pane: the header of each pane in the bond layout, like herdr-app's own: the
-// program's icon, the agent's name (and its terminal's, e.g. «agy · tester-1»), the folder,
+// program's icon, the terminal's name before the agent's (e.g. «kevin · agy», «gru · pi»), the folder,
 // the agent's status, and buttons to split, zoom and close on hover. Props from the app:
 // { pane, terminal }. Click: focus the pane.
 //

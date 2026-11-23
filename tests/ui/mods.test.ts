@@ -1366,6 +1366,7 @@ describe('bond-agents solo agentes y purga de espejados (plan bond-app-agentes-m
     assert.match(spec, /check passed/);
     assert.ok(spec.includes('text "2 activos"'), '2 activos');
     assert.ok(spec.includes('antigravity'), 'delegado antigravity listado');
+    assert.ok(spec.includes('icons/antigravity.svg'), 'la fila del delegado lleva el icono de su agente');
     assert.ok(!/agent-row-npm/.test(spec), 'sin fila npm');
   });
 });
@@ -1553,8 +1554,9 @@ describe('bond-pane: cabecera de panel como la de herdr-app, ocultar en vez de c
     assert.strictEqual(pm.isRunAgent('bond-run-r1/t4', { shell: true }), false, 'shell del run: se cierra');
     assert.strictEqual(pm.isRunAgent('t3', { agent: true }), false, 'agente local: herdr-app normal');
   });
-  it('paneTitle: «agy · tester-1»; sin repetir ni enseñar tN', () => {
-    assert.strictEqual(pm.paneTitle('agy', 'tester-1'), 'agy · tester-1');
+  it('paneTitle: «kevin · agy», «gru · pi»; sin repetir ni enseñar tN ni agent', () => {
+    assert.strictEqual(pm.paneTitle('agy', 'kevin'), 'kevin · agy');
+    assert.strictEqual(pm.paneTitle('pi', 'gru'), 'gru · pi');
     assert.strictEqual(pm.paneTitle('pi', 'agent'), 'pi');
     assert.strictEqual(pm.paneTitle('pi', 't4'), 'pi');
     assert.strictEqual(pm.paneTitle('', null), 'shell');
@@ -1577,5 +1579,55 @@ describe('bond-pane: cabecera de panel como la de herdr-app, ocultar en vez de c
   it('bond-agents rehace el espacio del run si desaparece', () => {
     const src = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
     assert.match(src, /if \(!space\) \{\s*\/\/[^\n]*\n\s*this\.showRunSpace\(machine, this\.runTitle\(targetRun\)\);/);
+  });
+});
+
+describe('gru y minions en el panel Agentes (decisión 2026-11-23)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let m: any;
+  before(async () => {
+    m = await import(path.join(modsDir, 'bond-agents', 'model.js'));
+  });
+  it('terminalName: gru y los minions sí; agent, tN y el propio programa no', () => {
+    assert.strictEqual(m.terminalName({ name: 'gru', agent: 'pi' }), 'gru');
+    assert.strictEqual(m.terminalName({ name: 'kevin', agent: 'antigravity' }), 'kevin');
+    assert.strictEqual(m.terminalName({ name: 'agent', agent: 'pi' }), null);
+    assert.strictEqual(m.terminalName({ name: 't4', agent: 'agy' }), null);
+    assert.strictEqual(m.terminalName({ name: 'agy', agent: 'agy' }), null);
+  });
+  it('gru es el orquestador (como agent en runs antiguos) y las filas llevan su nombre', () => {
+    const run = { id: 'r1', ticket_id: 't1', state: 'running', hc_machine: 'bond-run-r1', hc_terminal: 'bond-run-r1/t1' };
+    const terms = [
+      { address: 'bond-run-r1/t1', name: 'gru', agent: 'pi', state: 'live', exit_code: null },
+      { address: 'bond-run-r1/t2', name: 'kevin', agent: 'antigravity', state: 'live', exit_code: null, where: '/workspace/repo' },
+    ];
+    assert.strictEqual(m.isAgentTerminal({ address: 'x/t7', name: 'gru' }), true, 'gru es líder aunque no sea t1');
+    const rows = m.buildAgentsSections([run], [{ id: 't1', title: 'T' }], 'r1', {}, null, { r1: terms })[0].rows;
+    assert.deepStrictEqual(rows.map((r: { minion: string | null }) => r.minion), ['gru', 'kevin']);
+  });
+  it('el orquestador del run se arranca como gru', () => {
+    const hcClient = fs.readFileSync(path.join(repoRoot, 'src', 'runner', 'hc-client.ts'), 'utf8');
+    assert.match(hcClient, /name = 'gru',/);
+  });
+});
+
+describe('panel Agentes: el icono de cada agente (2026-11-23)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let m: any;
+  before(async () => {
+    m = await import(path.join(modsDir, 'bond-agents', 'model.js'));
+  });
+  it('el programa que detecta herdr manda; si no, el icono del tipo (agy -> antigravity); si no, nada', () => {
+    assert.deepStrictEqual(m.agentIcon({ icon: 'icons/claude.svg', tint: false }, 'pi'), { icon: 'icons/claude.svg', tint: false });
+    assert.deepStrictEqual(m.agentIcon(null, 'agy'), { icon: 'icons/antigravity.svg', tint: false });
+    assert.deepStrictEqual(m.agentIcon(null, 'pi'), { icon: 'icons/pi.svg', tint: false });
+    assert.deepStrictEqual(m.agentIcon(null, 'copilot'), { icon: 'icons/copilot.svg', tint: true });
+    assert.strictEqual(m.agentIcon(null, 'npm'), null);
+    assert.strictEqual(m.agentIcon(null, ''), null);
+  });
+  it('la fila pinta el icono (svg teñido o imagen) y deja las iniciales para cuando no hay', () => {
+    const src = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
+    assert.match(src, /const pic = agentIcon\(program, row\.agent\?\.kind \|\| row\.agentName\);/);
+    assert.match(src, /pic\.tint \? svg\(pic\.icon\)/);
   });
 });

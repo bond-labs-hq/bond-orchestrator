@@ -8,10 +8,11 @@ export function isRunAgent(terminal, program) {
   return Boolean(program?.agent) || /\/t1$/.test(addr);
 }
 
-/** «agy · tester-1»: the agent's name, plus its terminal's when it says something more. */
+/** «kevin · agy», «gru · pi»: the terminal's own name (gru, a minion) before its program;
+ *  just the program when the name says nothing more (hc's `agent`, `tN`, the same word). */
 export function paneTitle(name, termName) {
   const n = String(name ?? "").trim() || "shell";
   const t = String(termName ?? "").trim();
   if (!t || t === n || /^t\d+$/.test(t) || t === "agent") return n;
-  return `${n} · ${t}`;
+  return `${t} · ${n}`;
 }

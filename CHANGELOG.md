@@ -43,6 +43,13 @@
 
 ### Novedades
 
+- **Iconos de agente en el panel Agentes:** cada fila lleva el icono de su agente (pi, agy,
+  Claude, Codex, Copilot…), el que herdr-app detecta para su terminal o, si no, el de su tipo;
+  las iniciales quedan para los que no tienen icono.
+- **gru y minions:** la terminal del orquestador de cada run se llama `gru` (como en bond) y
+  el panel Agentes y la cabecera de panel muestran el nombre delante del programa («gru ·
+  pi», «kevin · antigravity»). Con bond 1.16.7 o posterior, los delegados toman el primer
+  minion libre. `agent` se sigue reconociendo como orquestador en los runs anteriores.
 - **Cabecera de panel (`bond-pane`):** cada panel del layout bond lleva la cabecera de
   herdr-app: icono del programa, nombre del agente y de su terminal («agy · tester-1»),
   carpeta, estado y botones dividir, ampliar y cerrar. En un agente de run, el botón de
