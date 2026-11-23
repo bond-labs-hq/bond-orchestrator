@@ -22,7 +22,7 @@ export default class BondAgents extends View {
     this.teamStatusByRun = {};
     this.terminalsByRun = {};
     // Delegates already mirrored into the window as panes (terminal.keep).
-    this.autoMirror = new Set();
+    this.autoMirror = new Map(); // addr -> runId of terminals kept as tabs
     this.loadError = null;
     this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;
     this.selectedTicketId = shared(SELECTED_TICKET_KEY) ?? null;
@@ -98,7 +98,7 @@ export default class BondAgents extends View {
             const addr = t?.address;
             if (!addr || addr.endsWith("/t1")) continue;
             if (this.autoMirror.has(addr)) continue;
-            this.autoMirror.add(addr);
+            this.autoMirror.set(addr, targetRun.id);
             try {
               run("terminal.keep", { terminal: addr, place: "tab" });
             } catch {}
@@ -143,6 +143,17 @@ export default class BondAgents extends View {
 
   togglePanels(runId) {
     if (!runId) return;
+    if (!this.isPanels(runId)) {
+      // Entering panel mode: park the delegate tabs this mod kept for this run
+      // (the layout panels show them now; keeping both duplicates them).
+      for (const [addr, rid] of [...this.autoMirror]) {
+        if (rid !== runId) continue;
+        this.autoMirror.delete(addr);
+        try {
+          run("terminal.park", { terminal: addr });
+        } catch {}
+      }
+    }
     const modes = this.isPanels(runId) ? {} : { [runId]: true };
     setShared(PANELS_KEY, modes);
     this.applyPanelLayout();
