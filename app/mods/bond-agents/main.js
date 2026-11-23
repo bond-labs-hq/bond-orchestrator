@@ -3,10 +3,17 @@
 // fetched from GET /api/v1/runs/:id/team-status within the container.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, shared } from "herdr";
+import { theme, run, shared, setShared, readTextFile, writeTextFile, home } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
 import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections } from "./model.js";
+
+// Shared flag for per-run panel mode: { runId: true }. "Paneles" shows the run's
+// live terminals as layout blocks (max 4) rewritten into the layout file; the
+// default "Pestañas" keeps them as tabs of the window (terminal.keep).
+const PANELS_KEY = "bond.agents.panels";
+const MAX_PANELS = 4;
+const RUNTERM_ID = "bond-runterm";
 
 export default class BondAgents extends View {
   init(_props, cx) {
@@ -85,15 +92,21 @@ export default class BondAgents extends View {
         // P4+: open each delegate terminal automatically as a pane of this
         // window (terminal.keep), instead of waiting for a click on a peek
         // overlay. Once per address; the leader (/t1) already has its pane.
-        for (const t of terminalsMap[targetRun?.id] ?? []) {
-          const addr = t?.address;
-          if (!addr || addr.endsWith("/t1")) continue;
-          if (this.autoMirror.has(addr)) continue;
-          this.autoMirror.add(addr);
-          try {
-            run("terminal.keep", { terminal: addr, place: "tab" });
-          } catch {}
+        // Skipped for runs in panel mode (the layout shows them instead).
+        if (!this.isPanels(targetRun?.id)) {
+          for (const t of terminalsMap[targetRun?.id] ?? []) {
+            const addr = t?.address;
+            if (!addr || addr.endsWith("/t1")) continue;
+            if (this.autoMirror.has(addr)) continue;
+            this.autoMirror.add(addr);
+            try {
+              run("terminal.keep", { terminal: addr, place: "tab" });
+            } catch {}
+          }
         }
+
+        // Keep the layout's panel blocks in sync with the live terminals.
+        await this.applyPanelLayout();
       } catch (e) {
         this.loadError = String(e?.message ?? e);
       }
@@ -115,6 +128,83 @@ export default class BondAgents extends View {
         }
       } else {
         run("pane.focus", { pane: addr });
+      }
+    } catch {}
+  }
+
+  panelModes() {
+    const m = shared(PANELS_KEY);
+    return m && typeof m === "object" ? m : {};
+  }
+
+  isPanels(runId) {
+    return Boolean(runId && this.panelModes()[runId]);
+  }
+
+  togglePanels(runId) {
+    if (!runId) return;
+    const modes = this.isPanels(runId) ? {} : { [runId]: true };
+    setShared(PANELS_KEY, modes);
+    this.applyPanelLayout();
+  }
+
+  /** Rewrite the layout's `bond-runterm` blocks from the live terminals of the
+   * run in panel mode (max MAX_PANELS). herdr-app hot-reloads the layout file;
+   * the write is guarded by the expected previous content. */
+  async applyPanelLayout() {
+    try {
+      const name = String(shared("layout") || "bond");
+      const path = `${home()}/layouts/${name}.json`;
+      const text = await readTextFile(path);
+      if (text == null) return;
+      let doc;
+      try {
+        doc = JSON.parse(text);
+      } catch {
+        return;
+      }
+      const strip = (n) => {
+        if (n && Array.isArray(n.children)) {
+          n.children = n.children.filter((c) => c?.id !== RUNTERM_ID);
+          n.children.forEach(strip);
+        }
+      };
+      strip(doc);
+      const runId = Object.keys(this.panelModes()).find((k) => this.panelModes()[k]);
+      if (runId) {
+        const terms = (this.terminalsByRun[runId] || []).slice(0, MAX_PANELS);
+        if (terms.length > 0) {
+          const find = (n, id) => {
+            if (!n || typeof n !== "object") return null;
+            if (n.id === id) return n;
+            for (const c of n.children || []) {
+              const r = find(c, id);
+              if (r) return r;
+            }
+            return null;
+          };
+          const host = find(doc, "console") || find(doc, "work") || doc;
+          if (Array.isArray(host.children)) {
+            host.children.push({
+              id: RUNTERM_ID,
+              type: "row",
+              size: { weight: 2 },
+              gap: 6,
+              children: terms.map((term) => ({
+                id: `${RUNTERM_ID}-${String(term.address).replace(/[^a-zA-Z0-9]/g, "_")}`,
+                type: "block",
+                size: { weight: 1 },
+                min: 280,
+                content: { terminal: term.address },
+              })),
+            });
+          }
+        }
+      }
+      const out = JSON.stringify(doc, null, 2);
+      // Only write when the parsed content really changed (avoid churn per poll).
+      if (JSON.stringify(JSON.parse(text)) !== JSON.stringify(doc)) {
+        await writeTextFile(path, out, text);
       }
     } catch {}
   }
@@ -333,6 +423,26 @@ export default class BondAgents extends View {
               .text_color(t.foreground)
               .truncate()
               .child(title)
+          )
+          .child(
+            s.run
+              ? div()
+                  .px(6)
+                  .py(1)
+                  .mr(4)
+                  .rounded(UI.radius)
+                  .bg(this.isPanels(s.run.id) ? (t.bond_indigo ?? t.accent) : t.raised)
+                  .border_1()
+                  .border_color(this.isPanels(s.run.id) ? (t.bond_indigo ?? t.accent) : t.border)
+                  .text_size(UI.text.tiny)
+                  .font_family("JetBrains Mono")
+                  .font_semibold()
+                  .text_color(this.isPanels(s.run.id) ? t.background ?? t.chrome : t.dim)
+                  .cursor_pointer()
+                  .hover((st) => st.text_color(t.foreground))
+                  .on_click(() => this.togglePanels(s.run?.id))
+                  .child(this.isPanels(s.run.id) ? "PANELES" : "PESTAÑAS")
+              : div()
           )
           .child(
             div()
