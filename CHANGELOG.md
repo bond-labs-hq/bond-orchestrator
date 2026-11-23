@@ -10,6 +10,11 @@
 - **PESTAÑAS fiable:** el panel Agentes compara en cada refresco lo que debería verse con lo
   que se ve. Volver de PANELES recupera también el orquestador, y una pestaña aparcada o
   perdida se repone. Se elimina la memoria de espejados (`bond.agents.mirrored`).
+- **PANELES con divisiones nativas:** una pestaña del espacio del run dividida en hasta 4
+  agentes, en vez de bloques `bond-runterm` escritos en el layout (que quedaban apretados
+  bajo la pestaña activa). Pasar de PESTAÑAS a PANELES y volver deja siempre la misma vista,
+  y cada run guarda su modo. `app:install` reconoce como suyo un layout que solo tenga esos
+  bloques antiguos y lo limpia sin `--force`.
 - **Ocultar sin matar:** la × de una pestaña de run y «Ocultar» en la fila del agente lo
   aparcan; solo vuelve con «Sincronizar Terminal».
 - **Agente cerrado:** si el agente del run sale con un código distinto de 0 (por ejemplo,

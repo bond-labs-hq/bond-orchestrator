@@ -326,22 +326,77 @@ export function pruneHidden(hidden, machine, liveAddrs) {
   return [...readHidden([...(hidden ?? [])])].filter((a) => machineOf(a) !== machine || live.has(a)).sort();
 }
 
+/** Agents per PANELES tab (E2): the orchestrator and up to 3 delegates. */
+export const MAX_PANELS = 4;
+
+/** Agent panes of `machine`: [{tab, terminal}] whose terminal is one of `agentAddrs`. */
+function agentPanesOf(machine, agentAddrs, paneList) {
+  const agents = new Set((agentAddrs ?? []).filter((a) => machineOf(a) === machine));
+  return (paneList ?? []).filter((p) => p && p.terminal && agents.has(p.terminal));
+}
+
 /**
  * PESTAÑAS (E3): what to keep and park so the run's space shows one tab per live agent,
- * the orchestrator first, minus the hidden ones. Only terminals of the run's machine are
- * touched, and only agents: a shell the person opened in the space is never parked.
- * `terminal.keep` only lands in the shown space and fails on another machine's
- * (spike 2026-11-23), so nothing is kept unless the run's space is shown (`canKeep`).
+ * the orchestrator first, minus the hidden ones. Only agent terminals of the run's machine
+ * are touched: a shell the person opened in the space is never parked.
+ * An agent sharing a tab with another one (the PANELES grid) is parked this pass and given
+ * its own tab on the next: park + keep of the same terminal in one pass is not reliable
+ * (spike 2026-11-23). `terminal.keep` only lands in the shown space and fails on another
+ * machine's, so nothing is kept unless the run's space is shown (`canKeep`).
+ * `paneList`: panes() as [{tab, terminal}].
  */
-export function planTabs({ machine, agentAddrs = [], paneTerminals = [], hidden = [], canKeep = false } = {}) {
+export function planTabs({ machine, agentAddrs = [], paneList = [], hidden = [], canKeep = false } = {}) {
   if (!machine) return { keep: [], park: [] };
-  const mine = (a) => machineOf(a) === machine;
   const hid = readHidden([...hidden]);
-  const agents = orderLeaderFirst(agentAddrs.filter(mine));
-  const shown = new Set(paneTerminals.filter(mine));
+  const agents = orderLeaderFirst(agentAddrs.filter((a) => machineOf(a) === machine));
+  const panes = agentPanesOf(machine, agents, paneList);
+  const shown = new Set(panes.map((p) => p.terminal));
+  const byTab = new Map();
+  for (const p of panes) byTab.set(p.tab, [...(byTab.get(p.tab) ?? []), p.terminal]);
+  const extras = new Set();
+  for (const list of byTab.values()) for (const a of orderLeaderFirst(list).slice(1)) extras.add(a);
+  const park = agents.filter((a) => shown.has(a) && (hid.has(a) || extras.has(a)));
   const keep = canKeep ? agents.filter((a) => !hid.has(a) && !shown.has(a)) : [];
-  const park = agents.filter((a) => hid.has(a) && shown.has(a));
   return { keep, park };
+}
+
+/**
+ * PANELES (E2): the run's agents (orchestrator first, minus hidden, at most MAX_PANELS)
+ * as native splits of one tab. When the tab with the first of them already holds exactly
+ * them, nothing changes. Otherwise the grid is rebuilt in two passes: first `park` every
+ * pane of those agents (and of that tab), then, with none of them showing, `build` them in
+ * order (tab, right, down, down). Agents beyond MAX_PANELS are left as they are, so one
+ * the person opened as a tab with «Sincronizar» stays. Nothing is touched while another
+ * space is shown (`canKeep` false), except parking hidden agents.
+ * @returns {{ park: string[], build: string[] }}
+ */
+export function planPanels({ machine, agentAddrs = [], paneList = [], hidden = [], canKeep = false } = {}) {
+  if (!machine) return { park: [], build: [] };
+  const hid = readHidden([...hidden]);
+  const agents = orderLeaderFirst(agentAddrs.filter((a) => machineOf(a) === machine));
+  const panes = agentPanesOf(machine, agents, paneList);
+  const hiddenShown = [...new Set(panes.filter((p) => hid.has(p.terminal)).map((p) => p.terminal))];
+  const want = agents.filter((a) => !hid.has(a)).slice(0, MAX_PANELS);
+  if (!want.length) return { park: hiddenShown, build: [] };
+  const gridTab = panes.find((p) => p.terminal === want[0])?.tab ?? null;
+  const inGrid = gridTab ? panes.filter((p) => p.tab === gridTab && !hid.has(p.terminal)).map((p) => p.terminal) : [];
+  const same = gridTab && inGrid.length === want.length && want.every((a) => inGrid.includes(a));
+  if (same || !canKeep) return { park: hiddenShown, build: [] };
+  const wantSet = new Set(want);
+  const park = [...new Set(panes.filter((p) => wantSet.has(p.terminal) || p.tab === gridTab || hid.has(p.terminal)).map((p) => p.terminal))];
+  return park.length ? { park: orderLeaderFirst(park), build: [] } : { park: [], build: want };
+}
+
+/** The commands that build a PANELES grid (2x2 at most): [command, args] pairs. */
+export function panelBuildSteps(build) {
+  const [a, b, c, d] = build ?? [];
+  if (!a) return [];
+  const steps = [["terminal.keep", { terminal: a, place: "tab" }]];
+  if (b) steps.push(["pane.focus", { terminal: a }], ["terminal.keep", { terminal: b, place: "right" }]);
+  if (c) steps.push(["pane.focus", { terminal: a }], ["terminal.keep", { terminal: c, place: "down" }]);
+  if (d) steps.push(["pane.focus", { terminal: b }], ["terminal.keep", { terminal: d, place: "down" }]);
+  steps.push(["pane.focus", { terminal: a }]);
+  return steps;
 }
 
 /**

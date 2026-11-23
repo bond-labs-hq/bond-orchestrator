@@ -49,12 +49,16 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   - **PESTAÑAS** (por defecto): una pestaña por agente en el espacio del run, primero el
     orquestador (`terminal.keep`). «Sincronizar Terminal» enfoca la suya y, si no la tiene,
     se la da.
-  - **PANELES:** se reescriben los bloques `bond-runterm` del layout con las terminales vivas
-    del run, hasta 4 y con el orquestador primero. «Sincronizar Terminal» enfoca su bloque.
+  - **PANELES:** una sola pestaña del espacio del run, dividida de forma nativa en hasta 4
+    agentes (2×2, el orquestador arriba a la izquierda). Los que no caben siguen en el panel,
+    y «Sincronizar Terminal» abre uno como pestaña aparte. El layout instalado no se toca;
+    cada run guarda su modo, así que dos runs pueden estar en modos distintos.
 
   La reconciliación compara en cada refresco lo que debería verse (los agentes vivos del
   run y su modo) con lo que se ve de verdad (`panes()` de la máquina del run): repone lo que
-  falta y no toca terminales de otras máquinas ni shells abiertas por el usuario. Si
+  falta y no toca terminales de otras máquinas ni shells abiertas por el usuario. Al cambiar
+  de modo, primero aparca y en el siguiente refresco monta la vista nueva (aparcar y traer la
+  misma terminal en un solo paso no es fiable en herdr-app). Si
   `/terminals` falla en un refresco, no toca nada. Cuando el run termina, el layout vuelve a
   quedar como se instaló.
 

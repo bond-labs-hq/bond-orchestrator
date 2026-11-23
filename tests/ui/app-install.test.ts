@@ -97,6 +97,17 @@ describe('npm run app:install (P3)', () => {
     assert.match(cfg, /tokenFile: null/);
   });
 
+  it('takes back its layout with the bond-runterm blocks the old PANELES wrote, without --force (E2)', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
+    const layout = path.join(home, 'layouts', 'bond.json');
+    const doc = JSON.parse(fs.readFileSync(layout, 'utf8'));
+    const consoleNode = doc.children[1].children[0].children.find((c: { id: string }) => c.id === 'console');
+    consoleNode.children.push({ id: 'bond-runterm', type: 'row', children: [{ id: 'bond-runterm-x', type: 'block', content: { terminal: 'bond-x/t1' } }] });
+    fs.writeFileSync(layout, JSON.stringify(doc, null, 2)); // as the mod wrote it: no final newline
+    const res = run();
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(fs.readFileSync(layout, 'utf8'), fs.readFileSync(path.join(repoRoot, 'app', 'layouts', 'bond.json'), 'utf8'), 'clean copy again');
+  });
+
   it('refuses to overwrite an edited layout or a mod it did not install (negative)', { skip: !hasTools() && 'herdr-app or hc not installed' }, () => {
     const layout = path.join(home, 'layouts', 'bond.json');
     fs.appendFileSync(layout, '\n');

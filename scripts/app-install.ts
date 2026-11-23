@@ -122,6 +122,34 @@ function validateApi(api: string): void {
   }
 }
 
+/**
+ * The layout bond-app installed may hold `bond-runterm` blocks that the Agents panel used
+ * to write in PANELES before it became native splits (plan bond-app-pestanas-paneles E2).
+ * Without them, re-serialised as the mod did (JSON, 2 spaces, with or without the final
+ * newline), it is still our copy: these are the hashes that prove it.
+ */
+export function layoutHashes(file: string): string[] {
+  const hashes = [sha256(file)];
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    // Only a layout that carries those blocks: any other edit, even whitespace, is the person's.
+    if (!text.includes('"bond-runterm"')) return hashes;
+    const doc = JSON.parse(text);
+    const strip = (n: { children?: unknown[] }) => {
+      if (n && Array.isArray(n.children)) {
+        n.children = n.children.filter((c) => (c as { id?: string })?.id !== 'bond-runterm');
+        n.children.forEach((c) => strip(c as { children?: unknown[] }));
+      }
+    };
+    strip(doc);
+    const out = JSON.stringify(doc, null, 2);
+    for (const text of [out, `${out}\n`]) hashes.push(crypto.createHash('sha256').update(text).digest('hex'));
+  } catch {
+    // Not JSON: only its own hash.
+  }
+  return hashes;
+}
+
 /** bond-app's version (package.json), for the title bar chip. */
 export function appVersion(): string {
   try {
@@ -230,7 +258,9 @@ export function install(opts: InstallOptions): InstallResult {
     }
   }
   for (const [dest, key] of [[layoutDest, 'layout_sha256'], [previewDest, 'preview_sha256']] as const) {
-    if (fs.existsSync(dest) && !opts.force && previous?.[key] !== sha256(dest)) {
+    if (!fs.existsSync(dest) || opts.force) continue;
+    const ours = key === 'layout_sha256' ? layoutHashes(dest) : [sha256(dest)];
+    if (!ours.includes(previous?.[key] ?? '')) {
       throw new Error(`${dest} exists and is not the copy bond-app installed (edited, or someone else's): use --force to replace it`);
     }
   }
