@@ -9,4 +9,8 @@ export const CONFIG = {
   // registrando cost_usd, pero la UI no lo muestra hasta que una configuración
   // en Ajustes lo active. Entonces esto será el valor de esa configuración.
   costs: false,
+  // How to start the orchestrator (Ajustes «Arrancar orquestador»): app:install writes the
+  // node and bin/bond-app.js it was installed from, with the port and data dir. null:
+  // `bond-app start`.
+  start: null,
 };

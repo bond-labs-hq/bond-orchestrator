@@ -140,6 +140,14 @@ function versionJs(version: string): string {
   ].join('\n');
 }
 
+/** The command that starts the orchestrator these mods talk to (same node, same bin). */
+export function startArgv(api: string, tokenFile: string | null): string[] {
+  const url = new URL(api);
+  const argv = [process.execPath, path.join(repoRoot, 'bin', 'bond-app.js'), 'start', '--port', url.port || '80'];
+  if (tokenFile) argv.push('--data-dir', path.dirname(path.resolve(tokenFile)));
+  return argv;
+}
+
 function configJs(api: string, tokenFile: string | null): string {
   return [
     '// Written by `npm run app:install` (bond-app). The token itself is never written here:',
@@ -151,6 +159,8 @@ function configJs(api: string, tokenFile: string | null): string {
     '  // registrando cost_usd, pero la UI no lo muestra hasta que una configuración',
     '  // en Ajustes lo active. Entonces esto será el valor de esa configuración.',
     '  costs: false,',
+    '  // How to start the orchestrator (Ajustes «Arrancar orquestador»).',
+    `  start: ${JSON.stringify(startArgv(api, tokenFile))},`,
     '};',
     '',
   ].join('\n');

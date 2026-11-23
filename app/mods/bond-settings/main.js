@@ -28,7 +28,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
-import { api } from "./api.js";
+import { api, diagnose, health, resetToken, startCommand, apiUrl } from "./api.js";
 import { UI } from "./brand.js";
 import { buildPiModelsDoc, validateConfigJson, normalizeBaseUrl, parseModelIds, suggestSuggestionModel, suggestDefaultModel, toggleModelLine } from "./pi-models.js";
 
@@ -138,6 +138,8 @@ export default class BondSettings extends View {
     this.ghLocal = null; // the host's gh session: { installed, login, ok }
     this.ghBusy = false;
     this.setup = null; // W-P2 «Configuración»: el agregado de GET /setup
+    this.conn = null; // «Orquestador»: { state, detail } de diagnose()
+    this.connBusy = null; // "reconnect" | "restart" | "start" mientras dura la acción
     if (this.view === "wizard") {
       // W-P2: the four wizard steps. Every piece of progress lives in the orchestrator
       // (selection, credentials, gh), so Esc never loses anything: it reopens from
@@ -163,6 +165,7 @@ export default class BondSettings extends View {
 
   load(cx) {
     cx.spawn(async (cx) => {
+      if (!this.connBusy) this.conn = await diagnose();
       try {
         this.creds = (await api("/settings/credentials")) ?? [];
         this.github = (await api("/settings/github")) ?? { configured: false };
@@ -668,6 +671,99 @@ export default class BondSettings extends View {
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
   }
 
+  // «Orquestador»: why the mods can't talk to it and the way out. «Reconectar» forgets the
+  // cached token and checks again; «Reiniciar» asks the orchestrator to stop like Ctrl+C
+  // and start again with the same command and environment (POST /system/restart);
+  // «Arrancar», when it does not answer, opens a tab with the command app:install wrote.
+  orchestratorSection() {
+    const t = theme();
+    const c = this.conn;
+    const labels = { ok: "Conectado", down: "No responde", "no-token": "Sin fichero de token", "bad-token": "El token no es de este orquestador", error: "Error al hablar con la API" };
+    const busy = { reconnect: "Reconectando…", restart: "Reiniciando…", start: "Arrancando…" }[this.connBusy];
+    const status = busy ?? (!c ? "Comprobando…" : labels[c.state] ?? c.state);
+    const tone = busy || !c ? t.dim : c.state === "ok" ? t.working : t.blocked;
+    const canRestart = c?.state === "ok" || c?.state === "error";
+    const needsStart = c?.state === "down" || c?.state === "no-token";
+    return v_flex().gap(4)
+      .child(div().text_size(11).font_semibold().text_color(t.muted).child("ORQUESTADOR"))
+      .child(div().id("conn-status").text_size(11.5).font_semibold().text_color(tone).child(status))
+      .when(Boolean(c?.detail) && !busy, (el) => el.child(div().text_size(11).text_color(t.dim).child(c.detail)))
+      .child(h_flex().gap(6).pt(2)
+        .child(this.button("conn-reconnect", "Reconectar", false, (cx) => this.reconnect(cx)))
+        .when(canRestart, (el) => el.child(this.button("conn-restart", "Reiniciar orquestador", false, (cx) => this.restartOrchestrator(cx))))
+        .when(needsStart, (el) => el.child(this.button("conn-start", "Arrancar orquestador", true, (cx) => this.startOrchestrator(cx)))))
+      .when(c?.state === "bad-token", (el) => el.child(div().text_size(11).text_color(t.dim)
+        .child("Reinstala apuntando a su token: npm run app:install -- --token-file <data-dir>/token")))
+      .child(div().text_size(11).text_color(t.dim)
+        .child("Reiniciar no para los runs: los que tienen el contenedor vivo siguen y el orquestador los reconcilia al volver."));
+  }
+
+  reconnect(cx) {
+    if (this.connBusy) return;
+    this.connBusy = "reconnect";
+    resetToken();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      this.conn = await diagnose();
+      this.connBusy = null;
+      this.load(cx);
+      notify({ title: "Orquestador", body: this.conn.state === "ok" ? "Conectado" : this.conn.detail, level: this.conn.state === "ok" ? "success" : "error" });
+      cx.notify();
+    });
+  }
+
+  /** Waits until /health is `up` (true) or not (false), up to `ms`. */
+  async waitHealth(cx, up, ms) {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      let ok = false;
+      try {
+        await health();
+        ok = true;
+      } catch {}
+      if (ok === up) return true;
+      await cx.sleep(500);
+    }
+    return false;
+  }
+
+  restartOrchestrator(cx) {
+    if (this.connBusy) return;
+    this.connBusy = "restart";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await api("/system/restart", { method: "POST" });
+        // It answers first and goes down right after; then the new process comes up.
+        await this.waitHealth(cx, false, 10000);
+        const back = await this.waitHealth(cx, true, 30000);
+        if (!back) throw new Error(`no ha vuelto en 30 s: mira <data-dir>/orchestrator.log (${apiUrl()})`);
+        resetToken();
+        notify({ title: "Orquestador reiniciado", body: apiUrl(), level: "success" });
+      } catch (e) {
+        notify({ title: "No se pudo reiniciar", body: String(e?.message ?? e), level: "error" });
+      }
+      this.connBusy = null;
+      this.load(cx);
+      cx.notify();
+    });
+  }
+
+  startOrchestrator(cx) {
+    if (this.connBusy) return;
+    this.connBusy = "start";
+    cx.notify();
+    run("tab.new", { name: "bond-app", argv: startCommand(), focus: false });
+    cx.spawn(async (cx) => {
+      const up = await this.waitHealth(cx, true, 30000);
+      resetToken();
+      if (!up) notify({ title: "El orquestador no arranca", body: "Mira la pestaña «bond-app»", level: "error" });
+      this.connBusy = null;
+      this.load(cx);
+      cx.notify();
+    });
+  }
+
   // W-P2: «Configuración» in the Ajustes panel: the aggregated state at a glance, with
   // «Reabrir asistente» always visible (D-W2). Each piece is edited by the sections below.
   setupSection() {
@@ -919,6 +1015,7 @@ export default class BondSettings extends View {
         .child(div().id("settings-close").w(24).h(22).rounded(UI.radius).flex().items_center().justify_center()
           .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("layout.toggle", { id: "settings" })).child("✕")))
+      .child(this.orchestratorSection())
       .child(this.setupSection())
       .child(this.githubSection())
       .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("CREDENCIALES DE AGENTES (D7)"))

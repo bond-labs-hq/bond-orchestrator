@@ -7,9 +7,9 @@ import { SettingsRepository } from './db/settings-repo.ts';
 import { EventBus } from './sse/event-bus.ts';
 import { DockerClient } from './runner/docker-client.ts';
 import { Orchestrator } from './core/orchestrator.ts';
-import { createServer } from './server/app.ts';
+import { createServer, type ServerHooks } from './server/app.ts';
 
-export async function bootstrap(configOverrides = {}) {
+export async function bootstrap(configOverrides = {}, hooks: ServerHooks = {}) {
   const config = loadConfig(configOverrides);
   const db = initDatabase(config.dbPath);
 
@@ -31,7 +31,7 @@ export async function bootstrap(configOverrides = {}) {
 
   await orchestrator.start();
 
-  const server = createServer(orchestrator);
+  const server = createServer(orchestrator, hooks);
 
   return new Promise<{ server: typeof server; orchestrator: Orchestrator; port: number }>((resolve) => {
     server.listen(config.port, config.host, () => {

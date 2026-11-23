@@ -20,7 +20,7 @@ import {
   sanitizeModelIds,
   ProviderModelsError,
 } from '../../src/core/setup.ts';
-import { createServer } from '../../src/server/app.ts';
+import { createServer, type ServerHooks } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
 import { SETUP_AGENTS, type RunnerImageInfo } from '../../src/types.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
@@ -39,7 +39,7 @@ class ProbeDockerClient extends DockerClient {
   }
 }
 
-function makeHarness() {
+function makeHarness(hooks: ServerHooks = {}) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-setup-test-'));
   const db = initDatabase(':memory:');
   const settingsRepo = new SettingsRepository(db);
@@ -56,7 +56,7 @@ function makeHarness() {
     undefined,
     new FakeHcClient()
   );
-  const server = createServer(orchestrator);
+  const server = createServer(orchestrator, hooks);
   return { tempDir, db, settingsRepo, docker, orchestrator, server };
 }
 
@@ -604,6 +604,44 @@ describe('POST /system/rebuild: agent list and options (image plan P2)', () => {
     } finally {
       h.server.close();
       fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('POST /system/restart («Reiniciar orquestador» en Ajustes)', () => {
+  it('answers 202 and only then asks the process to restart', async () => {
+    let restarts = 0;
+    const h = makeHarness({ onRestart: () => { restarts++; } });
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      const res = await req('/api/v1/system/restart', { method: 'POST' });
+      assert.strictEqual(res.status, 202);
+      assert.deepStrictEqual(res.body, { restarting: true });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(restarts, 1);
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('needs the token (D13) and is 501 when the process cannot restart', async () => {
+    let restarts = 0;
+    const withHook = makeHarness({ onRestart: () => { restarts++; } });
+    const bare = makeHarness();
+    const a = await start(withHook);
+    const b = await start(bare);
+    try {
+      assert.strictEqual((await makeRequest(withHook, a.port)('/api/v1/system/restart', { method: 'POST', token: null })).status, 401);
+      assert.strictEqual((await makeRequest(bare, b.port)('/api/v1/system/restart', { method: 'POST' })).status, 501);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(restarts, 0);
+    } finally {
+      withHook.server.close();
+      bare.server.close();
+      fs.rmSync(withHook.tempDir, { recursive: true, force: true });
+      fs.rmSync(bare.tempDir, { recursive: true, force: true });
     }
   });
 });

@@ -61,6 +61,9 @@ describe('npm run app:install (P3)', () => {
       const cfg = fs.readFileSync(path.join(dir, 'config.js'), 'utf8');
       assert.match(cfg, /api: "http:\/\/127\.0\.0\.1:3999\/api\/v1"/);
       assert.ok(cfg.includes(JSON.stringify(tokenFile)), 'token file path, not the token');
+      // «Arrancar orquestador» (Ajustes): the same node and bin, the API's port, the token's data dir.
+      const start = JSON.parse(/start: (\[.*\]),/.exec(cfg)![1]);
+      assert.deepStrictEqual(start, [process.execPath, path.join(repoRoot, 'bin', 'bond-app.js'), 'start', '--port', '3999', '--data-dir', path.dirname(path.resolve(tokenFile))]);
     }
     assert.ok(fs.existsSync(path.join(home, 'mods', 'bond-board', 'model.js')));
     const bar = path.join(home, 'mods', 'bond-titlebar');

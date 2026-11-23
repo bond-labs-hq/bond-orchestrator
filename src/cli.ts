@@ -15,6 +15,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { bootstrap } from './index.ts';
+import type { ServerHooks } from './server/app.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
 import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
 
@@ -209,9 +210,34 @@ export async function queryStatus(opts: StatusOptions): Promise<StatusResult> {
   };
 }
 
+/**
+ * «Reiniciar orquestador»: start this same command again, detached, with the same argv,
+ * execArgv and environment (so RUNNER_IMAGE, --port and --data-dir survive). Its output
+ * goes to <data dir>/orchestrator.log: the terminal that started us may be gone.
+ */
+export function relaunchSelf(dataDir: string, spawnFn: typeof spawn = spawn): number | undefined {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const logPath = path.join(dataDir, 'orchestrator.log');
+  const fd = fs.openSync(logPath, 'a', 0o600);
+  try {
+    const child = spawnFn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+      detached: true,
+      stdio: ['ignore', fd, fd],
+      env: process.env,
+      cwd: process.cwd(),
+    });
+    child.unref();
+    console.log(`[bond-app] Restarting in the background (pid ${child.pid}); log: ${logPath}`);
+    return child.pid;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export async function handleStart(
   args: string[],
-  bootstrapFn: (overrides?: any) => Promise<{ server: any; orchestrator: any; port: number }> = bootstrap
+  bootstrapFn: (overrides?: any, hooks?: ServerHooks) => Promise<{ server: any; orchestrator: any; port: number }> = bootstrap,
+  relaunchFn: (dataDir: string) => unknown = relaunchSelf
 ): Promise<number> {
   const overrides: Record<string, any> = {};
   for (let i = 0; i < args.length; i++) {
@@ -238,6 +264,7 @@ export async function handleStart(
 
   return new Promise<number>((resolve, reject) => {
     let shuttingDown = false;
+    let restartRequested = false;
     let serverInstance: any = null;
     let orchestratorInstance: any = null;
     let bootstrapPromise: Promise<{ server: any; orchestrator: any }> | null = null;
@@ -263,7 +290,11 @@ export async function handleStart(
       }
       try {
         if (serverInstance) {
-          await new Promise<void>((r) => serverInstance.close(() => r()));
+          await new Promise<void>((r) => {
+            serverInstance.close(() => r());
+            // Keep-alive connections (the mods poll) would hold close() open.
+            serverInstance.closeAllConnections?.();
+          });
         }
       } catch (err: any) {
         console.warn(`[bond-app] Error closing HTTP server: ${err?.message || err}`);
@@ -276,6 +307,19 @@ export async function handleStart(
         console.warn(`[bond-app] Error stopping orchestrator: ${err?.message || err}`);
       }
       console.log('[bond-app] Orchestrator stopped cleanly.');
+      if (restartRequested) {
+        const dataDir = orchestratorInstance?.config?.dataDir
+          || overrides.dataDir
+          || process.env.BOND_APP_DATA_DIR
+          || path.join(os.homedir(), '.bond-app');
+        try {
+          relaunchFn(dataDir);
+        } catch (err: any) {
+          console.error(`[bond-app] Could not restart: ${err?.message || err}`);
+          resolve(1);
+          return;
+        }
+      }
       resolve(0);
     };
 
@@ -285,7 +329,13 @@ export async function handleStart(
     process.once('SIGINT', sigintHandler);
     process.once('SIGTERM', sigtermHandler);
 
-    bootstrapPromise = bootstrapFn(overrides);
+    const hooks: ServerHooks = {
+      onRestart: () => {
+        restartRequested = true;
+        void shutdown('restart request');
+      },
+    };
+    bootstrapPromise = bootstrapFn(overrides, hooks);
     bootstrapPromise
       .then(({ server, orchestrator }) => {
         serverInstance = server;

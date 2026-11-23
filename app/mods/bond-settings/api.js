@@ -64,6 +64,41 @@ export async function health() {
   return true;
 }
 
+/** Forget the cached token, so the next call reads its file again (Ajustes «Reconectar»). */
+export function resetToken() {
+  token = null;
+}
+
+/**
+ * Why the mods can or cannot talk to the orchestrator, for Ajustes: { state, detail }.
+ * state: "ok", "down" (no /health), "no-token" (no token file), "bad-token" (the file's
+ * token is not this orchestrator's: usually another --data-dir) or "error".
+ */
+export async function diagnose() {
+  try {
+    await health();
+  } catch {
+    return { state: "down", detail: `${CONFIG.api} no responde` };
+  }
+  token = null;
+  try {
+    await api("/setup");
+    return { state: "ok", detail: CONFIG.api };
+  } catch (e) {
+    const msg = String(e?.message ?? e);
+    if (msg.startsWith("no hay token")) return { state: "no-token", detail: msg };
+    if (/unauthorized|HTTP 401/i.test(msg)) {
+      return { state: "bad-token", detail: `el token de ${tokenPath()} no es el de este orquestador (¿arrancado con otro --data-dir?)` };
+    }
+    return { state: "error", detail: msg };
+  }
+}
+
+/** The command that starts this orchestrator (written by app:install), or a default. */
+export function startCommand() {
+  return Array.isArray(CONFIG.start) && CONFIG.start.length ? CONFIG.start : ["bond-app", "start"];
+}
+
 /** The API's base URL, for messages. */
 export function apiUrl() {
   return CONFIG.api;

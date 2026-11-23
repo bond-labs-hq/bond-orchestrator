@@ -10,7 +10,9 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   lanzar y cancelar runs, selección de tarjeta para enfocar la consola inferior de herdr-app
   con la sesión activa (`terminal.show`), crear tickets con historia enlazada (GitHub issue),
   diálogo de borrado con comprobación de integración de rama remota, contadores y filtros.
-  `bond-settings` es el panel plegable de Ajustes: panel «Configuración» (estado del setup,
+  `bond-settings` es el panel plegable de Ajustes: sección «Orquestador» (diagnóstico de la
+  conexión y «Reconectar», «Reiniciar orquestador» con `POST /api/v1/system/restart`, que
+  se relanza con el mismo comando y entorno, y «Arrancar orquestador» si no responde), panel «Configuración» (estado del setup,
   «Reabrir asistente»), credenciales de agentes, GitHub y «Rebuild», y la vista del asistente
   de primera configuración (`view: "wizard"`, W-P2).
   `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Ajustes,

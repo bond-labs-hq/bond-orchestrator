@@ -18,7 +18,13 @@ import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, isSetupAgent, SETUP_AGENTS, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
 
-export function createServer(orchestrator: Orchestrator): Server {
+/** What the server can ask of the process that runs it. */
+export interface ServerHooks {
+  /** Stop like Ctrl+C and start again with the same argv and environment (Ajustes «Reiniciar»). */
+  onRestart?: () => void;
+}
+
+export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}): Server {
   return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const sendJson = (statusCode: number, data: unknown) => {
       res.writeHead(statusCode, { 'Content-Type': 'application/json' });
@@ -826,6 +832,19 @@ export function createServer(orchestrator: Orchestrator): Server {
       // (non-empty string array) picks the agent list baked by runner/setup.sh. Optional
       // config_dir / credentials_file name paths inside the data dir (validated by the
       // builder; credentials must be 0600, and an image built with them is a local secret, D-A).
+      // «Reiniciar orquestador» (Ajustes): answer first, then the process stops like Ctrl+C
+      // and starts again with the same argv and environment (RUNNER_IMAGE, --data-dir...).
+      if (pathname === '/api/v1/system/restart' && method === 'POST') {
+        const onRestart = hooks.onRestart;
+        if (!onRestart) {
+          sendJson(501, { error: 'this orchestrator process cannot restart itself' });
+          return;
+        }
+        res.once('finish', () => setImmediate(onRestart));
+        sendJson(202, { restarting: true });
+        return;
+      }
+
       if (pathname === '/api/v1/system/rebuild' && method === 'POST') {
         let body: Record<string, unknown> = {};
         // Optional JSON body; readJson resolves {} on an empty body, and this keeps

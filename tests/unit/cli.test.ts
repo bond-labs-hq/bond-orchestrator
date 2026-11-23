@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { runCli, queryStatus, openHerdrApp, handleStart, checkHttpHealth } from '../../src/cli.ts';
+import { runCli, queryStatus, openHerdrApp, handleStart, checkHttpHealth, relaunchSelf } from '../../src/cli.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
@@ -360,6 +360,42 @@ exit 0
       assert.strictEqual(code, 0);
       assert.strictEqual(stoppedServer, true, 'server should have been closed');
       assert.strictEqual(stoppedOrchestrator, true, 'orchestrator should have been stopped');
+    });
+
+    it('restart hook: stops like Ctrl+C and relaunches with the data dir', async () => {
+      let stoppedServer = false;
+      let hooksSeen: any = null;
+      const relaunched: string[] = [];
+      const fakeBootstrap = async (_overrides: any, hooks: any) => {
+        hooksSeen = hooks;
+        return {
+          server: { close: (cb?: () => void) => { stoppedServer = true; cb?.(); } },
+          orchestrator: { config: { dataDir: '/tmp/restart-data' }, stop: async () => {} },
+          port: 3000,
+        };
+      };
+      const startPromise = handleStart([], fakeBootstrap, (dir) => { relaunched.push(dir); });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(hooksSeen?.onRestart, 'the server gets an onRestart hook');
+      hooksSeen.onRestart();
+      assert.strictEqual(await startPromise, 0);
+      assert.strictEqual(stoppedServer, true);
+      assert.deepStrictEqual(relaunched, ['/tmp/restart-data']);
+    });
+
+    it('relaunchSelf spawns the same command detached, logging to the data dir', () => {
+      const dir = path.join(tmpDir, 'relaunch-data');
+      const calls: any[] = [];
+      const fakeSpawn: any = (cmd: string, args: string[], opts: any) => {
+        calls.push({ cmd, args, opts });
+        return { pid: 4242, unref() {} };
+      };
+      assert.strictEqual(relaunchSelf(dir, fakeSpawn), 4242);
+      assert.strictEqual(calls[0].cmd, process.execPath);
+      assert.deepStrictEqual(calls[0].args, [...process.execArgv, ...process.argv.slice(1)]);
+      assert.strictEqual(calls[0].opts.detached, true);
+      assert.strictEqual(calls[0].opts.env, process.env);
+      assert.ok(fs.existsSync(path.join(dir, 'orchestrator.log')));
     });
 
     it('handles early SIGINT before bootstrap completes without crashing (L6)', async () => {

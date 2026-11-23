@@ -24,6 +24,14 @@
 
 ### Novedades
 
+- **Ajustes → «Orquestador»:** muestra por qué los mods no conectan: no responde, falta el
+  fichero del token o el token es de otro `--data-dir`. Tiene tres botones:
+  - «Reconectar» vuelve a leer el token.
+  - «Reiniciar orquestador» llama a `POST /api/v1/system/restart`: el orquestador se para
+    como con Ctrl+C y se relanza con el mismo comando y el mismo entorno. Su salida va a
+    `<data-dir>/orchestrator.log`.
+  - «Arrancar orquestador», si no responde, abre una pestaña con el comando que deja
+    `app:install` en `config.js`.
 - **Delegación por hc dentro del run (D-BB):** `ENV BOND_APP=1` en la imagen del runner y
   `-e BOND_APP=1` al crear el contenedor. Con bond 1.16.5 o posterior, los delegados son
   terminales de la máquina hc del run (`t2`, `t3`…), no paneles de Herdr clásico. Fuera de la
