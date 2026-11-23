@@ -279,6 +279,14 @@ export class Orchestrator {
    * Write each agent's stored credential into the container as runner (0600), under
    * `home` (the runner's HOME, or the hub agent's throwaway one; review M-1).
    */
+  /** Every agent with a stored credential (same user, same D7 regime). Runs inject all
+   * of them because an agent inside a run may delegate to another (bond team in-container). */
+  allConfiguredAgents(): string[] {
+    return this.settingsRepo.listSummaries()
+      .filter((s) => s.configured)
+      .map((s) => s.agent);
+  }
+
   async injectCredentials(containerName: string, agents: string[], home = '/home/runner'): Promise<string[]> {
     const written: string[] = [];
     const wanted = new Set(agents);
@@ -2265,7 +2273,11 @@ export class Orchestrator {
     }
     try {
       // Review M-1: the team's credentials go in only now, after the analysis.
-      await this.injectCredentials(run.container_name!, teamAgentsList);
+      // A team member may delegate to another configured agent in-container, so every
+      // configured credential goes in (same user, D7), not just the team's own agents.
+      await this.injectCredentials(run.container_name!, [
+        ...new Set([...teamAgentsList, ...this.allConfiguredAgents()]),
+      ]);
       if (!stillAnalyzing()) return current();
       const session = this.hubSessionOf(run);
       // Review L-2: a restart during the launch left the team open: keep it, do not relaunch.
@@ -2897,8 +2909,10 @@ fi
 
       // 5. Inject Agent credentials (D7, M7, L6). P5 review M-1: a hub run gets them only
       // when its team starts, after the analysis (the hub agent reads untrusted content).
+      // All configured credentials go into every run: the ticket's agent may delegate to
+      // another one inside the container (bond team panes), and they all belong to the user.
       if (ticket.mode !== 'hub') {
-        await this.injectCredentials(containerInfo.containerName, [ticket.agent]);
+        await this.injectCredentials(containerInfo.containerName, this.allConfiguredAgents());
       }
 
       assertQueued();

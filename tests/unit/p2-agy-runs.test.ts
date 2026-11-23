@@ -167,6 +167,26 @@ describe('P2: Inyección de la sesión agy y control de autenticación', () => {
     assert.ok(call.command.join(' ').includes('/home/runner/.gemini/antigravity-cli/antigravity-oauth-token'));
   });
 
+  it('(P2.5) allConfiguredAgents covers every stored credential and injection writes them all (in-run delegation)', async () => {
+    // agy session file (from P1 login) plus a pi credential stored via the wizard.
+    fs.writeFileSync(
+      path.join(tempDir, 'antigravity-oauth-token'),
+      JSON.stringify({ auth_method: 'oauth', id_token_email: 't@example.com', token: 'ya29.deleg' }),
+      { mode: 0o600 }
+    );
+    settingsRepo.setCredential('pi', JSON.stringify({ providers: { lan: { apiKey: 'k' } } }), 'lan');
+
+    const agents = orchestrator.allConfiguredAgents();
+    assert.ok(agents.includes('agy'), 'agy configured shows up');
+    assert.ok(agents.includes('pi'), 'pi configured shows up');
+
+    // A pi ticket that delegates to agy inside the run needs both files in the container.
+    const written = await orchestrator.injectCredentials('c-deleg', agents);
+    assert.strictEqual(written.length, 2);
+    assert.ok(written.some((p) => p.endsWith('antigravity-oauth-token')));
+    assert.ok(written.some((p) => p.endsWith('/.pi/agent/models.json')));
+  });
+
   it('(P2.2) launchRun blocks run before launch when agy has no stored session', async () => {
     const ticket = ticketRepo.create({
       title: 'Agy Task without login',
