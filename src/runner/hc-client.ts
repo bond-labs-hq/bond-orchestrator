@@ -309,6 +309,22 @@ export class HcClient {
   }
 
   /**
+   * P2: Print terminal screen and history (`hc read <address>`).
+   */
+  async readTerminal(address: string, lines = 100): Promise<string> {
+    try {
+      const { stdout } = await this.exec(this.bin, ['read', address, '--lines', String(lines)], {
+        env: process.env,
+        timeout: HC_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      return String(stdout);
+    } catch {
+      return '';
+    }
+  }
+
+  /**
    * Review M1: a missing agent binary or one that rejects its argv exits at once. Give the
    * program a moment, then fail the start if its terminal already finished.
    */

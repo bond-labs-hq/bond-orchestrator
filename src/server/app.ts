@@ -619,6 +619,62 @@ export function createServer(orchestrator: Orchestrator): Server {
           sendJson(200, summary);
           return;
         }
+        if (method === 'DELETE') {
+          orchestrator.settingsRepo.deleteCredential(agent);
+          const summary = orchestrator.settingsRepo.getSummary(agent);
+          sendJson(200, summary);
+          return;
+        }
+      }
+
+      // Agy OAuth login (P1)
+      if (pathname.startsWith('/api/v1/settings/agy/login')) {
+        const sub = pathname.slice('/api/v1/settings/agy/login'.length);
+        if (sub === '' || sub === '/status') {
+          if (method === 'GET') {
+            sendJson(200, orchestrator.agyLoginManager.getStatus());
+            return;
+          }
+          if (method === 'POST') {
+            const status = await orchestrator.agyLoginManager.start();
+            sendJson(200, status);
+            return;
+          }
+        }
+        if (sub === '/start' && method === 'POST') {
+          const status = await orchestrator.agyLoginManager.start();
+          sendJson(200, status);
+          return;
+        }
+        if (sub === '/url' && method === 'GET') {
+          const status = orchestrator.agyLoginManager.getStatus();
+          sendJson(200, { url: status.url ?? null });
+          return;
+        }
+        if (sub === '/code' && method === 'POST') {
+          const body = await readJson();
+          if (typeof body.code !== 'string' || !body.code.trim()) {
+            sendJson(400, { error: "'code' must be a non-empty string" });
+            return;
+          }
+          try {
+            const status = await orchestrator.agyLoginManager.submitCode(body.code.trim());
+            sendJson(200, status);
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
+          }
+          return;
+        }
+        if (sub === '/finish' && method === 'POST') {
+          const res = await orchestrator.agyLoginManager.finish();
+          sendJson(200, res);
+          return;
+        }
+        if ((sub === '/cancel' && method === 'POST') || (sub === '' && method === 'DELETE')) {
+          const status = await orchestrator.agyLoginManager.cancel();
+          sendJson(200, status);
+          return;
+        }
       }
 
       // D20: the GitHub credential for the runs' clones (the user's gh session). The API

@@ -28,6 +28,7 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
+import { AgyLoginManager, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
@@ -184,6 +185,7 @@ export class Orchestrator {
   private analysisNotes = new Map<string, string>();
   // P7: per-run local socket server for 'bond-app pr' channel
   private runServers = new Map<string, { server: http.Server; socketDir: string }>();
+  public agyLoginManager: AgyLoginManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -195,7 +197,8 @@ export class Orchestrator {
     // P2 criterion 7: injectable for tests; the real docker build is never run in unit/UI tests.
     rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void> = rebuildRunnerImageImpl,
     hcClient: HcClient = new HcClient(),
-    github: GitHubClient = new GitHubClient()
+    github: GitHubClient = new GitHubClient(),
+    agyLoginDriver?: AgyLoginDriver
   ) {
     this.github = github;
     this.rebuildImpl = rebuildImpl;
@@ -209,6 +212,14 @@ export class Orchestrator {
     this.watchdog = new Watchdog(runRepo, ticketRepo, config.watchdogIntervalMs);
     this.watchdog.setOrchestrator(this);
     this.costTracker = new CostTracker(runRepo, eventBus);
+    this.agyLoginManager = new AgyLoginManager({
+      runnerImage: config.runnerImage,
+      dataDir: config.dataDir,
+      driver: agyLoginDriver,
+    });
+    if (this.config.dataDir) {
+      this.settingsRepo.setDataDir(this.config.dataDir);
+    }
   }
 
   async start(): Promise<void> {
@@ -230,6 +241,7 @@ export class Orchestrator {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
+    await this.agyLoginManager.cancel();
     for (const [, s] of this.runServers.entries()) {
       try { s.server.close(); } catch {}
       try { fs.rmSync(s.socketDir, { recursive: true, force: true }); } catch {}
@@ -259,7 +271,7 @@ export class Orchestrator {
       case 'crush':
         return '/home/runner/.crush/config.json';
       case 'agy':
-        return '/home/runner/.gemini/antigravity-cli/config.json';
+        return '/home/runner/.gemini/antigravity-cli/antigravity-oauth-token';
     }
   }
 
@@ -806,6 +818,7 @@ export class Orchestrator {
         // The run transitions to 'finished'. Container and session stay alive.
         if (this.setState(r.id, 'running', 'finished', null, { finished_at: new Date().toISOString() })) {
           this.ticketRepo.updateStatus(r.ticket_id, 'finished');
+          await this.syncAgyTokenFromContainer(r);
         }
       } else {
         try {
@@ -840,6 +853,7 @@ export class Orchestrator {
 
       let isBlocked = false;
       let waitingAgentName: string | null = null;
+      let notSignedInBlocked = false;
 
       if (ticket.mode === 'hub') {
         if (ticket.team_engine === 'herdr') {
@@ -947,10 +961,20 @@ export class Orchestrator {
         try {
           const t = await this.hcClient.getTerminal(r.hc_terminal);
           if (t.state === 'live') {
-            const isWaiting = t.status === 'blocked' || ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0);
-            if (isWaiting) {
-              isBlocked = true;
-              waitingAgentName = ticket.agent || 'agente';
+            if (ticket.agent === 'agy') {
+              try {
+                const screen = await this.hcClient.readTerminal(r.hc_terminal);
+                if (screen.includes('You are currently not signed in')) {
+                  notSignedInBlocked = true;
+                }
+              } catch {}
+            }
+            if (!notSignedInBlocked) {
+              const isWaiting = t.status === 'blocked' || ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0);
+              if (isWaiting) {
+                isBlocked = true;
+                waitingAgentName = ticket.agent || 'agente';
+              }
             }
           }
         } catch {
@@ -960,6 +984,16 @@ export class Orchestrator {
 
       const latest = this.runRepo.get(r.id);
       if (!latest || (latest.state !== 'running' && latest.state !== 'waiting')) continue;
+
+      if (notSignedInBlocked) {
+        const reason = 'sin sesion agy: haz Login OAuth en Ajustes';
+        if (this.setState(r.id, latest.state, 'blocked', reason)) {
+          this.ticketRepo.updateStatus(r.ticket_id, 'blocked');
+          this.agentEvent(latest, 'agent.blocked', { reason });
+          transitioned.push(r.id);
+          continue;
+        }
+      }
 
       if (isBlocked) {
         const reason = `Esperando respuesta: ${waitingAgentName}`;
@@ -1365,7 +1399,41 @@ export class Orchestrator {
     this.ticketRepo.updateStatus(run.ticket_id, 'finished');
     const updated = this.runRepo.get(runId)!;
     this.agentEvent(updated, 'agent.finished', { manual: true });
+    await this.syncAgyTokenFromContainer(updated);
     return updated;
+  }
+
+  /**
+   * P2: After agy run finishes, re-read token from container and sync to dataDir if changed.
+   * Best-effort: catches and ignores all errors.
+   */
+  private async syncAgyTokenFromContainer(run: Run): Promise<void> {
+    try {
+      const ticket = this.ticketRepo.get(run.ticket_id);
+      if (!ticket) return;
+      const isAgy =
+        ticket.agent === 'agy' ||
+        (ticket.repos && ticket.repos.some((r: any) => teamAgentFor(ticket, r.name) === 'agy'));
+      if (!isAgy || !run.container_name) return;
+
+      const containerTokenPath = this.getAgentConfigPath('agy');
+      const execRes = await this.dockerClient.exec(run.container_name, ['cat', containerTokenPath], 'runner');
+      if (execRes.exitCode !== 0 || !execRes.stdout.trim()) return;
+
+      const newContent = execRes.stdout.trim();
+      try {
+        JSON.parse(newContent);
+      } catch {
+        return;
+      }
+
+      const currentCred = this.settingsRepo.getCredential('agy');
+      if (!currentCred || currentCred.config_json.trim() !== newContent) {
+        this.settingsRepo.setCredential('agy', newContent);
+      }
+    } catch {
+      // Best-effort without propagating errors
+    }
   }
 
   /**
@@ -2190,9 +2258,14 @@ export class Orchestrator {
     }
     // The hub covers the story: the team, one agent per repo, on the ticket's branch.
     const ticket = this.ticketRepo.get(run.ticket_id)!;
+    const teamAgentsList = analysis.repos.map((r) => teamAgentFor(ticket, r.name));
+    if (teamAgentsList.includes('agy') && !this.settingsRepo.getCredential('agy')) {
+      this.setState(runId, 'analyzing', 'blocked', 'sin sesion agy: haz Login OAuth en Ajustes');
+      return current();
+    }
     try {
       // Review M-1: the team's credentials go in only now, after the analysis.
-      await this.injectCredentials(run.container_name!, analysis.repos.map((r) => teamAgentFor(ticket, r.name)));
+      await this.injectCredentials(run.container_name!, teamAgentsList);
       if (!stillAnalyzing()) return current();
       const session = this.hubSessionOf(run);
       // Review L-2: a restart during the launch left the team open: keep it, do not relaunch.
@@ -2640,6 +2713,13 @@ export class Orchestrator {
       }
     }
 
+    // P2: Si el ticket usa agy y no hay token guardado, el run debe quedar BLOCKED antes de lanzar
+    if (ticket.agent === 'agy' && !this.settingsRepo.getCredential('agy')) {
+      this.setState(run.id, 'queued', 'blocked', 'sin sesion agy: haz Login OAuth en Ajustes');
+      this.startingRuns.delete(runId);
+      return this.runRepo.get(run.id)!;
+    }
+
     const assertQueued = () => {
       const current = this.runRepo.get(runId);
       if (!current || current.state !== 'queued') {
@@ -3027,6 +3107,9 @@ fi
     if (!isValidAgent(ticket.agent)) {
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
+    if (ticket.agent === 'agy') {
+      return ['agy', '--dangerously-skip-permissions', '-i', ...promptArgv];
+    }
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     const head = ticket.agent === 'pi' && model ? [ticket.agent, '--model', model] : [ticket.agent];
@@ -3184,6 +3267,9 @@ fi
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     if (ticket.agent === 'pi' && model) argv.push('--model', model);
+    if (ticket.agent === 'agy') {
+      argv.push('--dangerously-skip-permissions', '-i');
+    }
     argv.push(...promptArgv);
     return argv;
   }
@@ -3498,6 +3584,7 @@ fi
       validateTransition(run.state, targetState);
 
       // Teardown resources
+      await this.syncAgyTokenFromContainer(run);
       let teardownFailed = false;
       try {
         await this.teardownRunResources(runId, run.container_name);

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.6 — 2026-11-23
+
+### Novedades
+
+- **Login OAuth para agy**: flujo de autenticación Google OAuth OOB pilotado en contenedor efímero mediante tmux desde Ajustes (`bond-settings`).
+- **Custodia e inyección segura de credenciales de agy**: almacenamiento de `antigravity-oauth-token` (0600) en el directorio de datos del orquestador, e inyección en el contenedor vía stdin antes de arrancar. Sincronización automática de rotaciones del refresh token al terminar el run.
+- **Protección contra falta o caducidad de sesión**: detección de ausencia de token antes del lanzamiento y de mensajes `You are currently not signed in` durante la ejecución, marcando el run como `blocked` con aviso directo al usuario (`sin sesion agy: haz Login OAuth en Ajustes`).
+- **Ejecución desatendida de agy**: invocación mediante `bond tui --agent agy -- --dangerously-skip-permissions -i <prompt>`, con bypass de onboarding (`cache/onboarding.json`) y pre-configuración de carpetas de confianza (`trustedWorkspaces` en `settings.json`) en `runner/setup.sh`.
+
 ## v0.1.5 — 2026-11-20
 
 Incluido vía PR #1.

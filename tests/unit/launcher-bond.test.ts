@@ -186,6 +186,42 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
       assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', 'como usuario quiero X']);
     });
 
+    it('agy: bond tui inyecta --dangerously-skip-permissions e -i tras --', async () => {
+      const { orch } = makeOrchestrator();
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'agy', model: undefined, story: 'mi tarea agy' }));
+      assert.deepStrictEqual(argv, [
+        'bond',
+        'tui',
+        '--agent',
+        'agy',
+        '--',
+        '--dangerously-skip-permissions',
+        '-i',
+        'mi tarea agy',
+      ]);
+    });
+
+    it('agy con prompt con saltos de línea se colapsa a una línea con -i', async () => {
+      const { orch } = makeOrchestrator();
+      const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'agy', story: 'linea 1\nlinea 2' }));
+      assert.deepStrictEqual(argv, [
+        'bond',
+        'tui',
+        '--agent',
+        'agy',
+        '--',
+        '--dangerously-skip-permissions',
+        '-i',
+        'linea 1 linea 2',
+      ]);
+    });
+
+    it('agy fallback pelado: agy --dangerously-skip-permissions -i <prompt>', () => {
+      const { orch } = makeOrchestrator();
+      const argv = orch.bareAgentCommand(ticket({ agent: 'agy', story: 'tarea agy' }), ['tarea agy']);
+      assert.deepStrictEqual(argv, ['agy', '--dangerously-skip-permissions', '-i', 'tarea agy']);
+    });
+
     it('fallback pelado (agentCommandFor): ticket sin model y con default_model usa pi --model <default_model>', () => {
       const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
       const argv = orch.agentCommandFor(ticket({ model: undefined }));

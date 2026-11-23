@@ -350,6 +350,18 @@ install_bond() {
 }
 
 install_agy() {
+  # P2/P3: Hornear onboarding y trustedWorkspaces para evitar prompts interactivos iniciales
+  local agy_dir="$RUNNER_HOME/.gemini/antigravity-cli"
+  install -d -m 0700 "$agy_dir/cache"
+  printf '{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"onboardingComplete":true}\n' > "$agy_dir/cache/onboarding.json"
+  chmod 0644 "$agy_dir/cache/onboarding.json"
+
+  if [ ! -f "$agy_dir/settings.json" ]; then
+    printf '{\n  "trustedWorkspaces": [\n    "/workspace",\n    "/workspace/repo"\n  ]\n}\n' > "$agy_dir/settings.json"
+    chmod 0644 "$agy_dir/settings.json"
+  fi
+  chown_if_runner "$RUNNER_HOME/.gemini" "$agy_dir" "$agy_dir/cache" "$agy_dir/cache/onboarding.json" "$agy_dir/settings.json"
+
   if [ "$DRY_RUN" = "1" ]; then log "dry-run: instalaría agy (instalador oficial; sin pin de versión)"; return 0; fi
   local bindir=/usr/local/bin
   if [ -x "$bindir/agy" ]; then log "agy ya presente en $bindir/agy"; return 0; fi

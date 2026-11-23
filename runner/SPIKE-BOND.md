@@ -32,9 +32,13 @@ bond tui --agent pi -- "responde SOLO: hola"
 
 1. **Versión de bond**: la fijada en la imagen (`1.15.0`) **no tiene comando `tui`**.
    Existe desde `1.16.4` (package npm con scope `@jmanuelcorral/bond`). P4 sube el pin.
-2. **Fiar la carpeta en pi**: pi pregunta «Trust project folder?» la primera vez. Resuelto
+2. **Fiar la carpeta en pi y agy**: pi pregunta «Trust project folder?» la primera vez. Resuelto
    horneando/inyectando `~/.pi/agent/trust.json` con el workdir (`/workspace` ya está en
-   la imagen actual).
+   la imagen actual). En agy, la confianza de carpetas se persiste en
+   `~/.gemini/antigravity-cli/settings.json` bajo `"trustedWorkspaces": ["/workspace", "/workspace/repo"]`,
+   y el onboarding en `~/.gemini/antigravity-cli/cache/onboarding.json` con
+   `{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"onboardingComplete":true}`,
+   ambos horneados automáticamente por `runner/setup.sh` al instalar agy.
 3. **Repo con `.bond/bond.toml`**: llega **por git** con el clone del workdir. Si no lo
    tiene, bond ofrece `bond init` (interactivo) → el lanzador no debe usar bond en repos
    sin bond hasta que haya flag para eso.

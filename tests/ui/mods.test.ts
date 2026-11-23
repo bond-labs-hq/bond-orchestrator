@@ -372,6 +372,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'finish', overlay: 'o1', runId: 'r-run', title: 'Running one' }, 'finish', []],
       ['bond-board', { view: 'card-menu', overlay: 'o1', cardId: 't-run', card: { id: 't-run', title: 'Running one', canOpen: true, canShell: true, canDeliver: true, canCancel: true, canFinish: true, containerCommand: 'docker exec -it -u runner c bash' } }, 'card-menu', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
+      ['bond-settings', { view: 'agy-login', overlay: 'o1' }, 'agy-login', []],
       ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
       ['bond-settings', {}, 'github-stored-and-session',
         [['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],
@@ -897,6 +898,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const settings = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
     assert.match(settings, /exec\("gh", \["auth", "token", "--hostname", "github\.com"\]\)/);
     assert.match(settings, /\["gh", "auth", "login", "--web"\]/);
+    assert.match(settings, /cx\.write_to_clipboard\(text\)/, 'uses native write_to_clipboard');
     assert.ok(!/this\.[A-Za-z]+ = r\.stdout|console\.log|localStorage|setShared\([^)]*stdout/.test(settings), 'the token is not kept on the view, logged or stored');
   });
 

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   SUPPORTED_AGENTS,
   isValidAgent,
@@ -11,9 +13,43 @@ import {
 
 export class SettingsRepository {
   private db: DatabaseSync;
+  private dataDir?: string;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, dataDir?: string) {
     this.db = db;
+    this.dataDir = dataDir;
+  }
+
+  setDataDir(dataDir: string): void {
+    this.dataDir = dataDir;
+  }
+
+  private getAgySummary(): AgentCredentialSummary | null {
+    if (!this.dataDir || this.dataDir === ':memory:') return null;
+    const tokenPath = path.join(this.dataDir, 'antigravity-oauth-token');
+    try {
+      if (!fs.existsSync(tokenPath)) {
+        return {
+          agent: 'agy',
+          configured: false,
+        };
+      }
+      const stat = fs.statSync(tokenPath);
+      const content = fs.readFileSync(tokenPath, 'utf8');
+      const parsed = JSON.parse(content);
+      const email = typeof parsed?.id_token_email === 'string' ? parsed.id_token_email : undefined;
+      return {
+        agent: 'agy',
+        configured: true,
+        email,
+        updated_at: stat.mtime.toISOString(),
+      };
+    } catch {
+      return {
+        agent: 'agy',
+        configured: false,
+      };
+    }
   }
 
   setCredential(agent: string, configJson: string, provider?: string): AgentCredential {
@@ -32,6 +68,16 @@ export class SettingsRepository {
     `);
 
     stmt.run(agent, provider || null, configJson, now);
+
+    if (agent === 'agy' && this.dataDir && this.dataDir !== ':memory:') {
+      const tokenPath = path.join(this.dataDir, 'antigravity-oauth-token');
+      try {
+        fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(tokenPath, configJson, { mode: 0o600 });
+        fs.chmodSync(tokenPath, 0o600);
+      } catch {}
+    }
+
     return {
       agent,
       provider,
@@ -41,6 +87,20 @@ export class SettingsRepository {
   }
 
   getCredential(agent: string): AgentCredential | null {
+    if (agent === 'agy' && this.dataDir && this.dataDir !== ':memory:') {
+      const tokenPath = path.join(this.dataDir, 'antigravity-oauth-token');
+      try {
+        if (fs.existsSync(tokenPath)) {
+          const content = fs.readFileSync(tokenPath, 'utf8');
+          const stat = fs.statSync(tokenPath);
+          return {
+            agent: 'agy',
+            config_json: content,
+            updated_at: stat.mtime.toISOString(),
+          };
+        }
+      } catch {}
+    }
     const stmt = this.db.prepare('SELECT * FROM agent_credentials WHERE agent = ?');
     const row = stmt.get(agent) as unknown as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -53,6 +113,10 @@ export class SettingsRepository {
   }
 
   getSummary(agent: string): AgentCredentialSummary {
+    if (agent === 'agy' && this.dataDir && this.dataDir !== ':memory:') {
+      const agySummary = this.getAgySummary();
+      if (agySummary) return agySummary;
+    }
     const cred = this.getCredential(agent);
     return {
       agent,
@@ -63,6 +127,7 @@ export class SettingsRepository {
   }
 
   listSummaries(): AgentCredentialSummary[] {
+    const agySummary = this.dataDir && this.dataDir !== ':memory:' ? this.getAgySummary() : null;
     const stmt = this.db.prepare('SELECT agent, provider, updated_at FROM agent_credentials');
     const rows = stmt.all() as unknown as Array<Record<string, unknown>>;
     const configuredMap = new Map<string, { provider?: string; updated_at: string }>();
@@ -75,6 +140,9 @@ export class SettingsRepository {
     }
 
     return SUPPORTED_AGENTS.map((agent) => {
+      if (agent === 'agy' && agySummary) {
+        return agySummary;
+      }
       const info = configuredMap.get(agent);
       return {
         agent,
@@ -83,6 +151,19 @@ export class SettingsRepository {
         updated_at: info?.updated_at,
       };
     });
+  }
+
+  deleteCredential(agent: string): boolean {
+    if (agent === 'agy' && this.dataDir && this.dataDir !== ':memory:') {
+      const tokenPath = path.join(this.dataDir, 'antigravity-oauth-token');
+      try {
+        if (fs.existsSync(tokenPath)) {
+          fs.unlinkSync(tokenPath);
+        }
+      } catch {}
+    }
+    const res = this.db.prepare('DELETE FROM agent_credentials WHERE agent = ?').run(agent);
+    return res.changes > 0;
   }
 
   /** D20: store (or replace) the GitHub credential taken from the user's gh session. */

@@ -34,6 +34,24 @@ hay credencial y su login). Lanzar un run no pide token: usa ese, que llega al c
 por stdin. Sin credencial, el lanzamiento se rechaza y el diálogo lo dice. Si gh no tiene
 sesión, «Iniciar sesión» abre una pestaña con `gh auth login --web`.
 
+**Login agy (OAuth):** en Ajustes, la fila agy ofrece «Login OAuth…». El orquestador arranca
+un contenedor efímero con la imagen runner y pilota la TUI de `agy` mediante tmux para obtener
+la URL de autenticación Google OAuth (flujo OOB). El usuario abre la URL en su navegador,
+autoriza la cuenta y pega el código de verificación en el diálogo de `bond-settings`.
+Al completar, el orquestador captura `~/.gemini/antigravity-cli/antigravity-oauth-token`
+y lo almacena con permisos 0600 en el directorio de datos (`data/agents/agy/antigravity-oauth-token`),
+asociándolo al email (`id_token_email`). El token nunca se expone por la API ni se incluye en logs.
+Al arrancar un run con agente `agy`, el orquestador inyecta la sesión por stdin (0600, usuario `runner`)
+antes de lanzar el agente; si no hay sesión configurada, el run queda en estado **Blocked**
+con el aviso `sin sesion agy: haz Login OAuth en Ajustes`.
+Durante la ejecución, si el token caduca o la sesión queda invalidada, `agy` muestra
+`You are currently not signed in`: el supervisor de espera (`checkAgentWaiting`) detecta el mensaje
+y pasa el run a **Blocked** advirtiendo de la caducidad. Al finalizar el run con éxito o entrega,
+el orquestador re-lee el token del contenedor para sincronizar de forma transparente rotaciones
+del refresh token. Además, la imagen del runner pre-hornea `cache/onboarding.json` y la confianza
+de directorios en `settings.json` (`trustedWorkspaces: ["/workspace", "/workspace/repo"]`), invocando
+a `agy` de forma no interactiva con `--dangerously-skip-permissions -i <prompt>`.
+
 **Estado de configuración (W-P1, wizard):** `GET /api/v1/setup` responde el agregado
 `{ complete, setup_done, agents_selected, agents: [{agent, configured}], github:
 {configured, login}, image: {present, agents?}, suggestions_model }`: la selección de

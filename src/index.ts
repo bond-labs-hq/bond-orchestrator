@@ -16,7 +16,7 @@ export async function bootstrap(configOverrides = {}) {
   const ticketRepo = new TicketRepository(db);
   const runRepo = new RunRepository(db);
   const eventRepo = new EventRepository(db);
-  const settingsRepo = new SettingsRepository(db);
+  const settingsRepo = new SettingsRepository(db, config.dataDir);
   const eventBus = new EventBus(eventRepo);
   const dockerClient = new DockerClient();
 
