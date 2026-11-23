@@ -133,9 +133,8 @@ export class DockerClient {
     });
   }
 
-  async createAndStartContainer(options: ContainerStartOptions): Promise<ContainerInfo> {
+  buildRunArgs(options: ContainerStartOptions, network: string): string[] {
     const containerName = `bond-app-${options.runId}`;
-    const network = options.network || (await this.createNetwork(options.runId, options.instanceId));
 
     const args: string[] = [
       'run',
@@ -157,7 +156,8 @@ export class DockerClient {
     // P3 (D19): no published ports. The host reaches the container only with docker exec
     // (hc machine --via). --init reaps the processes docker exec sessions leave behind.
     // P7 (Ampliación): BOND_TEAM_NO_TABLE=1 disables bond team's live table.
-    args.push('--network', network, '--init', '-e', 'BOND_TEAM_NO_TABLE=1');
+    // P3 (D-BB): BOND_APP=1 selects hc transport in bond; passed defensively for older runner images.
+    args.push('--network', network, '--init', '-e', 'BOND_TEAM_NO_TABLE=1', '-e', 'BOND_APP=1');
 
     // Security options: criterion 12
     if (options.securityProfile !== false) {
@@ -191,6 +191,15 @@ export class DockerClient {
 
     // Image
     args.push(options.image);
+
+    return args;
+  }
+
+  async createAndStartContainer(options: ContainerStartOptions): Promise<ContainerInfo> {
+    const containerName = `bond-app-${options.runId}`;
+    const network = options.network || (await this.createNetwork(options.runId, options.instanceId));
+
+    const args = this.buildRunArgs(options, network);
 
     const { stdout } = await execFileAsync('docker', args);
     const containerId = stdout.trim();
