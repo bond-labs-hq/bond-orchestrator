@@ -1454,59 +1454,12 @@ describe('bond-agents solo agentes y purga de espejados (plan bond-app-agentes-m
     assert.deepStrictEqual(sections[0].rows.map((r: { repo: string }) => r.repo), ['orquestador', 'api', 'x']);
   });
 
-  it('C8: purga los espejados de runs terminados, de otros runs y de terminales muertas o no-agente', () => {
-    const mirrored = new Map<string, string | null>([
-      ['bond-run-r1/t3', 'r1'], // vivo y agente: se queda
-      ['bond-run-r1/t4', 'r1'], // muerto (no está en la lista viva)
-      ['bond-run-r1/t2', 'r1'], // npm espejado antes de P2: no es agente
-      ['bond-run-r0/t2', 'r0'], // run terminado
-      ['bond-run-r9/t2', 'r9'], // otro run vivo no seleccionado
-    ]);
-    const res = agentsModel.planMirrorPurge(mirrored, {
-      currentRunId: 'r1',
-      liveRunIds: ['r1', 'r9'],
-      liveAgentAddrs: ['bond-run-r1/t1', 'bond-run-r1/t3'],
-    });
-    assert.deepStrictEqual(res.park.sort(), ['bond-run-r0/t2', 'bond-run-r1/t2', 'bond-run-r1/t4', 'bond-run-r9/t2']);
-    assert.deepStrictEqual(res.keep, [['bond-run-r1/t3', 'r1']]);
-  });
-
-  it('C8: tras una recarga (mapa persistido como objeto) aparca lo espejado si ya no hay run vivo; idempotente', () => {
-    const persisted = { 'bond-run-r0/t2': 'r0', 'bond-run-r0/t3': 'r0' };
-    const none = agentsModel.planMirrorPurge(persisted, { currentRunId: null, liveRunIds: [] });
-    assert.deepStrictEqual(none.park.sort(), ['bond-run-r0/t2', 'bond-run-r0/t3']);
-    assert.deepStrictEqual(none.keep, []);
-    const again = agentsModel.planMirrorPurge({}, { currentRunId: null, liveRunIds: [] });
-    assert.deepStrictEqual(again, { park: [], keep: [] }, 'segunda pasada sin acciones');
-  });
-
-  it('C8: si /terminals no respondió (liveAgentAddrs null) no aparca por vivacidad', () => {
-    const res = agentsModel.planMirrorPurge({ 'bond-run-r1/t3': 'r1' }, { currentRunId: 'r1', liveRunIds: ['r1'], liveAgentAddrs: null });
-    assert.deepStrictEqual(res.park, []);
-  });
-
-  it('C8: nunca aparca panes vivos del usuario que el mod no espejó (salvo bloque en PANELES)', () => {
-    const live = ['bond-run-r1/t1', 'bond-run-r1/t2', 'bond-run-r1/t3'];
-    const agents = ['bond-run-r1/t1', 'bond-run-r1/t3'];
-    // pestañas: t2 (npm, abierto por el usuario) vivo y no espejado → no; t5 muerto → sí; t6 espejado → sí
-    assert.deepStrictEqual(
-      agentsModel.filterParkable(['bond-run-r1/t2', 'bond-run-r1/t5', 'bond-run-r1/t6'], { mode: 'pestañas', mirrored: new Map([['bond-run-r1/t6', 'r1']]), liveAddrs: live, liveAgentAddrs: agents }),
-      ['bond-run-r1/t5', 'bond-run-r1/t6'],
-    );
-    // paneles: el agente t3 tiene bloque → se aparca su pestaña; npm t2 sigue sin tocarse
-    assert.deepStrictEqual(
-      agentsModel.filterParkable(['bond-run-r1/t2', 'bond-run-r1/t3'], { mode: 'paneles', mirrored: [], liveAddrs: live, liveAgentAddrs: agents }),
-      ['bond-run-r1/t3'],
-    );
-  });
-
-  it('C8: main.js persiste autoMirror en shared y reconcileView usa la purga y el filtro de agentes', () => {
-    assert.match(agentsMainSrc, /const MIRROR_KEY = "bond\.agents\.mirrored"/);
-    assert.match(agentsMainSrc, /this\.autoMirror = this\.loadMirror\(\)/, 'se recupera de shared al iniciar');
-    assert.match(agentsMainSrc, /setShared\(MIRROR_KEY, next\)/, 'se guarda en shared');
-    assert.match(agentsMainSrc, /planMirrorPurge\(this\.autoMirror/, 'purga en reconcileView');
-    assert.match(agentsMainSrc, /planViewActions\(mode, agentTerms, keptAddrs\)/, 'PANELES/PESTAÑAS solo con agentes (C7)');
-    assert.match(agentsMainSrc, /filterParkable\(plan\.park/, 'protege panes del usuario');
+  it('E3 (sustituye C8): main.js reconcilia deseado-contra-real con planTabs, sin autoMirror', () => {
+    assert.ok(!agentsMainSrc.includes('autoMirror'), 'sin memoria propia de espejados');
+    assert.ok(!agentsMainSrc.includes('bond.agents.mirrored'));
+    assert.match(agentsMainSrc, /planTabs\(\{ machine, agentAddrs, paneTerminals, hidden, canKeep: Boolean\(space\?\.active\) \}\)/, 'solo keep con el espacio del run a la vista');
+    assert.match(agentsMainSrc, /initTabToClose\(space, panes\(\) \?\? \[\], machine\)/, 'cierra la pestaña bond-init');
+    assert.match(agentsMainSrc, /this\.syncHidden\(machine,/, 'olvida ocultos muertos');
   });
 
   it('C7: el panel renderizado no muestra la fila npm y cuenta «2 activos»', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -1539,5 +1492,85 @@ describe('bond-agents solo agentes y purga de espejados (plan bond-app-agentes-m
     assert.ok(spec.includes('text "2 activos"'), '2 activos');
     assert.ok(spec.includes('antigravity'), 'delegado antigravity listado');
     assert.ok(!/agent-row-npm/.test(spec), 'sin fila npm');
+  });
+});
+
+describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar (plan bond-app-pestanas-paneles P1)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let m: any;
+  before(async () => {
+    m = await import(path.join(modsDir, 'bond-agents', 'model.js'));
+  });
+  const M = 'bond-run-r1';
+
+  it('machineOf / runMachine / orderLeaderFirst', () => {
+    assert.strictEqual(m.machineOf('bond-run-r1/t3'), 'bond-run-r1');
+    assert.strictEqual(m.machineOf('t3'), null);
+    assert.strictEqual(m.runMachine({ hc_machine: 'x' }), 'x');
+    assert.strictEqual(m.runMachine({ hc_terminal: 'y/t1' }), 'y');
+    assert.deepStrictEqual(m.orderLeaderFirst([`${M}/t10`, `${M}/t2`, `${M}/t1`, `${M}/t2`]), [`${M}/t1`, `${M}/t2`, `${M}/t10`]);
+  });
+
+  const cases: Array<[string, Record<string, unknown>, { keep: string[]; park: string[] }]> = [
+    ['espacio a la vista y nada abierto: orquestador primero y luego delegados',
+      { agentAddrs: [`${M}/t3`, `${M}/t1`], paneTerminals: [], hidden: [], canKeep: true },
+      { keep: [`${M}/t1`, `${M}/t3`], park: [] }],
+    ['ya abiertos: idempotente',
+      { agentAddrs: [`${M}/t1`, `${M}/t3`], paneTerminals: [`${M}/t1`, `${M}/t3`], hidden: [], canKeep: true },
+      { keep: [], park: [] }],
+    ['vuelta de PANELES (todo aparcado): vuelve también el orquestador',
+      { agentAddrs: [`${M}/t1`, `${M}/t2`], paneTerminals: [], hidden: [], canKeep: true },
+      { keep: [`${M}/t1`, `${M}/t2`], park: [] }],
+    ['pestaña cerrada o aparcada fuera del panel: se repone (sin memoria que lo impida)',
+      { agentAddrs: [`${M}/t1`, `${M}/t2`], paneTerminals: [`${M}/t1`], hidden: [], canKeep: true },
+      { keep: [`${M}/t2`], park: [] }],
+    ['oculto: no se repone y, si tiene pane, se aparca',
+      { agentAddrs: [`${M}/t1`, `${M}/t2`, `${M}/t3`], paneTerminals: [`${M}/t1`, `${M}/t3`], hidden: [`${M}/t2`, `${M}/t3`], canKeep: true },
+      { keep: [], park: [`${M}/t3`] }],
+    ['otro espacio a la vista: no se intenta keep (fallaría en otra máquina)',
+      { agentAddrs: [`${M}/t1`], paneTerminals: [], hidden: [], canKeep: false },
+      { keep: [], park: [] }],
+    ['nunca toca terminales de otras máquinas ni shells que no son agente',
+      { agentAddrs: [`${M}/t1`, 'bond-run-r9/t2'], paneTerminals: [`${M}/t1`, `${M}/t4`, 'bond-run-r9/t2'], hidden: ['bond-run-r9/t2'], canKeep: true },
+      { keep: [], park: [] }],
+  ];
+  for (const [name, input, want] of cases) {
+    it(`planTabs: ${name}`, () => {
+      assert.deepStrictEqual(m.planTabs({ machine: M, ...input }), want);
+    });
+  }
+
+  it('planTabs sin máquina no hace nada', () => {
+    assert.deepStrictEqual(m.planTabs({ machine: null, agentAddrs: ['a/t1'], canKeep: true }), { keep: [], park: [] });
+  });
+
+  it('pruneHidden olvida solo los muertos de esa máquina; readHidden ignora basura', () => {
+    assert.deepStrictEqual(m.pruneHidden([`${M}/t2`, `${M}/t5`, 'otra/t2'], M, [`${M}/t1`, `${M}/t2`]), [`${M}/t2`, 'otra/t2']);
+    assert.deepStrictEqual([...m.readHidden({ a: 1 })], []);
+    assert.deepStrictEqual([...m.readHidden(['x/t1', 3, ''])], ['x/t1']);
+  });
+
+  it('initTabToClose: cierra bond-init solo cuando el orquestador ya tiene otra pestaña en ese espacio', () => {
+    const space = { machine: M, tabs: [{ id: 'tbI', name: m.INIT_TAB }, { id: 'tbA', name: 'agent' }] };
+    assert.strictEqual(m.initTabToClose(space, [{ tab: 'tbI', terminal: `${M}/t3` }], M), null, 'aún no hay orquestador');
+    assert.strictEqual(m.initTabToClose(space, [{ tab: 'tbI', terminal: `${M}/t3` }, { tab: 'tbA', terminal: `${M}/t1` }], M), 'tbI');
+    assert.strictEqual(m.initTabToClose({ machine: M, tabs: [{ id: 'tbA', name: 'agent' }] }, [{ tab: 'tbA', terminal: `${M}/t1` }], M), null, 'sin bond-init');
+    assert.strictEqual(m.initTabToClose({ ...space, machine: 'otra' }, [{ tab: 'tbA', terminal: `${M}/t1` }], M), null, 'otro espacio');
+  });
+
+  it('bond-board abre el espacio del run vivo (space.new con su máquina y bond-init), sin terminal.show encima de otra pestaña', () => {
+    const board = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
+    assert.match(board, /run\("space\.new", \{ machine: card\.run\.hc_machine, name: card\.title \|\| card\.id, tab: "bond-init" \}\)/);
+    assert.match(fs.readFileSync(path.join(modsDir, 'bond-agents', 'model.js'), 'utf8'), /export const INIT_TAB = "bond-init"/);
+  });
+
+  it('bond-tabs: la × de una pestaña de run oculta (terminal.park) y nunca cierra (tab.close mataría al agente)', () => {
+    const tabs = fs.readFileSync(path.join(modsDir, 'bond-tabs', 'main.js'), 'utf8');
+    assert.match(tabs, /const HIDDEN_KEY = "bond\.agents\.hidden"/);
+    assert.match(tabs, /\.when\(c\.active && isRun, \(el\) =>[\s\S]*?hideTab\(c\.id\)/);
+    assert.match(tabs, /run\("terminal\.park", \{ terminal: a \}\)/);
+    const agentsSrc = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
+    assert.match(agentsSrc, /hideAgent\(row\)/, 'Ocultar en la fila');
+    assert.match(agentsSrc, /this\.showRunSpace\(machineOf\(addr\)/, 'Sincronizar muestra el espacio del run antes del keep');
   });
 });

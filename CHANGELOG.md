@@ -2,6 +2,20 @@
 
 ## Sin publicar
 
+### Arreglos
+
+- **Cada run vivo en su espacio:** pulsar la tarjeta abre el espacio de la máquina del run,
+  con el orquestador como primera pestaña. Antes, la terminal se ponía encima de la pestaña
+  que estuviera abierta (a veces una shell del host).
+- **PESTAÑAS fiable:** el panel Agentes compara en cada refresco lo que debería verse con lo
+  que se ve. Volver de PANELES recupera también el orquestador, y una pestaña aparcada o
+  perdida se repone. Se elimina la memoria de espejados (`bond.agents.mirrored`).
+- **Ocultar sin matar:** la × de una pestaña de run y «Ocultar» en la fila del agente lo
+  aparcan; solo vuelve con «Sincronizar Terminal».
+- **Agente cerrado:** si el agente del run sale con un código distinto de 0 (por ejemplo,
+  porque se cerró su pestaña en herdr-app), el run pasa a Waiting con aviso en vez de fallar
+  y destruir el contenedor; un mensaje lo relanza.
+
 ### Novedades
 
 - **Delegación por hc dentro del run (D-BB):** `ENV BOND_APP=1` en la imagen del runner y

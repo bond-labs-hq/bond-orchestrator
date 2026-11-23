@@ -627,6 +627,13 @@ export default class BondBoard extends View {
       try {
         run("space.select", { id: sp.id });
       } catch {}
+    } else if (card.run?.hc_machine && ["running", "waiting", "verifying", "blocked", "analyzing"].includes(String(card.run.state))) {
+      // E1 (plan bond-app-pestanas-paneles): the run gets its own space on its machine,
+      // never a terminal.show over whatever tab was open. space.new brings a shell in the
+      // "bond-init" tab; bond-agents gives the orchestrator its own tab and closes that one.
+      try {
+        run("space.new", { machine: card.run.hc_machine, name: card.title || card.id, tab: "bond-init" });
+      } catch {}
     } else if (card.terminal) {
       try {
         run("terminal.show", { terminal: card.terminal });

@@ -3,10 +3,10 @@
 // fetched from GET /api/v1/runs/:id/team-status within the container.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, shared, setShared, readTextFile, writeTextFile, appHome, panes } from "herdr";
+import { theme, run, shared, setShared, readTextFile, writeTextFile, appHome, panes, spaces } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, planMirrorPurge, filterParkable } from "./model.js";
+import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, HIDDEN_KEY, INIT_TAB, machineOf, runMachine, readHidden, pruneHidden, planTabs, initTabToClose } from "./model.js";
 
 // Shared flag for per-run panel mode: { runId: true }. "Paneles" shows the run's
 // live terminals as layout blocks (max 4) rewritten into the layout file; the
@@ -14,9 +14,6 @@ import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATE
 const PANELS_KEY = "bond.agents.panels";
 const MAX_PANELS = 4;
 const RUNTERM_ID = "bond-runterm";
-// C8: terminals the mod mirrored (terminal.keep), { addr: runId }, kept in shared so a
-// reload of the mod still knows what it mirrored and can park it.
-const MIRROR_KEY = "bond.agents.mirrored";
 
 /**
  * Pure decision function for the Agents panel view modes (PESTAÑAS vs PANELES).
@@ -96,8 +93,6 @@ export default class BondAgents extends View {
     this.tickets = [];
     this.teamStatusByRun = {};
     this.terminalsByRun = {};
-    // Delegates already mirrored into the window as panes (terminal.keep).
-    this.autoMirror = this.loadMirror(); // addr -> runId of terminals kept as tabs (C8: persisted)
     this.loadError = null;
     this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;
     this.selectedTicketId = shared(SELECTED_TICKET_KEY) ?? null;
@@ -173,112 +168,61 @@ export default class BondAgents extends View {
     });
   }
 
-  loadMirror() {
-    const saved = shared(MIRROR_KEY);
-    const map = new Map();
-    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
-      for (const [addr, rid] of Object.entries(saved)) {
-        if (addr) map.set(addr, typeof rid === "string" ? rid : null);
-      }
-    }
-    return map;
-  }
-
-  /** Persist autoMirror in shared (C8), only when it changed: setShared re-renders every mod. */
-  saveMirror() {
-    const next = Object.fromEntries([...this.autoMirror].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-    const prev = shared(MIRROR_KEY);
-    if (JSON.stringify(prev ?? {}) !== JSON.stringify(next)) setShared(MIRROR_KEY, next);
-  }
-
   isRunLive(run) {
     if (!run || typeof run !== "object") return false;
     const state = String(run.state || "").toLowerCase();
     return ["running", "waiting", "verifying", "blocked", "analyzing"].includes(state);
   }
 
-  getRunKeptAddresses(run, liveTerms) {
-    const kept = new Set();
-    const prefixes = new Set();
-    if (run?.hc_machine) prefixes.add(run.hc_machine);
-    if (run?.hc_terminal && run.hc_terminal.includes("/")) {
-      prefixes.add(run.hc_terminal.split("/")[0]);
-    }
-    if (run?.id) {
-      prefixes.add(`bond-${run.id}`);
-      prefixes.add(`bond-app-${run.id}`);
-    }
-    for (const t of liveTerms ?? []) {
-      const addr = typeof t === "string" ? t : t?.address;
-      if (addr && addr.includes("/")) {
-        prefixes.add(addr.split("/")[0]);
-      }
-    }
-
-    try {
-      const allPanes = panes() ?? [];
-      for (const p of allPanes) {
-        const term = p?.terminal;
-        if (!term || typeof term !== "string") continue;
-        for (const pref of prefixes) {
-          if (term === pref || term.startsWith(`${pref}/`)) {
-            kept.add(term);
-            break;
-          }
-        }
-      }
-    } catch {}
-
-    for (const [addr, rid] of this.autoMirror) {
-      if (rid === run?.id) {
-        kept.add(addr);
-      } else if (!rid && prefixes.size > 0) {
-        for (const pref of prefixes) {
-          if (addr.startsWith(`${pref}/`)) {
-            kept.add(addr);
-            break;
-          }
-        }
-      }
-    }
-
-    return kept;
+  selectedRun() {
+    return this.selectedRunId
+      ? this.runs.find((r) => r.id === this.selectedRunId)
+      : (this.selectedTicketId ? this.runs.find((r) => r.ticket_id === this.selectedTicketId) : null);
   }
 
+  runTitle(run) {
+    const ticket = this.tickets.find((t) => t.id === run?.ticket_id);
+    return String(ticket?.title || run?.id || "run");
+  }
+
+  /** E4: the hidden list, with the dead terminals of `machine` forgotten (saved if it changed). */
+  syncHidden(machine, liveAddrs) {
+    const current = shared(HIDDEN_KEY);
+    const next = pruneHidden(readHidden(current), machine, liveAddrs);
+    if (JSON.stringify([...readHidden(current)].sort()) !== JSON.stringify(next)) setShared(HIDDEN_KEY, next);
+    return new Set(next);
+  }
+
+  setHidden(addr, hide) {
+    const set = readHidden(shared(HIDDEN_KEY));
+    if (hide === set.has(addr)) return;
+    if (hide) set.add(addr);
+    else set.delete(addr);
+    setShared(HIDDEN_KEY, [...set].sort());
+  }
+
+  /** E1: show the run's space (its machine's), making it when missing. space.new brings a
+   *  shell in an INIT_TAB tab that the reconciler closes once the orchestrator has its own. */
+  showRunSpace(machine, title) {
+    if (!machine) return;
+    const sp = (spaces() ?? []).find((s) => s.machine === machine);
+    if (sp) {
+      if (!sp.active) run("space.select", { id: sp.id });
+    } else {
+      run("space.new", { machine, name: title, tab: INIT_TAB });
+    }
+  }
+
+  /**
+   * One reconciler, run on every refresh (C1, E3): the desired view (the run's live agents,
+   * its mode, the hidden list) against what really shows (panes() of the run's machine).
+   */
   async reconcileView() {
     try {
-      const targetRun = this.selectedRunId
-        ? this.runs.find((r) => r.id === this.selectedRunId)
-        : (this.selectedTicketId ? this.runs.find((r) => r.ticket_id === this.selectedTicketId) : null);
-
-      const isLive = this.isRunLive(targetRun);
+      const targetRun = this.selectedRun();
       // The selected run's terminals are known only if /terminals answered this refresh.
       const termsKnown = Boolean(targetRun && Array.isArray(this.terminalsByRun[targetRun.id]));
-      const rawTerms = termsKnown ? this.terminalsByRun[targetRun.id] : [];
-      const liveTerms = rawTerms.filter((t) => {
-        if (t.exit_code !== null && t.exit_code !== undefined) return false;
-        if (t.state && t.state !== "live") return false;
-        return true;
-      });
-      // C7: only coding agents are mirrored as tabs or blocks; dev servers/shells are not.
-      const agentTerms = liveTerms.filter(isAgentTerminal);
-
-      // C8: park mirrors of other runs, of runs no longer live, and of dead or non-agent
-      // terminals — including ones mirrored before a reload of the mod (persisted).
-      const purge = planMirrorPurge(this.autoMirror, {
-        currentRunId: targetRun?.id ?? null,
-        liveRunIds: this.runs.filter((r) => this.isRunLive(r)).map((r) => r.id),
-        liveAgentAddrs: termsKnown ? agentTerms.map((t) => t.address) : null,
-      });
-      for (const addr of purge.park) {
-        this.autoMirror.delete(addr);
-        try {
-          run("terminal.park", { terminal: addr });
-        } catch {}
-      }
-      this.saveMirror();
-
-      if (!targetRun || !isLive) {
+      if (!targetRun || !this.isRunLive(targetRun)) {
         // Run not live or no run: layout must be clean and identical to installed (C5)
         await this.applyPanelLayout([]);
         return;
@@ -286,62 +230,84 @@ export default class BondAgents extends View {
       // /terminals failed this refresh: leave tabs and layout as they are (no churn).
       if (!termsKnown) return;
 
-      const keptAddrs = this.getRunKeptAddresses(targetRun, liveTerms);
-      const mode = this.isPanels(targetRun.id) ? "paneles" : "pestañas";
-      const plan = planViewActions(mode, agentTerms, keptAddrs);
-      // C8: never park a live pane the mod did not mirror unless PANELES gives it a block.
-      const park = filterParkable(plan.park, {
-        mode,
-        mirrored: this.autoMirror,
-        liveAddrs: liveTerms.map((t) => t.address),
-        liveAgentAddrs: agentTerms.map((t) => t.address),
+      const liveTerms = this.terminalsByRun[targetRun.id].filter((t) => {
+        if (t.exit_code !== null && t.exit_code !== undefined) return false;
+        if (t.state && t.state !== "live") return false;
+        return true;
       });
+      // C7: only coding agents are shown as tabs or blocks; dev servers/shells are not.
+      const agentAddrs = liveTerms.filter(isAgentTerminal).map((t) => t.address);
+      const machine = runMachine(targetRun);
+      const space = (spaces() ?? []).find((s) => s.machine === machine) ?? null;
+      const paneTerminals = (panes() ?? []).map((p) => p?.terminal).filter((a) => a && machineOf(a) === machine);
+      const hidden = this.syncHidden(machine, liveTerms.map((t) => t.address));
 
-      // Park actions (C3, C5)
-      for (const addr of park) {
-        this.autoMirror.delete(addr);
+      if (this.isPanels(targetRun.id)) {
+        // PANELES until P2 (native splits): the run's agent tabs give way to layout blocks.
+        const plan = planViewActions("paneles", agentAddrs, paneTerminals.filter((a) => agentAddrs.includes(a)));
+        for (const addr of plan.park) {
+          try {
+            run("terminal.park", { terminal: addr });
+          } catch {}
+        }
+        await this.applyPanelLayout(plan.panels);
+        return;
+      }
+
+      await this.applyPanelLayout([]);
+      const plan = planTabs({ machine, agentAddrs, paneTerminals, hidden, canKeep: Boolean(space?.active) });
+      for (const addr of plan.park) {
         try {
           run("terminal.park", { terminal: addr });
         } catch {}
       }
-
-      // Keep actions (C2)
       for (const addr of plan.keep) {
-        this.autoMirror.set(addr, targetRun.id);
         try {
           run("terminal.keep", { terminal: addr, place: "tab" });
         } catch {}
       }
-      this.saveMirror();
-
-      // Layout panel sync (C2, C3, C5, C6)
-      await this.applyPanelLayout(plan.panels);
+      const init = initTabToClose(space, panes() ?? [], machine);
+      if (init) {
+        try {
+          run("tab.close", { id: init });
+        } catch {}
+      }
     } catch {}
   }
 
+  /** «Sincronizar Terminal»: un-hide the agent and bring it to the front, giving it a tab
+   *  in its run's space when it has no pane (E4). terminal.keep only lands in the shown
+   *  space of its own machine, so that space is shown first. */
   focusAgent(row) {
     if (!row.pane) return;
     const addr = String(row.pane);
     try {
-      if (addr.includes("/")) {
-        const runId = this.selectedRunId;
-        if (this.isPanels(runId)) {
-          // PANELES: pane.focus of the layout block (C4)
-          run("pane.focus", { terminal: addr });
-        } else {
-          // PESTAÑAS: terminal.keep as tab + pane.focus, without peek (C4)
-          try {
-            run("terminal.keep", { terminal: addr, place: "tab" });
-            if (runId) {
-              this.autoMirror.set(addr, runId);
-              this.saveMirror();
-            }
-          } catch {}
-          run("pane.focus", { terminal: addr });
-        }
-      } else {
+      if (!addr.includes("/")) {
         run("pane.focus", { pane: addr });
+        return;
       }
+      this.setHidden(addr, false);
+      if (this.isPanels(this.selectedRunId)) {
+        // PANELES: pane.focus of the layout block (C4)
+        run("pane.focus", { terminal: addr });
+        return;
+      }
+      const hasPane = (panes() ?? []).some((p) => p?.terminal === addr);
+      if (!hasPane) {
+        this.showRunSpace(machineOf(addr), this.runTitle(this.selectedRun()));
+        run("terminal.keep", { terminal: addr, place: "tab" });
+      }
+      run("pane.focus", { terminal: addr });
+    } catch {}
+  }
+
+  /** «Ocultar» (E4): the pane goes, the agent keeps running; back only with «Sincronizar». */
+  hideAgent(row) {
+    const addr = String(row?.pane ?? "");
+    if (!addr.includes("/")) return;
+    this.setHidden(addr, true);
+    try {
+      run("terminal.park", { terminal: addr });
     } catch {}
   }
 
@@ -601,24 +567,32 @@ export default class BondAgents extends View {
             )
         );
       })
-      // Action: focus agent terminal
-      .when(Boolean(row.pane), (el) =>
-        el.child(
+      // Actions: hide (E4) and «Sincronizar Terminal» (brings it back, un-hidden)
+      .when(Boolean(row.pane), (el) => {
+        const hidden = String(row.pane).includes("/") && readHidden(shared(HIDDEN_KEY)).has(String(row.pane));
+        const link = (id, text, color, action) => div()
+          .id(id)
+          .text_size(UI.text.tiny)
+          .font_family("JetBrains Mono")
+          .text_color(color)
+          .cursor_pointer()
+          .hover((s) => s.text_color(t.foreground))
+          .on_click(action)
+          .child(text);
+        const slug = String(row.pane).replace(/[^a-zA-Z0-9]/g, "_");
+        return el.child(
           h_flex()
-            .justify_end()
+            .justify_between()
+            .items_center()
             .pt(1)
-            .child(
-              div()
-                .text_size(UI.text.tiny)
-                .font_family("JetBrains Mono")
-                .text_color(t.accent)
-                .cursor_pointer()
-                .hover((s) => s.text_color(t.foreground))
-                .on_click(() => this.focusAgent(row))
-                .child("Sincronizar Terminal >")
-            )
-        )
-      );
+            .child(hidden
+              ? div().id(`agent-hidden-${slug}`).text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.dim).child("Oculto · sigue vivo")
+              : (String(row.pane).includes("/") && !this.isPanels(this.selectedRunId)
+                ? link(`agent-hide-${slug}`, "Ocultar", t.dim, () => this.hideAgent(row))
+                : div()))
+            .child(link(`agent-sync-${slug}`, "Sincronizar Terminal >", t.accent, () => this.focusAgent(row)))
+        );
+      });
   }
 
   renderSection(s, t) {

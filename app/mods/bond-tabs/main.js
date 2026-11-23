@@ -4,17 +4,37 @@
 // Key differences from herdr's stock tabs:
 // 1. Never draws window buttons (minimize, maximize, close): window buttons belong
 //    only to bond-titlebar.
-// 2. Does not allow closing run terminal tabs (accidental tab/pane close would terminate the run).
+// 2. Does not allow closing run terminal tabs (tab.close ends their terminals: it would kill
+//    the agent). In a run's space the × hides instead: terminal.park, the agent keeps running,
+//    and the Agents panel brings it back with «Sincronizar Terminal» (plan
+//    bond-app-pestanas-paneles, E4).
 // 3. Right-hand button toggles/collapses the console view ('main' block) using
 //    layout.hide / layout.show, without ever killing the run terminal or pane.
 // 4. Clicking a tab while the console is collapsed restores it automatically.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, layout } from "herdr";
+import { spaces, panes, run, openOverlay, theme, layout, shared, setShared } from "herdr";
 import { UI } from "./brand.js";
 
 const ICONS = "mods/bond-tabs";
+// Shared with bond-agents (model.js HIDDEN_KEY): addresses hidden until «Sincronizar».
+const HIDDEN_KEY = "bond.agents.hidden";
+
+/** Hide a run tab's terminals: park them (they keep running) and remember them as hidden. */
+function hideTab(tabId) {
+  const addrs = (panes() ?? []).filter((p) => p.tab === tabId && p.terminal && p.terminal.includes("/")).map((p) => p.terminal);
+  if (!addrs.length) return;
+  const cur = shared(HIDDEN_KEY);
+  const set = new Set(Array.isArray(cur) ? cur : []);
+  for (const a of addrs) set.add(a);
+  setShared(HIDDEN_KEY, [...set].sort());
+  for (const a of addrs) {
+    try {
+      run("terminal.park", { terminal: a });
+    } catch {}
+  }
+}
 
 function findNode(node, id) {
   if (!node || typeof node !== "object") return null;
@@ -168,6 +188,20 @@ export default class BondTabs extends View {
         )
         .when(c.status === "blocked" || c.status === "done", (el) =>
           el.child(div().size(6).rounded(3).bg(t[c.status]))
+        )
+        .when(c.active && isRun, (el) =>
+          el.child(
+            div()
+              .id(`hide-${c.id}`)
+              .text_color(t.dim)
+              .hover((s) => s.text_color(t.foreground))
+              .on_mouse_down("left", stop)
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                hideTab(c.id);
+              })
+              .child(svg(`${ICONS}/close.svg`).size(12))
+          )
         )
         .when(c.active && !isRun, (el) =>
           el.child(

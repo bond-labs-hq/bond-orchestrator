@@ -25,7 +25,8 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
 - **Sesión del run:** cada contenedor lleva herdr-core (`hc`); al arrancar el run, el
   orquestador lo registra como máquina de hc (`bond-<run>`) por `docker exec`, sin SSH ni
   puertos publicados, y arranca el agente en una terminal de hc como `runner`. Pulsar la
-  tarjeta abre esa terminal en herdr-app (`terminal.peek`). Al terminar, cancelar o
+  tarjeta de un run vivo abre su propio espacio en herdr-app (el de su máquina, con el
+  título del ticket), con el orquestador como primera pestaña. Al terminar, cancelar o
   reconciliar el run, la máquina se borra con el contenedor y su red.
 - **Delegación dentro del run (D-BB, D-CC):** la imagen del runner declara `ENV BOND_APP=1`
   y el orquestador lo vuelve a pasar con `-e BOND_APP=1` al crear el contenedor, por si la
@@ -43,15 +44,25 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   copilot, opencode, gemini, crush…). Los servidores de desarrollo y las shells (npm, node,
   bash, python…) no tienen fila, no suman en «N activos» ni ocupan bloque. La terminal `t1`
   siempre cuenta. Cada run tiene un botón para elegir entre dos modos:
-  - **PESTAÑAS** (por defecto): los delegados se espejan como pestañas de la ventana
-    (`terminal.keep`). «Sincronizar Terminal» enfoca la pestaña.
+  - **PESTAÑAS** (por defecto): una pestaña por agente en el espacio del run, primero el
+    orquestador (`terminal.keep`). «Sincronizar Terminal» enfoca la suya y, si no la tiene,
+    se la da.
   - **PANELES:** se reescriben los bloques `bond-runterm` del layout con las terminales vivas
     del run, hasta 4 y con el orquestador primero. «Sincronizar Terminal» enfoca su bloque.
 
-  La reconciliación es idempotente. Aparca las pestañas espejadas cuyo agente ha muerto o
-  que son de otro run, y al pasar a PANELES aparca las del run. Nunca aparca una pestaña
-  viva que no sea un agente y que haya abierto el usuario. Si `/terminals` falla en un
-  refresco, no toca nada. Cuando el run termina, el layout vuelve a quedar como se instaló.
+  La reconciliación compara en cada refresco lo que debería verse (los agentes vivos del
+  run y su modo) con lo que se ve de verdad (`panes()` de la máquina del run): repone lo que
+  falta y no toca terminales de otras máquinas ni shells abiertas por el usuario. Si
+  `/terminals` falla en un refresco, no toca nada. Cuando el run termina, el layout vuelve a
+  quedar como se instaló.
+
+  **Ocultar, no cerrar:** en herdr-app, cerrar una pestaña o un panel *termina* su terminal,
+  es decir, mata al agente. En el layout bond, la × de una pestaña de run y «Ocultar» en la
+  fila del agente lo aparcan (`terminal.park`): sigue vivo, la fila dice «Oculto · sigue
+  vivo» y solo vuelve con «Sincronizar Terminal». Si aun así se cierra el orquestador (con un
+  atajo o un menú de herdr-app) y sale con un código distinto de 0, el run no se destruye:
+  pasa a **Waiting** con el aviso «El agente se cerró…», y un mensaje lo relanza en una
+  terminal nueva.
   Fuera de la imagen del runner (en el host, sin `BOND_APP`), bond sigue delegando con Herdr
   clásico, como siempre.
 

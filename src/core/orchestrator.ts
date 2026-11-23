@@ -134,6 +134,11 @@ export interface TestStartRunOptions extends StartRunOptions {
   gitInsteadOf?: Record<string, string>;
 }
 
+/** E5: the notice of a run whose agent exited with a non-zero code (or was closed). */
+export function agentExitedReason(exitCode: number | null | undefined): string {
+  return `El agente se cerró (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
+}
+
 export class Orchestrator {
   public ticketRepo: TicketRepository;
   public runRepo: RunRepository;
@@ -800,8 +805,10 @@ export class Orchestrator {
 
   /**
    * P4 criterion 6 (P3 debt M-3): a `running` run whose agent terminal finished leaves
-   * `running` at once: exit code 0 starts the verification and delivery; any other code
-   * fails the run with `agent_exited`. Without hc (or with the machine lost, which M-1
+   * `running` at once: exit code 0 finishes it; any other code (a crash, or its tab closed
+   * in herdr-app, which ends the terminal) moves it to `waiting` with a notice, keeping the
+   * container and its work: a message (nudge) starts a new agent terminal (plan
+   * bond-app-pestanas-paneles, E5). Without hc (or with the machine lost, which M-1
    * fixes) nothing is decided: the next sweep looks again.
    */
   async checkAgentExits(): Promise<string[]> {
@@ -830,10 +837,10 @@ export class Orchestrator {
           await this.syncAgyTokenFromContainer(r);
         }
       } else {
-        try {
-          await this.terminateRun(r.id, 'failed', 'agent_exited');
-        } catch {
-          // retried on the next sweep
+        const reason = agentExitedReason(t.exit_code);
+        if (this.setState(r.id, 'running', 'waiting', reason)) {
+          this.ticketRepo.updateStatus(r.ticket_id, 'waiting');
+          this.agentEvent(latest, 'agent.waiting', { reason, exit_code: t.exit_code });
         }
       }
     }
@@ -969,6 +976,9 @@ export class Orchestrator {
         if (!r.hc_terminal) continue;
         try {
           const t = await this.hcClient.getTerminal(r.hc_terminal);
+          // E5: an agent that exited leaves the run waiting (checkAgentExits) until a nudge
+          // starts a new one; it must not bounce back to running here.
+          if (t.state === 'finished') continue;
           if (t.state === 'live') {
             if (ticket.agent === 'agy') {
               try {

@@ -318,7 +318,7 @@ describe('P4 delivery pipeline (criteria 1, 3, 4)', () => {
 });
 
 describe('P4/P7 M-3 and M-1 in the periodic sweep (fakes)', () => {
-  it('an agent that exits with 0 transitions to finished (no auto-delivery); with another code fails with agent_exited', async () => {
+  it('an agent that exits with 0 transitions to finished (no auto-delivery); with another code waits, keeping the run (E5)', async () => {
     const { orchestrator, hc } = setup();
     const { runId } = await startedRun(orchestrator);
     const t = orchestrator.runRepo.get(runId)!.hc_terminal!;
@@ -337,9 +337,14 @@ describe('P4/P7 M-3 and M-1 in the periodic sweep (fakes)', () => {
     const r2 = await startedRun(b.orchestrator);
     b.hc.terminalStates.set(b.orchestrator.runRepo.get(r2.runId)!.hc_terminal!, { state: 'finished', status: null, exit_code: 2 });
     await b.orchestrator.reconcile({ boot: false });
-    const failed = b.orchestrator.runRepo.get(r2.runId)!;
-    assert.strictEqual(failed.state, 'failed');
-    assert.strictEqual(failed.failure_reason, 'agent_exited');
+    const waiting = b.orchestrator.runRepo.get(r2.runId)!;
+    assert.strictEqual(waiting.state, 'waiting', 'a closed or crashed agent does not tear the run down');
+    assert.match(String(waiting.failure_reason), /El agente se cerró \(código 2\)/);
+    assert.ok(waiting.container_name, 'the container is kept');
+    // The waiting sweep leaves it waiting (no bounce back to running) on the next passes.
+    await b.orchestrator.checkAgentWaiting();
+    await b.orchestrator.checkAgentWaiting();
+    assert.strictEqual(b.orchestrator.runRepo.get(r2.runId)!.state, 'waiting');
   });
 
   it('a live agent keeps the run running; a lost machine is added again', async () => {

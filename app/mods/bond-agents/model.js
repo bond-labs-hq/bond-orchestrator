@@ -107,50 +107,6 @@ export function isAgentRow(row) {
 }
 
 /**
- * C8: which terminals mirrored by the mod (terminal.keep, registered in `mirrored`)
- * must be parked now. Pure: `mirrored` is a Map or an object addr -> runId.
- * Parks a mirror when no live run is selected, it belongs to another run, its run is
- * no longer live, or (when the selected run's live terminals are known) its terminal is
- * no longer live or is not an agent. `liveAgentAddrs` null means "unknown" (API down):
- * then nothing is parked for liveness, to avoid park/keep churn.
- * @returns {{ park: string[], keep: Array<[string, string|null]> }}
- */
-export function planMirrorPurge(mirrored, { currentRunId = null, liveRunIds = [], liveAgentAddrs = null } = {}) {
-  const entries = mirrored instanceof Map ? [...mirrored] : Object.entries(mirrored ?? {});
-  const liveRuns = new Set(liveRunIds ?? []);
-  const liveAddrs = liveAgentAddrs == null ? null : new Set(liveAgentAddrs);
-  const park = [];
-  const keep = [];
-  for (const [addr, rid] of entries) {
-    if (!addr) continue;
-    const gone = !currentRunId
-      || !liveRuns.has(currentRunId)
-      || (rid && rid !== currentRunId)
-      || (rid && !liveRuns.has(rid))
-      || (liveAddrs !== null && !liveAddrs.has(addr));
-    if (gone) park.push(addr);
-    else keep.push([addr, rid ?? null]);
-  }
-  return { park, keep };
-}
-
-/**
- * C8: guard for the park list of planViewActions. A pane the mod did not mirror is the
- * user's: it is parked only if its terminal is dead (no longer live on the run's
- * machine) or, in PANELES, if it is a live agent that now has its own layout block (C3).
- * A live non-agent (a dev server tab the user opened) is never parked.
- * `liveAddrs` / `liveAgentAddrs`: the run's live terminals (all / agents only).
- */
-export function filterParkable(park, { mode = null, mirrored = [], liveAddrs = [], liveAgentAddrs = [] } = {}) {
-  const mine = new Set(mirrored instanceof Map ? mirrored.keys() : (mirrored ?? []));
-  const live = new Set(liveAddrs ?? []);
-  const agents = new Set(liveAgentAddrs ?? []);
-  const norm = String(mode ?? "").toLowerCase();
-  const panels = norm === "paneles" || norm === "panels";
-  return (park ?? []).filter((addr) => mine.has(addr) || !live.has(addr) || (panels && agents.has(addr)));
-}
-
-/**
  * Builds the display list of run sections for the agents panel.
  * Shows ONLY the selected card's run/ticket; when none is selected, returns empty array
  * (so the panel can prompt the user to select a card).
@@ -325,4 +281,79 @@ export function buildAgentsSections(runs, tickets, selectedRunId, teamStatusByRu
   }
 
   return [];
+}
+
+// --- Plan bond-app-pestanas-paneles P1: each live run in its own space (E1), a
+// desired-vs-actual reconciler for PESTAÑAS (E3) and hiding without killing (E4). ---
+
+/** Addresses the person hid (terminal.park): they stay out until «Sincronizar». Shared
+ *  with bond-tabs, which hides from the tab bar. */
+export const HIDDEN_KEY = "bond.agents.hidden";
+/** Name of the first tab `space.new` makes (with a shell nobody asked for): closed once the
+ *  run's orchestrator has its own tab in the space. */
+export const INIT_TAB = "bond-init";
+
+/** "bond-run-x/t3" -> "bond-run-x"; null for a terminal of this computer. */
+export function machineOf(addr) {
+  const s = String(addr ?? "");
+  const i = s.indexOf("/");
+  return i > 0 ? s.slice(0, i) : null;
+}
+
+/** The run's hc machine: hc_machine, else the machine of its terminal. */
+export function runMachine(run) {
+  return run?.hc_machine || machineOf(run?.hc_terminal) || null;
+}
+
+const termIndex = (addr) => {
+  const m = /\/t(\d+)$/.exec(String(addr ?? ""));
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+};
+
+/** The orchestrator (/t1) first, then the rest by terminal number, without duplicates. */
+export function orderLeaderFirst(addrs) {
+  return [...new Set((addrs ?? []).filter(Boolean))].sort((a, b) => termIndex(a) - termIndex(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The hidden list from shared, as a Set (anything else: empty). */
+export function readHidden(value) {
+  return new Set(Array.isArray(value) ? value.filter((a) => typeof a === "string" && a) : []);
+}
+
+/** Hidden addresses of `machine` that are no longer live are forgotten; other machines' stay. */
+export function pruneHidden(hidden, machine, liveAddrs) {
+  const live = new Set(liveAddrs ?? []);
+  return [...readHidden([...(hidden ?? [])])].filter((a) => machineOf(a) !== machine || live.has(a)).sort();
+}
+
+/**
+ * PESTAÑAS (E3): what to keep and park so the run's space shows one tab per live agent,
+ * the orchestrator first, minus the hidden ones. Only terminals of the run's machine are
+ * touched, and only agents: a shell the person opened in the space is never parked.
+ * `terminal.keep` only lands in the shown space and fails on another machine's
+ * (spike 2026-11-23), so nothing is kept unless the run's space is shown (`canKeep`).
+ */
+export function planTabs({ machine, agentAddrs = [], paneTerminals = [], hidden = [], canKeep = false } = {}) {
+  if (!machine) return { keep: [], park: [] };
+  const mine = (a) => machineOf(a) === machine;
+  const hid = readHidden([...hidden]);
+  const agents = orderLeaderFirst(agentAddrs.filter(mine));
+  const shown = new Set(paneTerminals.filter(mine));
+  const keep = canKeep ? agents.filter((a) => !hid.has(a) && !shown.has(a)) : [];
+  const park = agents.filter((a) => hid.has(a) && shown.has(a));
+  return { keep, park };
+}
+
+/**
+ * The INIT_TAB of the run's space to close once the orchestrator shows in another tab of
+ * that space (its shell was made by space.new, not by the person), else null.
+ * `space`: a SpaceInfo; `paneList`: panes() ({tab, terminal}).
+ */
+export function initTabToClose(space, paneList, machine) {
+  if (!space || !machine || space.machine !== machine) return null;
+  const init = (space.tabs ?? []).find((t) => t.name === INIT_TAB);
+  if (!init) return null;
+  const tabIds = new Set((space.tabs ?? []).filter((t) => t.id !== init.id).map((t) => t.id));
+  const leaderShown = (paneList ?? []).some((p) => tabIds.has(p.tab) && termIndex(p.terminal) === 1 && machineOf(p.terminal) === machine);
+  return leaderShown ? init.id : null;
 }
