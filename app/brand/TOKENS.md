@@ -54,13 +54,13 @@ de qué token del diseño web sale. `bond_*` son nombres propios del tema (herdr
 | `bond_cyan` | `#0284c7` | `#0284c7` | `--accent` (`#0284c7`) | |
 | `bond_indigo` | `#4f46e5` | `#8b5cf6` | indigo / `--purple` (`#8b5cf6`) | |
 | `bond_ready` | `#64748b` | `#94a3b8` | slate-500 / slate-400 | columna Ready |
-| `bond_running` | `#0284c7` | `#38bdf8` | sky-600 / sky-400 | columna Running |
-| `bond_waiting` | `#b45309` | `#f59e0b` | amber-700 / amber-500 | columna Waiting |
-| `bond_finished` | `#059669` | `#10b981` | emerald-600 / emerald-500 | columna Finished |
+| `bond_running` | `#047857` | `#34d399` | emerald-700 / emerald-400 | columna Running |
+| `bond_waiting` | `#a16207` | `#facc15` | yellow-700 / yellow-400 | columna Waiting |
+| `bond_finished` | `#0369a1` | `#38bdf8` | sky-700 / sky-400 | columna Finished |
 | `bond_error` | `#dc2626` | `#ef4444` | rose-600 / rose-500 | columna Error |
 | `bond_verifying` | `#4f46e5` | `#818cf8` | indigo-600 / indigo-400 | estado verifying |
-| `bond_pr_ready` | `#059669` | `#10b981` | emerald-600 / emerald-500 | estado pr_ready |
-| `bond_blocked` | `#b45309` | `#f59e0b` | amber-700 / amber-500 | estado blocked |
+| `bond_pr_ready` | `#0369a1` | `#38bdf8` | sky-700 / sky-400 | estado pr_ready |
+| `bond_blocked` | `#a16207` | `#facc15` | yellow-700 / yellow-400 | estado blocked |
 | `bond_failed` | `#dc2626` | `#ef4444` | rose-600 / rose-500 | estado failed |
 
 Los colores de estado solo se usan como relleno (puntos, franjas, bordes de columna): se exige

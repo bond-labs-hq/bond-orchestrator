@@ -6,7 +6,7 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
 - **Backend:** el orquestador (`npm start`), solo en loopback, con la API local de D13
   (token por instalación en `~/.bond-app/token`, fichero 0600).
 - **Frontend:** herdr-app con el layout `bond` y sus mods. `bond-board` es el tablero de
-  tickets con 5 columnas de ancho fijo (`Ready`, `Running`, `Waiting`, `Finished`, `Error`):
+  tickets con 5 columnas que reparten el ancho de la ventana (`Ready`, `Running`, `Waiting`, `Finished`, `Error`):
   lanzar y cancelar runs, selección de tarjeta para enfocar la consola inferior de herdr-app
   con la sesión activa (`terminal.show`), crear tickets con historia enlazada (GitHub issue),
   diálogo de borrado con comprobación de integración de rama remota, contadores y filtros.
@@ -166,7 +166,7 @@ usuario y requiere pulsar «Borrar igualmente» para forzar la eliminación remo
 
 ### Correspondencia entre estados del run y columnas del tablero (P7)
 
-El tablero de `bond-board` organiza las tarjetas en cinco columnas de ancho fijo. Cada estado interno del run (`RunState`) mapea a una columna:
+El tablero de `bond-board` organiza las tarjetas en cinco columnas que se reparten el ancho a partes iguales. Cada estado interno del run (`RunState`) mapea a una columna:
 
 | Columna en el tablero | Estados del run (`RunState`) | Descripción en el flujo de trabajo |
 |---|---|---|

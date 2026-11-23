@@ -15,6 +15,16 @@
   bajo la pestaña activa). Pasar de PESTAÑAS a PANELES y volver deja siempre la misma vista,
   y cada run guarda su modo. `app:install` reconoce como suyo un layout que solo tenga esos
   bloques antiguos y lo limpia sin `--force`.
+- **Kanban:** las cinco columnas se reparten todo el ancho (antes eran de 270 px fijos y
+  dejaban un hueco a la derecha); la etiqueta de la rama se recorta dentro de la tarjeta en vez
+  de salirse; la columna WAITING ya no se enmarca en rojo, y desaparece «Abrir sesión →», que
+  repetía el pie de la tarjeta. La barra de color de la izquierda de cada tarjeta (que asomaba
+  por las esquinas redondeadas) se sustituye por el borde en el color del estado en RUNNING,
+  WAITING y ERROR. Los avisos de columna vacía tienen todos la misma altura.
+- **Menos rojo en el tablero:** RUNNING pasa a verde y WAITING (y blocked) a amarillo;
+  FINISHED y PR lista, a azul para no confundirse con RUNNING. Solo ERROR sigue en rojo. Con
+  un tema sin colores `bond_*`, RUNNING y WAITING usan también verde y amarillo (antes caían
+  en el `working` amarillo y el `blocked` rojo de herdr).
 - **La rejilla de PANELES no vacía el espacio:** el orquestador ya no se aparca al montarla
   (herdr-app cerraba el espacio vacío y los agentes quedaban vivos pero invisibles). Si el
   espacio del run desaparece, el panel Agentes lo vuelve a crear, y la pestaña `bond-init`

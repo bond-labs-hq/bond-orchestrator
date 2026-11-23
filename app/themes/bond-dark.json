@@ -34,13 +34,13 @@
     "bond_cyan": "#0284c7",
     "bond_indigo": "#8b5cf6",
     "bond_ready": "#94a3b8",
-    "bond_running": "#38bdf8",
-    "bond_waiting": "#f59e0b",
-    "bond_finished": "#10b981",
+    "bond_running": "#34d399",
+    "bond_waiting": "#facc15",
+    "bond_finished": "#38bdf8",
     "bond_error": "#ef4444",
     "bond_verifying": "#818cf8",
-    "bond_pr_ready": "#10b981",
-    "bond_blocked": "#f59e0b",
+    "bond_pr_ready": "#38bdf8",
+    "bond_blocked": "#facc15",
     "bond_failed": "#ef4444"
   }
 }

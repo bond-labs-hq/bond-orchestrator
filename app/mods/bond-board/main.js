@@ -50,6 +50,9 @@ function spanishStateLabel(col, status) {
   return `● ${s.toUpperCase()}`;
 }
 
+/** Height of an empty column's placeholder: one for all five, subtitle or not. */
+const EMPTY_COLUMN_H = 132;
+
 export default class BondBoard extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -732,8 +735,11 @@ export default class BondBoard extends View {
     const time = card.elapsed ? `⏱ ${card.elapsed}` : "";
     const color = stateColor(t, card.column);
     const isSelected = this.selectedCardId === card.id;
-    const isWaiting = card.column === "waiting" || card.status === "waiting";
-    const cardBorder = isSelected ? t.ring : (isWaiting ? (t.bond_waiting ?? t.blocked) : (card.canOpen ? t.accent : t.border));
+    // The state's color goes on the card's border for the columns that ask for attention
+    // (running, waiting, error); ready and finished stay neutral. No separate accent bar: a
+    // child strip is not clipped to the rounded corners and showed past them.
+    const attention = ["running", "waiting", "error"].includes(card.column) || card.status === "waiting";
+    const cardBorder = isSelected ? t.ring : (attention ? color : t.border);
 
     const hubLabel = card.hub ? String(card.hub.label || card.hub.url || (typeof card.hub === "string" ? card.hub : "hub")) : "";
     const rawRepos = (card.hub && Array.isArray(card.hub.repos)) ? card.hub.repos : [];
@@ -744,26 +750,23 @@ export default class BondBoard extends View {
       .child(
         h_flex().items_center().justify_between().gap(4)
           .child(
-            h_flex().items_center().gap(4).flex_wrap()
+            // min_w(0): the branch chip shrinks and truncates inside the card, not past its edge.
+            h_flex().flex_1().min_w(0).overflow_hidden().items_center().gap(4)
               .child(
-                div().px(6).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(color)
+                div().flex_none().px(6).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(color)
                   .text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold().text_color(color)
                   .child(spanishStateLabel(card.column, card.status))
               )
               .when(Boolean(card.branch), (el) =>
                 el.child(
-                  div().px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+                  div().min_w(0).px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
                     .text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.muted).truncate().child(String(card.branch))
                 )
               )
           )
           .child(
-            h_flex().items_center().gap(4)
-              .when(Boolean(card.canOpen), (el) =>
-                el.child(
-                  div().text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.accent).child("Abrir sesión →")
-                )
-              )
+            // No «Abrir sesión →» here: the footer already says it, and the branch needs the room.
+            h_flex().flex_none().items_center().gap(4)
               .child(
                 div().id(`card-menu-btn-${card.id}`).px(4).py(0.5).rounded(UI.radius)
                   .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted).cursor_pointer()
@@ -820,7 +823,7 @@ export default class BondBoard extends View {
           ))
           .when(Boolean(time), (el) =>
             el.child(
-              div().text_color(t.bond_waiting ?? t.blocked).font_medium().child(String(time))
+              div().text_color(stateColor(t, "waiting")).font_medium().child(String(time))
             )
           )
       ))
@@ -831,14 +834,14 @@ export default class BondBoard extends View {
             .when(Boolean(card.failureReason), (sub) =>
               sub.child(
                 h_flex().items_center().justify_between().gap(4)
-                  .child(div().font_semibold().text_color(t.bond_waiting ?? t.blocked).flex_none().child("motivo:"))
+                  .child(div().font_semibold().text_color(color).flex_none().child("motivo:"))
                   .child(div().text_color(t.foreground).truncate().child(String(card.failureReason)))
               )
             )
             .when(Boolean(card.hub), (sub) => {
               const analysisReady = !card.analysis || card.analysis.status === "ready" || card.analysis.status === "ok" || (card.analysis.fixable === 0 && !card.hubBlocked);
               const analysisLabel = analysisReady ? "análisis: listo" : (card.analysis?.fixable ? `${card.analysis.fixable} arreglos pendientes` : "análisis: revisión");
-              const analysisColor = analysisReady ? t.working : (t.bond_waiting ?? t.blocked);
+              const analysisColor = analysisReady ? t.working : (stateColor(t, "waiting"));
               return sub.child(
                 h_flex().items_center().justify_between().gap(4)
                   .child(div().text_color(t.dim).child("bond hub check:"))
@@ -870,7 +873,6 @@ export default class BondBoard extends View {
         cx.stop_propagation();
         this.openCardMenu(card);
       })
-      .child(div().w(3).flex_none().bg(color))
       .child(body);
   }
 
@@ -885,9 +887,12 @@ export default class BondBoard extends View {
       error: { icon: "⚠️", title: "Sin errores reportados", subtitle: null },
     };
     const c = conf[colId] ?? { icon: "▫", title: "Columna vacía", subtitle: null };
+    // Same height in every column, with or without a subtitle (content centered).
     return v_flex()
       .w_full()
-      .p(16)
+      .h(EMPTY_COLUMN_H)
+      .flex_none()
+      .px(12)
       .gap(4)
       .items_center()
       .justify_center()
@@ -908,9 +913,12 @@ export default class BondBoard extends View {
     const t = theme();
     const color = stateColor(t, col.id);
     const count = col.cards.length;
-    const isWaiting = col.id === "waiting";
-    const colBorder = (isWaiting && count > 0) ? (t.bond_waiting ?? t.blocked) : t.border;
-    return v_flex().id(`col-${col.id}`).flex_none().w(UI.columnWidth || 270).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
+    // A waiting column does not frame itself in red (it read as an error): its cards and its
+    // count already carry the waiting color.
+    const colBorder = t.border;
+    // The five columns share the board's width evenly (flex_1 + min_w(0) in a row without
+    // sideways scroll: a scroll container gives flex_1 no bound); cards truncate inside.
+    return v_flex().id(`col-${col.id}`).flex_1().min_w(0).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
       .border_1().border_color(colBorder)
       .overflow_y_scrollbar()
       .child(
@@ -1191,7 +1199,7 @@ export default class BondBoard extends View {
       .when(Boolean(this.apiError), (el) => el.child(div().px(10).py(6).rounded(UI.radius).bg(t.raised).border_1().border_color(t.blocked)
         .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.blocked)
         .child(`Sin respuesta del orquestador (${apiUrl()}); se reintenta cada 3 s`)))
-      .child(h_flex().id("bond-columns").flex_1().min_h(0).gap(8).items_stretch().overflow_x_scrollbar()
+      .child(h_flex().id("bond-columns").w_full().min_w(0).flex_1().min_h(0).gap(8).items_stretch()
         .children(columns.map((col) => this.column(col))));
   }
 

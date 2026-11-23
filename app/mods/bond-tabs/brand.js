@@ -26,7 +26,7 @@ export const UI = {
 const STATE_FALLBACK = {
   ready: "idle",
   running: "working",
-  waiting: "blocked",
+  waiting: "working",
   finished: "done",
   error: "blocked",
   verifying: "accent",
@@ -41,9 +41,24 @@ const STATE_THEME_KEY = {
   error: "bond_error",
 };
 
+/**
+ * Running is green and waiting yellow (2026-11-23: less red on the board). A theme without
+ * bond_* colors falls back to herdr's palette, which has neither (its `working` is yellow,
+ * `blocked` red): these get fixed hues, [light, dark], AA-safe as fills on either.
+ */
+const STATE_HEX = {
+  running: ["#047857", "#34d399"],
+  waiting: ["#a16207", "#facc15"],
+  blocked: ["#a16207", "#facc15"],
+};
+
 /** The color of a board column or state (`ready`, `running`, ...) in theme `t`. */
 export function stateColor(t, id) {
-  return t[`bond_${id}`] ?? t[STATE_THEME_KEY[id]] ?? t[STATE_FALLBACK[id]] ?? t.accent;
+  const own = t[`bond_${id}`] ?? t[STATE_THEME_KEY[id]];
+  if (own) return own;
+  const hex = STATE_HEX[id];
+  if (hex) return hex[isDark(t) ? 1 : 0];
+  return t[STATE_FALLBACK[id]] ?? t.accent;
 }
 
 /** Relative luminance of `#rrggbb[aa]` (WCAG), 0..1. */

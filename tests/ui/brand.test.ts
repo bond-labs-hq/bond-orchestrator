@@ -149,9 +149,19 @@ describe('brand.js and the P6 models', () => {
   it('stateColor reads bond_* from the theme and falls back to herdr names on another theme', () => {
     const dark = all(loadTheme('dark'));
     assert.strictEqual(brand.stateColor(dark, 'running'), dark.bond_running);
+    // 2026-11-23: running green, waiting yellow; without bond_* colors (a herdr theme, where
+    // working is yellow and blocked red) the board still shows green and yellow, not red.
+    const herdrDark = { chrome: '#1e1e1e', working: '#e5c07b', blocked: '#e06c75', done: '#61afef', accent: '#61afef' };
+    const herdrLight = { chrome: '#fafafa', working: '#c18401', blocked: '#e45649', done: '#4078f2', accent: '#4078f2' };
+    assert.strictEqual(brand.stateColor(herdrDark, 'running'), '#34d399');
+    assert.strictEqual(brand.stateColor(herdrDark, 'waiting'), '#facc15');
+    assert.strictEqual(brand.stateColor(herdrLight, 'running'), '#047857');
+    assert.strictEqual(brand.stateColor(herdrLight, 'waiting'), '#a16207');
+    assert.strictEqual(brand.stateColor(herdrDark, 'finished'), herdrDark.done);
+    assert.strictEqual(brand.stateColor(herdrDark, 'error'), herdrDark.blocked);
     const graphite = { idle: '#696a6d', working: '#e5c07b', accent: '#96b2d7', done: '#76a8ff', blocked: '#f0705f', chrome: '#101114' };
     assert.strictEqual(brand.stateColor(graphite, 'ready'), graphite.idle);
-    assert.strictEqual(brand.stateColor(graphite, 'running'), graphite.working);
+    assert.strictEqual(brand.stateColor(graphite, 'running'), '#34d399', 'running: green, not herdr\'s yellow working');
     assert.strictEqual(brand.stateColor(graphite, 'failed'), graphite.blocked);
     assert.strictEqual(brand.stateColor(graphite, 'nope'), graphite.accent);
   });
