@@ -197,6 +197,25 @@ describe('setup.sh: --config (criterio 2)', () => {
     assert.ok(fs.existsSync(path.join(s2.home, '.copilot', 'config.json')));
   });
 
+  it('hornea onboarding.json y settings.json con trustedWorkspaces al instalar agy', async () => {
+    const s = sandbox('agy-defaults');
+    const r = await runSetup(['--agents', 'agy'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    const onboardingFile = path.join(s.home, '.gemini', 'antigravity-cli', 'cache', 'onboarding.json');
+    assert.ok(fs.existsSync(onboardingFile), 'falta onboarding.json');
+    assert.strictEqual(mode(onboardingFile), '644');
+    const onb = JSON.parse(fs.readFileSync(onboardingFile, 'utf8'));
+    assert.strictEqual(onb.consumerOnboardingComplete, true);
+    assert.strictEqual(onb.enterpriseOnboardingComplete, true);
+    assert.strictEqual(onb.onboardingComplete, true);
+
+    const settingsFile = path.join(s.home, '.gemini', 'antigravity-cli', 'settings.json');
+    assert.ok(fs.existsSync(settingsFile), 'falta settings.json');
+    assert.strictEqual(mode(settingsFile), '644');
+    const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    assert.deepStrictEqual(settings.trustedWorkspaces, ['/workspace', '/workspace/repo']);
+  });
+
   it('rechaza JSON y TOML inválidos sin dejar ficheros (criterio 2)', async () => {
     const bad = path.join(tmp, 'bad-cfg');
     fs.mkdirSync(path.join(bad, 'pi'), { recursive: true });

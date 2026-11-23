@@ -3107,6 +3107,9 @@ fi
     if (!isValidAgent(ticket.agent)) {
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
+    if (ticket.agent === 'agy') {
+      return ['agy', '--dangerously-skip-permissions', '-i', ...promptArgv];
+    }
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     const head = ticket.agent === 'pi' && model ? [ticket.agent, '--model', model] : [ticket.agent];
@@ -3264,6 +3267,9 @@ fi
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     if (ticket.agent === 'pi' && model) argv.push('--model', model);
+    if (ticket.agent === 'agy') {
+      argv.push('--dangerously-skip-permissions', '-i');
+    }
     argv.push(...promptArgv);
     return argv;
   }
