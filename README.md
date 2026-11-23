@@ -15,6 +15,8 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   se relanza con el mismo comando y entorno, y «Arrancar orquestador» si no responde), panel «Configuración» (estado del setup,
   «Reabrir asistente»), credenciales de agentes, GitHub y «Rebuild», y la vista del asistente
   de primera configuración (`view: "wizard"`, W-P2).
+  `bond-pane` es la cabecera de cada panel, como la de herdr-app (icono, agente y terminal,
+  carpeta, estado, botones dividir, ampliar y cerrar); en un agente de run, cerrar oculta.
   `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Ajustes,
   arrastrable, con minimizar, maximizar y cerrar en Linux y Windows. `bond-status` es la barra
   de estado: API, GitHub, versiones y runs activos. Todo vive en `app/` y se instala con un

@@ -362,36 +362,44 @@ export function planTabs({ machine, agentAddrs = [], paneList = [], hidden = [],
 
 /**
  * PANELES (E2): the run's agents (orchestrator first, minus hidden, at most MAX_PANELS)
- * as native splits of one tab. When the tab with the first of them already holds exactly
- * them, nothing changes. Otherwise the grid is rebuilt in two passes: first `park` every
- * pane of those agents (and of that tab), then, with none of them showing, `build` them in
- * order (tab, right, down, down). Agents beyond MAX_PANELS are left as they are, so one
- * the person opened as a tab with «Sincronizar» stays. Nothing is touched while another
- * space is shown (`canKeep` false), except parking hidden agents.
- * @returns {{ park: string[], build: string[] }}
+ * as native splits of the tab of the first of them (the base). When that tab already holds
+ * exactly them, nothing changes. Otherwise, in two passes: first `park` the strays (the
+ * other agents of the grid wherever they show, and any other agent in the base's tab), then,
+ * with the base alone, `build` the rest around it. The base is never parked: a space whose
+ * every tab goes is closed by herdr-app, and the run would vanish from the window.
+ * Agents beyond MAX_PANELS are left as they are (one opened as a tab with «Sincronizar»
+ * stays). Nothing is touched while another space is shown (`canKeep` false), except
+ * parking hidden agents.
+ * @returns {{ park: string[], build: string[], baseShown: boolean }}
  */
 export function planPanels({ machine, agentAddrs = [], paneList = [], hidden = [], canKeep = false } = {}) {
-  if (!machine) return { park: [], build: [] };
+  const none = (park = []) => ({ park, build: [], baseShown: false });
+  if (!machine) return none();
   const hid = readHidden([...hidden]);
   const agents = orderLeaderFirst(agentAddrs.filter((a) => machineOf(a) === machine));
   const panes = agentPanesOf(machine, agents, paneList);
   const hiddenShown = [...new Set(panes.filter((p) => hid.has(p.terminal)).map((p) => p.terminal))];
   const want = agents.filter((a) => !hid.has(a)).slice(0, MAX_PANELS);
-  if (!want.length) return { park: hiddenShown, build: [] };
-  const gridTab = panes.find((p) => p.terminal === want[0])?.tab ?? null;
-  const inGrid = gridTab ? panes.filter((p) => p.tab === gridTab && !hid.has(p.terminal)).map((p) => p.terminal) : [];
-  const same = gridTab && inGrid.length === want.length && want.every((a) => inGrid.includes(a));
-  if (same || !canKeep) return { park: hiddenShown, build: [] };
+  if (!want.length) return none(hiddenShown);
+  const base = want[0];
+  const baseTab = panes.find((p) => p.terminal === base)?.tab ?? null;
+  const inGrid = baseTab ? panes.filter((p) => p.tab === baseTab && !hid.has(p.terminal)).map((p) => p.terminal) : [];
+  const same = baseTab && inGrid.length === want.length && want.every((a) => inGrid.includes(a));
+  if (same || !canKeep) return none(hiddenShown);
   const wantSet = new Set(want);
-  const park = [...new Set(panes.filter((p) => wantSet.has(p.terminal) || p.tab === gridTab || hid.has(p.terminal)).map((p) => p.terminal))];
-  return park.length ? { park: orderLeaderFirst(park), build: [] } : { park: [], build: want };
+  const stray = [...new Set(panes
+    .filter((p) => p.terminal !== base && (wantSet.has(p.terminal) || p.tab === baseTab || hid.has(p.terminal)))
+    .map((p) => p.terminal))];
+  if (stray.length) return none(orderLeaderFirst(stray));
+  return { park: [], build: want, baseShown: Boolean(baseTab) };
 }
 
-/** The commands that build a PANELES grid (2x2 at most): [command, args] pairs. */
-export function panelBuildSteps(build) {
+/** The commands that build a PANELES grid (2x2 at most) around the base `build[0]`:
+ *  [command, args] pairs; the base gets its tab first unless it already shows. */
+export function panelBuildSteps(build, baseShown = false) {
   const [a, b, c, d] = build ?? [];
   if (!a) return [];
-  const steps = [["terminal.keep", { terminal: a, place: "tab" }]];
+  const steps = baseShown ? [] : [["terminal.keep", { terminal: a, place: "tab" }]];
   if (b) steps.push(["pane.focus", { terminal: a }], ["terminal.keep", { terminal: b, place: "right" }]);
   if (c) steps.push(["pane.focus", { terminal: a }], ["terminal.keep", { terminal: c, place: "down" }]);
   if (d) steps.push(["pane.focus", { terminal: b }], ["terminal.keep", { terminal: d, place: "down" }]);
@@ -401,13 +409,16 @@ export function panelBuildSteps(build) {
 
 /**
  * The INIT_TAB of the run's space to close once the orchestrator shows in another tab of
- * that space (its shell was made by space.new, not by the person), else null.
- * `space`: a SpaceInfo; `paneList`: panes() ({tab, terminal}).
+ * that space (its shell was made by space.new, not by the person), else null. Never a tab
+ * that holds an agent: tab.close ends every terminal in it.
+ * `space`: a SpaceInfo; `paneList`: panes() ({tab, terminal}); `agentAddrs`: live agents.
  */
-export function initTabToClose(space, paneList, machine) {
+export function initTabToClose(space, paneList, machine, agentAddrs = []) {
   if (!space || !machine || space.machine !== machine) return null;
   const init = (space.tabs ?? []).find((t) => t.name === INIT_TAB);
   if (!init) return null;
+  const agents = new Set(agentAddrs ?? []);
+  if ((paneList ?? []).some((p) => p.tab === init.id && agents.has(p.terminal))) return null;
   const tabIds = new Set((space.tabs ?? []).filter((t) => t.id !== init.id).map((t) => t.id));
   const leaderShown = (paneList ?? []).some((p) => tabIds.has(p.tab) && termIndex(p.terminal) === 1 && machineOf(p.terminal) === machine);
   return leaderShown ? init.id : null;

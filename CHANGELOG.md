@@ -15,6 +15,10 @@
   bajo la pestaña activa). Pasar de PESTAÑAS a PANELES y volver deja siempre la misma vista,
   y cada run guarda su modo. `app:install` reconoce como suyo un layout que solo tenga esos
   bloques antiguos y lo limpia sin `--force`.
+- **La rejilla de PANELES no vacía el espacio:** el orquestador ya no se aparca al montarla
+  (herdr-app cerraba el espacio vacío y los agentes quedaban vivos pero invisibles). Si el
+  espacio del run desaparece, el panel Agentes lo vuelve a crear, y la pestaña `bond-init`
+  no se cierra si contiene un agente.
 - **Ocultar sin matar:** la × de una pestaña de run y «Ocultar» en la fila del agente lo
   aparcan; solo vuelve con «Sincronizar Terminal».
 - **Agente cerrado:** si el agente del run sale con un código distinto de 0 (por ejemplo,
@@ -29,6 +33,10 @@
 
 ### Novedades
 
+- **Cabecera de panel (`bond-pane`):** cada panel del layout bond lleva la cabecera de
+  herdr-app: icono del programa, nombre del agente y de su terminal («agy · tester-1»),
+  carpeta, estado y botones dividir, ampliar y cerrar. En un agente de run, el botón de
+  cerrar oculta en su lugar (cerrar lo mataría).
 - **Ajustes → «Orquestador»:** muestra por qué los mods no conectan: no responde, falta el
   fichero del token o el token es de otro `--data-dir`. Tiene tres botones:
   - «Reconectar» vuelve a leer el token.

@@ -161,6 +161,11 @@ export default class BondAgents extends View {
       const agentAddrs = liveTerms.filter(isAgentTerminal).map((t) => t.address);
       const machine = runMachine(targetRun);
       const space = (spaces() ?? []).find((s) => s.machine === machine) ?? null;
+      if (!space) {
+        // The run is selected but its space is gone (closed, or emptied): make it again.
+        this.showRunSpace(machine, this.runTitle(targetRun));
+        return;
+      }
       const paneList = (panes() ?? []).filter((p) => p?.terminal && machineOf(p.terminal) === machine);
       const hidden = this.syncHidden(machine, liveTerms.map((t) => t.address));
 
@@ -176,7 +181,7 @@ export default class BondAgents extends View {
         // PANELES (E2): rebuilt in two passes (park now, build on a pass where none shows).
         const plan = planPanels({ machine, agentAddrs, paneList, hidden, canKeep });
         park(plan.park);
-        for (const [cmd, args] of panelBuildSteps(plan.build)) {
+        for (const [cmd, args] of panelBuildSteps(plan.build, plan.baseShown)) {
           try {
             run(cmd, args);
           } catch {}
@@ -190,7 +195,7 @@ export default class BondAgents extends View {
           } catch {}
         }
       }
-      const init = initTabToClose(space, panes() ?? [], machine);
+      const init = initTabToClose(space, panes() ?? [], machine, agentAddrs);
       if (init) {
         try {
           run("tab.close", { id: init });

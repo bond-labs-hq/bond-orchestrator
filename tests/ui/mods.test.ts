@@ -255,7 +255,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
   it('herdr-app check passes for every bond-* mod', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const mods = fs.readdirSync(modsDir).filter((n) => n.startsWith('bond-'));
-    assert.deepStrictEqual(mods.sort(), ['bond-agents', 'bond-board', 'bond-settings', 'bond-status', 'bond-tabs', 'bond-titlebar']);
+    assert.deepStrictEqual(mods.sort(), ['bond-agents', 'bond-board', 'bond-pane', 'bond-settings', 'bond-status', 'bond-tabs', 'bond-titlebar']);
     for (const m of mods) {
       const out = check(path.join(modsDir, m));
       assert.match(out, /check passed/);
@@ -1333,7 +1333,7 @@ describe('bond-agents solo agentes y purga de espejados (plan bond-app-agentes-m
     assert.match(agentsMainSrc, /const canKeep = Boolean\(space\?\.active\);/, 'solo keep con el espacio del run a la vista');
     assert.match(agentsMainSrc, /planTabs\(\{ machine, agentAddrs, paneList, hidden, canKeep \}\)/);
     assert.match(agentsMainSrc, /planPanels\(\{ machine, agentAddrs, paneList, hidden, canKeep \}\)/);
-    assert.match(agentsMainSrc, /initTabToClose\(space, panes\(\) \?\? \[\], machine\)/, 'cierra la pestaña bond-init');
+    assert.match(agentsMainSrc, /initTabToClose\(space, panes\(\) \?\? \[\], machine, agentAddrs\)/, 'cierra la pestaña bond-init si no tiene agentes');
     assert.match(agentsMainSrc, /this\.syncHidden\(machine,/, 'olvida ocultos muertos');
   });
 
@@ -1420,31 +1420,34 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
     });
   }
 
-  const pcases: Array<[string, Record<string, unknown>, { park: string[]; build: string[] }]> = [
-    ['de PESTAÑAS a PANELES: primero aparca las pestañas de los agentes de la rejilla',
+  const pcases: Array<[string, Record<string, unknown>, { park: string[]; build: string[]; baseShown: boolean }]> = [
+    ['de PESTAÑAS a PANELES: aparca las pestañas de los delegados; el orquestador (base) nunca',
       { agentAddrs: A('t1', 't2', 't3'), paneList: [...P('a', 't1'), ...P('b', 't2'), ...P('c', 't3')], canKeep: true },
-      { park: A('t1', 't2', 't3'), build: [] }],
-    ['sin ninguno a la vista: construye la rejilla, orquestador primero',
+      { park: A('t2', 't3'), build: [], baseShown: false }],
+    ['con la base sola en su pestaña: construye alrededor de ella',
+      { agentAddrs: A('t1', 't2', 't3'), paneList: P('a', 't1'), canKeep: true },
+      { park: [], build: A('t1', 't2', 't3'), baseShown: true }],
+    ['sin ninguno a la vista: construye desde cero, orquestador primero',
       { agentAddrs: A('t3', 't1', 't2'), paneList: [], canKeep: true },
-      { park: [], build: A('t1', 't2', 't3') }],
+      { park: [], build: A('t1', 't2', 't3'), baseShown: false }],
     ['rejilla ya correcta: idempotente',
       { agentAddrs: A('t1', 't2'), paneList: P('g', 't1', 't2'), canKeep: true },
-      { park: [], build: [] }],
+      { park: [], build: [], baseShown: false }],
     ['máximo 4: el quinto no entra ni se toca su pestaña',
       { agentAddrs: A('t1', 't2', 't3', 't4', 't5'), paneList: [...P('g', 't1', 't2', 't3', 't4'), ...P('e', 't5')], canKeep: true },
-      { park: [], build: [] }],
-    ['delegado nuevo: la rejilla se rehace (aparca y luego construye)',
+      { park: [], build: [], baseShown: false }],
+    ['delegado nuevo: aparca los demás de la rejilla y luego la rehace alrededor de la base',
       { agentAddrs: A('t1', 't2', 't3'), paneList: P('g', 't1', 't2'), canKeep: true },
-      { park: A('t1', 't2'), build: [] }],
+      { park: A('t2'), build: [], baseShown: false }],
     ['delegado muerto: su pane ya no cuenta y la rejilla de los vivos sigue igual',
       { agentAddrs: A('t1'), paneList: P('g', 't1', 'bond-run-r1/t2'), canKeep: true },
-      { park: [], build: [] }],
+      { park: [], build: [], baseShown: false }],
     ['oculto: sale de la rejilla y el resto se queda',
       { agentAddrs: A('t1', 't2'), paneList: P('g', 't1', 't2'), hidden: A('t2'), canKeep: true },
-      { park: A('t2'), build: [] }],
+      { park: A('t2'), build: [], baseShown: false }],
     ['otro espacio a la vista: no se toca la rejilla, solo se aparcan ocultos',
       { agentAddrs: A('t1', 't2'), paneList: [...P('a', 't1'), ...P('b', 't2')], hidden: A('t2'), canKeep: false },
-      { park: A('t2'), build: [] }],
+      { park: A('t2'), build: [], baseShown: false }],
   ];
   for (const [name, input, want] of pcases) {
     it(`planPanels: ${name}`, () => {
@@ -1452,8 +1455,8 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
     });
   }
 
-  it('PESTAÑAS -> PANELES -> PESTAÑAS converge (simulación de pases)', () => {
-    // A tiny herdr-app: park removes the pane; keep tab adds a tab; right/down join the focused tab.
+  it('PESTAÑAS -> PANELES -> PESTAÑAS converge y el orquestador nunca se queda sin pane (el espacio no se vacía)', () => {
+    // A tiny herdr-app: park removes the pane; keep tab adds a tab; right/down join the base's tab.
     const sim = (mode: 'tabs' | 'panels', start: Array<{ tab: string; terminal: string }>) => {
       let panes = [...start];
       let n = 0;
@@ -1466,13 +1469,14 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
         } else {
           const plan = m.planPanels({ machine: M, agentAddrs, paneList: panes, canKeep: true });
           panes = panes.filter((p) => !plan.park.includes(p.terminal));
-          let tab = '';
-          for (const [cmd, args] of m.panelBuildSteps(plan.build)) {
+          let tab = panes.find((p) => p.terminal === plan.build[0])?.tab ?? '';
+          for (const [cmd, args] of m.panelBuildSteps(plan.build, plan.baseShown)) {
             if (cmd !== 'terminal.keep') continue;
             if (args.place === 'tab') tab = `n${n++}`;
             panes.push({ tab, terminal: args.terminal });
           }
         }
+        if (start.length || pass > 0) assert.ok(panes.some((p) => p.terminal === `${M}/t1`), `pase ${pass} (${mode}): t1 con pane`);
       }
       return panes;
     };
@@ -1492,6 +1496,8 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
     assert.deepStrictEqual(keeps, ['t1:tab', 't2:right', 't3:down', 't4:down']);
     assert.deepStrictEqual(steps[steps.length - 1], ['pane.focus', { terminal: `${M}/t1` }]);
     assert.deepStrictEqual(m.panelBuildSteps([]), []);
+    const around = m.panelBuildSteps(A('t1', 't2'), true);
+    assert.ok(!around.some(([c, a]: [string, { place?: string }]) => c === 'terminal.keep' && a.place === 'tab'), 'con la base a la vista no se le da otra pestaña');
   });
 
   it('modo por run: alternar uno no cambia el de otro', () => {
@@ -1515,6 +1521,7 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
     assert.strictEqual(m.initTabToClose(space, [{ tab: 'tbI', terminal: `${M}/t3` }, { tab: 'tbA', terminal: `${M}/t1` }], M), 'tbI');
     assert.strictEqual(m.initTabToClose({ machine: M, tabs: [{ id: 'tbA', name: 'agent' }] }, [{ tab: 'tbA', terminal: `${M}/t1` }], M), null, 'sin bond-init');
     assert.strictEqual(m.initTabToClose({ ...space, machine: 'otra' }, [{ tab: 'tbA', terminal: `${M}/t1` }], M), null, 'otro espacio');
+    assert.strictEqual(m.initTabToClose(space, [{ tab: 'tbI', terminal: `${M}/t5` }, { tab: 'tbA', terminal: `${M}/t1` }], M, [`${M}/t1`, `${M}/t5`]), null, 'nunca cierra una pestaña con un agente dentro');
   });
 
   it('bond-board abre el espacio del run vivo (space.new con su máquina y bond-init), sin terminal.show encima de otra pestaña', () => {
@@ -1531,5 +1538,44 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
     const agentsSrc = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
     assert.match(agentsSrc, /hideAgent\(row\)/, 'Ocultar en la fila');
     assert.match(agentsSrc, /this\.showRunSpace\(machineOf\(addr\)/, 'Sincronizar muestra el espacio del run antes del keep');
+  });
+});
+
+describe('bond-pane: cabecera de panel como la de herdr-app, ocultar en vez de cerrar agentes de run', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let pm: any;
+  before(async () => {
+    pm = await import(path.join(modsDir, 'bond-pane', 'model.js'));
+  });
+  it('isRunAgent: agentes en otra máquina y el orquestador; no shells ni terminales locales', () => {
+    assert.strictEqual(pm.isRunAgent('bond-run-r1/t3', { agent: true }), true);
+    assert.strictEqual(pm.isRunAgent('bond-run-r1/t1', null), true, 'el orquestador siempre');
+    assert.strictEqual(pm.isRunAgent('bond-run-r1/t4', { shell: true }), false, 'shell del run: se cierra');
+    assert.strictEqual(pm.isRunAgent('t3', { agent: true }), false, 'agente local: herdr-app normal');
+  });
+  it('paneTitle: «agy · tester-1»; sin repetir ni enseñar tN', () => {
+    assert.strictEqual(pm.paneTitle('agy', 'tester-1'), 'agy · tester-1');
+    assert.strictEqual(pm.paneTitle('pi', 'agent'), 'pi');
+    assert.strictEqual(pm.paneTitle('pi', 't4'), 'pi');
+    assert.strictEqual(pm.paneTitle('', null), 'shell');
+  });
+  it('el layout bond pone bond-pane como cabecera de cada panel y el mod nunca hace pane.close de un agente de run', () => {
+    const layout = JSON.parse(fs.readFileSync(path.join(repoRoot, 'app', 'layouts', 'bond.json'), 'utf8'));
+    const find = (n: { id?: string; children?: unknown[] }, id: string): { content?: { pane?: { header?: { content?: { mod?: string } } } } } | null => {
+      if (n.id === id) return n as never;
+      for (const c of n.children ?? []) {
+        const r = find(c as never, id);
+        if (r) return r;
+      }
+      return null;
+    };
+    assert.strictEqual(find(layout, 'main')?.content?.pane?.header?.content?.mod, 'bond-pane');
+    const src = fs.readFileSync(path.join(modsDir, 'bond-pane', 'main.js'), 'utf8');
+    assert.match(src, /runAgent\s*\?\s*this\.button\(t, `bp-h-\$\{pane\}`, "hide"/);
+    assert.match(src, /run\("terminal\.park", \{ terminal: addr \}\)/);
+  });
+  it('bond-agents rehace el espacio del run si desaparece', () => {
+    const src = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
+    assert.match(src, /if \(!space\) \{\s*\/\/[^\n]*\n\s*this\.showRunSpace\(machine, this\.runTitle\(targetRun\)\);/);
   });
 });

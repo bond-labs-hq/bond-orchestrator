@@ -90,6 +90,15 @@
                       "focus": {
                         "width": 1,
                         "color": "accent"
+                      },
+                      "lone": true,
+                      "header": {
+                        "content": {
+                          "mod": "bond-pane"
+                        },
+                        "height": 30,
+                        "position": "top",
+                        "reveal": "always"
                       }
                     }
                   }
