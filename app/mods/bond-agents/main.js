@@ -14,6 +14,8 @@ export default class BondAgents extends View {
     this.tickets = [];
     this.teamStatusByRun = {};
     this.terminalsByRun = {};
+    // Delegates already mirrored into the window as panes (terminal.keep).
+    this.autoMirror = new Set();
     this.loadError = null;
     this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;
     this.selectedTicketId = shared(SELECTED_TICKET_KEY) ?? null;
@@ -79,6 +81,19 @@ export default class BondAgents extends View {
 
         this.teamStatusByRun = statusMap;
         this.terminalsByRun = terminalsMap;
+
+        // P4+: open each delegate terminal automatically as a pane of this
+        // window (terminal.keep), instead of waiting for a click on a peek
+        // overlay. Once per address; the leader (/t1) already has its pane.
+        for (const t of terminalsMap[targetRun?.id] ?? []) {
+          const addr = t?.address;
+          if (!addr || addr.endsWith("/t1")) continue;
+          if (this.autoMirror.has(addr)) continue;
+          this.autoMirror.add(addr);
+          try {
+            run("terminal.keep", { terminal: addr, place: "tab" });
+          } catch {}
+        }
       } catch (e) {
         this.loadError = String(e?.message ?? e);
       }
@@ -90,10 +105,14 @@ export default class BondAgents extends View {
     if (!row.pane) return;
     const addr = String(row.pane);
     try {
-      // Machine addresses (<machine>/<terminal>) are hc terminals: peek mirrors
-      // them over the tab (pane.focus only focuses a block that already exists).
+      // Machine addresses (<machine>/<terminal>) are hc terminals: once kept
+      // as a pane just focus that block; otherwise peek (offer keep-as-tab).
       if (addr.includes("/")) {
-        run("terminal.peek", { terminal: addr });
+        if (this.autoMirror.has(addr)) {
+          run("pane.focus", { terminal: addr });
+        } else {
+          run("terminal.peek", { terminal: addr });
+        }
       } else {
         run("pane.focus", { pane: addr });
       }
