@@ -6,7 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, run, shared, setShared, panes, spaces, terminals } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, HIDDEN_KEY, INIT_TAB, agentIcon, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -255,355 +255,134 @@ export default class BondAgents extends View {
     this.reconcileView();
   }
 
-  agentRow(row, t) {
-    const toneColor = t[row.style?.tone] ?? t.foreground ?? "#ffffff";
-    const agentName = String(row.agentName ?? "agente");
-    const repoLabel = String(row.repoLabel ?? "-");
-    const icon = String(row.style?.icon ?? "•");
-    const label = String(row.style?.label ?? "Desconocido");
-    const ahead = String(row.aheadLabel ?? "-");
-    const files = String(row.filesLabel ?? "-");
-    const isLeader = agentName === "hub leader" || agentName === "Orquestador" || repoLabel === "orquestador" || row.agent?.name === "hub leader" || row.agent?.name === "Orquestador" || row.path === "/workspace/hub";
-    const roleTag = isLeader ? "Orquestador" : (row.isDelegate ? "Delegado" : "Worker");
-    const rowBorder = isLeader ? (t.bond_indigo ?? t.accent) : (row.isDelegate ? (t.bond_purple ?? t.accent) : t.border);
-    const initials = isLeader ? "👑" : agentName.slice(0, 2).toUpperCase();
-    // The agent's own icon (herdr's program for its terminal, else its kind's): pi, agy, claude...
+  /** One agent as a list row (lista compacta, 2026-11-23): its icon, name, state with a fixed
+   *  width (never past the edge), «program · role», stats only when there are some. Click:
+   *  its terminal; the eye button hides it (or shows it again when hidden). */
+  agentRow(row, t, hidden = false) {
+    const name = rowName(row);
+    const leader = isLeaderRow(row);
+    const slug = String(row.pane ?? name).replace(/[^a-zA-Z0-9]/g, "_");
     let program = null;
     try {
       program = row.pane ? (terminals() ?? []).find((x) => x.address === row.pane)?.program ?? null : null;
     } catch {}
     const pic = agentIcon(program, row.agent?.kind || row.agentName);
+    // «en espera» in the waiting yellow (its style tone is the red `blocked`); the rest as styled.
+    const tone = row.style?.label === "En espera" ? stateColor(t, "waiting") : (t[row.style?.tone] ?? t.dim);
+    const stateLabel = String(row.style?.label ?? "—").toLowerCase();
+    const stats = rowStats(row);
+    const remote = String(row.pane ?? "").includes("/");
+    const mono = (el) => el.font_family("JetBrains Mono");
 
-    return v_flex()
-      .id(`agent-row-${agentName}-${repoLabel}`)
-      .w_full()
-      .p(8)
-      .rounded(UI.radius)
-      .bg(t.surface)
-      .border_1()
-      .border_color(rowBorder)
-      .gap(6)
-      .child(
-        // Header row: Avatar + Name/Role + Worktree + Status badge
-        h_flex()
-          .items_start()
-          .justify_between()
-          .gap(6)
-          .child(
-            h_flex()
-              .items_center()
-              .gap(6)
-              .child(
-                div()
-                  .size(28)
-                  .rounded(UI.radius)
-                  .bg(isLeader ? t.popover : t.raised)
-                  .border_1()
-                  .border_color(isLeader ? (t.bond_indigo ?? t.accent) : t.border)
-                  .flex()
-                  .items_center()
-                  .justify_center()
-                  .text_size(isLeader ? 11 : UI.text.tiny)
-                  .font_semibold()
-                  .font_family("JetBrains Mono")
-                  .text_color(isLeader ? (t.bond_indigo ?? t.accent) : t.muted)
-                  .child(pic
-                    ? (pic.tint ? svg(pic.icon).size(16).text_color(t.foreground) : image(pic.icon).w(16).h(16))
-                    : initials)
-              )
-              .child(
-                v_flex()
-                  .gap(1)
-                  .child(
-                    h_flex()
-                      .items_center()
-                      .gap(4)
-                      .child(
-                        div()
-                          .text_size(UI.text.body)
-                          .font_semibold()
-                          .font_family("JetBrains Mono")
-                          .text_color(t.foreground)
-                          .child(row.minion ? `${row.minion} · ${agentName}` : agentName)
-                      )
-                      .child(
-                        div()
-                          .px(4)
-                          .py(0.5)
-                          .rounded(4)
-                          .bg(t.raised)
-                          .border_1()
-                          .border_color(t.border)
-                          .text_size(UI.text.tiny)
-                          .font_family("JetBrains Mono")
-                          .text_color(isLeader ? (t.bond_indigo ?? t.accent) : t.dim)
-                          .child(roleTag)
-                      )
-                  )
-                  .child(
-                    div()
-                      .text_size(UI.text.tiny)
-                      .font_family("JetBrains Mono")
-                      .text_color(t.muted)
-                      .truncate()
-                      .child(repoLabel)
-                  )
-              )
-          )
-          .child(
-            h_flex()
-              .gap(3)
-              .items_center()
-              .px(5)
-              .py(1)
-              .rounded(UI.radius)
-              .bg(t.raised)
-              .border_1()
-              .border_color(t.border)
-              .text_size(UI.text.tiny)
-              .font_family("JetBrains Mono")
-              .text_color(toneColor)
-              .child(icon)
-              .child(label)
-          )
-      )
-      // Stats box
-      .child(
-        v_flex()
-          .p(6)
-          .rounded(UI.radius)
-          .bg(t.raised)
-          .border_1()
-          .border_color(t.border)
-          .gap(2)
-          .font_family("JetBrains Mono")
-          .text_size(UI.text.tiny)
-          .text_color(t.dim)
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .child(div().child(row.isDelegate ? "Where:" : "Git Worktree:"))
-              .child(div().font_semibold().text_color(t.working).child(row.isDelegate ? String(row.where || row.path || "-") : `${ahead} commits · ${files} ficheros`))
-          )
-          .when(Boolean(row.branch) && !row.isDelegate, (el) =>
-            el.child(
-              h_flex()
-                .items_center()
-                .justify_between()
-                .child(div().child("Rama:"))
-                .child(div().text_color(t.muted).truncate().child(String(row.branch)))
-            )
-          )
-      )
-      // Question block if waiting
-      .when(Boolean(row.question), (el) => {
-        const qText = typeof row.question === "object"
-          ? String(row.question.text ?? JSON.stringify(row.question))
-          : String(row.question);
-        return el.child(
-          v_flex()
-            .w_full()
-            .p(6)
-            .rounded(UI.radius)
-            .bg(t.popover)
-            .border_1()
-            .border_color(stateColor(t, "waiting"))
-            .gap(2)
-            .font_family("JetBrains Mono")
-            .child(
-              div()
-                .text_size(UI.text.tiny)
-                .font_semibold()
-                .text_color(stateColor(t, "waiting"))
-                .child("Esperando respuesta:")
-            )
-            .child(
-              div()
-                .text_size(UI.text.small)
-                .text_color(t.foreground)
-                .child(qText)
-            )
-        );
-      })
-      // Actions: hide (E4) and «Sincronizar Terminal» (brings it back, un-hidden)
-      .when(Boolean(row.pane), (el) => {
-        const hidden = String(row.pane).includes("/") && readHidden(shared(HIDDEN_KEY)).has(String(row.pane));
-        const link = (id, text, color, action) => div()
-          .id(id)
-          .text_size(UI.text.tiny)
-          .font_family("JetBrains Mono")
-          .text_color(color)
-          .cursor_pointer()
-          .hover((s) => s.text_color(t.foreground))
-          .on_click(action)
-          .child(text);
-        const slug = String(row.pane).replace(/[^a-zA-Z0-9]/g, "_");
-        return el.child(
-          h_flex()
-            .justify_between()
-            .items_center()
-            .pt(1)
-            .child(hidden
-              ? div().id(`agent-hidden-${slug}`).text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.dim).child("Oculto · sigue vivo")
-              : (String(row.pane).includes("/")
-                ? link(`agent-hide-${slug}`, "Ocultar", t.dim, () => this.hideAgent(row))
-                : div()))
-            .child(link(`agent-sync-${slug}`, "Sincronizar Terminal >", t.accent, () => this.focusAgent(row)))
-        );
-      });
+    const avatar = div().size(26).flex_none().rounded(UI.radius).bg(t.raised).border_1()
+      .border_color(leader ? (t.bond_indigo ?? t.accent) : t.border)
+      .flex().items_center().justify_center()
+      .child(pic
+        ? (pic.tint ? svg(pic.icon).size(15).text_color(t.foreground) : image(pic.icon).w(15).h(15))
+        : mono(div().text_size(UI.text.tiny).font_semibold().text_color(t.muted)).child(leader ? "👑" : name.slice(0, 2).toUpperCase()));
+
+    return h_flex().id(`agent-row-${name}-${slug}`).w_full().min_w(0).items_start().gap(8).px(6).py(6)
+      .rounded(UI.radius).cursor_pointer().hover((st) => st.bg(t.hover))
+      .when(hidden, (el) => el.opacity(0.6))
+      .on_click(() => this.focusAgent(row))
+      .child(avatar)
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(h_flex().w_full().min_w(0).items_center().gap(6)
+          .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.body).font_semibold().text_color(t.foreground)).child(name))
+          .child(mono(h_flex().flex_none().items_center().gap(4).text_size(UI.text.tiny).text_color(tone))
+            .child(div().size(6).flex_none().rounded(3).bg(tone))
+            .child(div().max_w(76).truncate().child(stateLabel))))
+        .child(mono(div().w_full().truncate().text_size(UI.text.tiny).text_color(t.dim)).child(rowRole(row)))
+        .when(Boolean(stats), (el) => el.child(mono(div().w_full().truncate().text_size(UI.text.tiny).text_color(t.muted)).child(stats))))
+      .when(remote, (el) => el.child(
+        div().id(`agent-${hidden ? "show" : "hide"}-${slug}`).flex_none().p(3).rounded(4).text_color(t.dim)
+          .hover((st) => st.bg(t.raised).text_color(t.foreground))
+          .tooltip(hidden ? "Mostrar (vuelve a su pestaña)" : "Ocultar (el agente sigue vivo)")
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (hidden) this.focusAgent(row);
+            else this.hideAgent(row);
+          })
+          .child(svg(`mods/bond-agents/${hidden ? "eye" : "eye-off"}.svg`).size(14))));
   }
 
+  /** The run: title (two lines at most), branch and state, the PESTAÑAS | PANELES switch,
+   *  one attention notice when an agent waits for the person, then the agents and the
+   *  hidden ones apart. */
   renderSection(s, t) {
-    const isSelected = Boolean(s.isSelected);
     const color = stateColor(t, s.state) ?? t.foreground ?? "#ffffff";
+    const waitColor = stateColor(t, "waiting");
     const title = String(s.title ?? s.run?.id ?? s.ticket?.id ?? "Run");
     const stateText = String(s.state ?? "").toUpperCase();
+    const branch = String(s.ticket?.target_branch || s.rows.find((r) => r.branch)?.branch || "");
+    const hiddenSet = readHidden(shared(HIDDEN_KEY));
+    const isHidden = (r) => String(r.pane ?? "").includes("/") && hiddenSet.has(String(r.pane));
+    const shown = s.rows.filter((r) => !isHidden(r));
+    const hiddenRows = s.rows.filter(isHidden);
+    const att = attentionOf(shown, s.state === "waiting" ? s.run?.failure_reason : null);
+    const panels = Boolean(s.run && this.isPanels(s.run.id));
+    const mono = (el) => el.font_family("JetBrains Mono");
+    const divider = () => div().w_full().h(1).bg(t.border);
 
-    return v_flex()
-      .id(`agents-section-${s.run?.id ?? s.ticket?.id ?? "run"}`)
-      .w_full()
-      .p(8)
-      .rounded(UI.radiusLg)
-      .bg(t.chrome)
-      .border_1()
-      .border_color(isSelected ? t.ring : t.border)
-      .gap(6)
-      .child(
-        h_flex()
-          .items_center()
-          .justify_between()
-          .p(4)
-          .border_b(1)
-          .border_color(t.border)
-          .child(
-            div()
-              .flex_1()
-              .text_size(UI.text.body)
-              .font_semibold()
-              .font_family(UI.fontSans)
-              .text_color(t.foreground)
-              .truncate()
-              .child(title)
-          )
-          .child(
-            s.run
-              ? div()
-                  .px(6)
-                  .py(1)
-                  .mr(4)
-                  .rounded(UI.radius)
-                  .bg(this.isPanels(s.run.id) ? (t.bond_indigo ?? t.accent) : t.raised)
-                  .border_1()
-                  .border_color(this.isPanels(s.run.id) ? (t.bond_indigo ?? t.accent) : t.border)
-                  .text_size(UI.text.tiny)
-                  .font_family("JetBrains Mono")
-                  .font_semibold()
-                  .text_color(this.isPanels(s.run.id) ? t.background ?? t.chrome : t.dim)
-                  .cursor_pointer()
-                  .hover((st) => st.text_color(t.foreground))
-                  .on_click(() => this.togglePanels(s.run?.id))
-                  .child(this.isPanels(s.run.id) ? "PANELES" : "PESTAÑAS")
-              : div()
-          )
-          .child(
-            div()
-              .px(6)
-              .py(1)
-              .rounded(UI.radius)
-              .bg(t.raised)
-              .border_1()
-              .border_color(color)
-              .text_size(UI.text.tiny)
-              .font_family("JetBrains Mono")
-              .font_semibold()
-              .text_color(color)
-              .child(stateText)
-          )
-      )
-      .when(Boolean(s.run?.failure_reason), (el) =>
-        el.child(
-          h_flex()
-            .p(6)
-            .rounded(UI.radius)
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.border)
-            .gap(4)
-            .items_center()
-            .font_family("JetBrains Mono")
-            .text_size(UI.text.small)
-            .child(div().font_semibold().text_color(stateColor(t, "waiting")).flex_none().child("motivo:"))
-            .child(div().text_color(t.foreground).truncate().child(String(s.run.failure_reason)))
-        )
-      )
+    const seg = (id, label, on) => mono(div().id(id).flex_1().py(3).rounded(UI.radius).flex().justify_center()
+      .text_size(UI.text.tiny).font_semibold().cursor_pointer()
+      .bg(on ? t.surface : t.raised).text_color(on ? t.foreground : t.dim)
+      .border_1().border_color(on ? t.border : t.raised)
+      .hover((st) => st.text_color(t.foreground))
+      .on_click(() => {
+        if (!on && s.run) this.togglePanels(s.run.id);
+      }))
+      .child(label);
+
+    return v_flex().id(`agents-section-${s.run?.id ?? s.ticket?.id ?? "run"}`).w_full().min_w(0).gap(8)
+      // Run header
+      .child(v_flex().w_full().min_w(0).gap(5)
+        .child(div().id("agents-run-title").w_full().max_h(36).overflow_hidden().tooltip(title)
+          .text_size(UI.text.body).font_semibold().font_family(UI.fontSans).text_color(t.foreground).child(title))
+        .child(h_flex().w_full().min_w(0).items_center().gap(6)
+          .child(h_flex().flex_1().min_w(0).items_center().gap(4).text_color(t.dim)
+            .when(Boolean(branch), (el) => el
+              .child(svg("mods/bond-agents/branch.svg").size(12).flex_none())
+              .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny)).child(branch))))
+          .child(mono(h_flex().flex_none().items_center().gap(4).text_size(UI.text.tiny).font_semibold().text_color(color))
+            .child(div().size(6).rounded(3).bg(color))
+            .child(stateText)))
+        .when(Boolean(s.run), (el) => el.child(h_flex().w_full().p(2).gap(2).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+          .child(seg("agents-mode-tabs", "Pestañas", !panels))
+          .child(seg("agents-mode-panels", "Paneles", panels)))))
+      // One attention notice
+      .when(Boolean(att), (el) => el.child(v_flex().w_full().p(8).gap(4).rounded(UI.radius).bg(t.popover).border_1().border_color(waitColor)
+        .child(h_flex().items_center().gap(6)
+          .child(div().size(7).rounded(4).flex_none().bg(waitColor))
+          .child(div().flex_1().min_w(0).truncate().text_size(UI.text.small).font_semibold().font_family(UI.fontSans).text_color(waitColor).child(`${att.name} te necesita`)))
+        .when(Boolean(att.text), (sub) => sub.child(div().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.foreground).child(`«${att.text}»`)))
+        .when(Boolean(att.row?.pane), (sub) => sub.child(h_flex().justify_end()
+          .child(mono(div().id("agents-answer").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
+            .hover((st) => st.text_color(t.foreground)).on_click(() => this.focusAgent(att.row))).child("Responder →"))))))
+      // Why it failed, when nobody is waiting (a waiting run says it in the notice)
+      .when(!att && Boolean(s.run?.failure_reason), (el) => el.child(h_flex().w_full().min_w(0).gap(4).items_center()
+        .child(mono(div().flex_none().text_size(UI.text.tiny).font_semibold().text_color(color)).child("motivo:"))
+        .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).text_color(t.foreground)).child(String(s.run.failure_reason)))))
       .when(Boolean(s.run?.hub_analysis || s.ticket?.analysis), (el) => {
         const a = s.run?.hub_analysis || s.ticket?.analysis;
         const gaps = Array.isArray(a?.gaps) ? a.gaps : [];
         const fixable = gaps.filter((g) => g?.fix || g?.fixable).length;
         const isReady = a?.status === "ready";
-        return el.child(
-          v_flex()
-            .p(8)
-            .rounded(UI.radius)
-            .bg(t.popover)
-            .border_1()
-            .border_color(t.border)
-            .gap(4)
-            .font_family("JetBrains Mono")
-            .text_size(UI.text.small)
-            .child(
-              h_flex()
-                .items_center()
-                .gap(4)
-                .child(div().font_semibold().text_color(t.dim).child("bond hub check:"))
-                .child(
-                  div()
-                    .font_semibold()
-                    .text_color(isReady ? t.working : t.blocked)
-                    .child(isReady ? "análisis: listo" : `${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"} (${fixable} con arreglo)`)
-                )
-            )
-            .when(gaps.length > 0, (sub) =>
-              sub.children(
-                gaps.map((g) =>
-                  div()
-                    .text_size(UI.text.tiny)
-                    .font_family("JetBrains Mono")
-                    .text_color(t.dim)
-                    .child(String(`· ${g?.message || g?.id || "hueco detectado"}${g?.fix || g?.fixable ? " (se arregla solo)" : ""}`))
-                )
-              )
-            )
-            .when(Boolean(a?.summary), (sub) =>
-              sub.child(
-                div()
-                  .text_size(UI.text.tiny)
-                  .font_family("JetBrains Mono")
-                  .text_color(t.dim)
-                  .child(String(`agente de hub: ${a.summary}`))
-              )
-            )
-        );
+        return el.child(mono(v_flex().w_full().p(8).gap(3).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).text_size(UI.text.tiny))
+          .child(h_flex().gap(4).items_center()
+            .child(div().font_semibold().text_color(t.dim).child("bond hub check:"))
+            .child(div().font_semibold().text_color(isReady ? t.working : t.blocked)
+              .child(isReady ? "análisis: listo" : `${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"} (${fixable} con arreglo)`)))
+          .children(gaps.map((g) => div().text_color(t.dim).child(String(`· ${g?.message || g?.id || "hueco detectado"}${g?.fix || g?.fixable ? " (se arregla solo)" : ""}`))))
+          .when(Boolean(a?.summary), (sub) => sub.child(div().text_color(t.dim).child(String(`agente de hub: ${a.summary}`)))));
       })
-      .when(s.rows.length === 0, (el) =>
-        el.child(
-          div()
-            .p(8)
-            .text_size(UI.text.small)
-            .font_family("JetBrains Mono")
-            .text_color(t.dim)
-            .child("Sin equipo de agentes activo")
-        )
-      )
-      .when(s.rows.length > 0, (el) =>
-        el.child(
-          v_flex()
-            .w_full()
-            .gap(6)
-            .children(s.rows.map((r) => this.agentRow(r, t)))
-        )
-      );
+      .child(divider())
+      .when(s.rows.length === 0, (el) => el.child(mono(div().p(6).text_size(UI.text.small).text_color(t.dim)).child("Sin equipo de agentes activo")))
+      .when(shown.length > 0, (el) => el.child(v_flex().w_full().gap(2).children(shown.map((r) => this.agentRow(r, t, false)))))
+      .when(hiddenRows.length > 0, (el) => el
+        .child(divider())
+        .child(mono(div().px(6).text_size(UI.text.tiny).font_semibold().text_color(t.dim)).child(`Ocultos (${hiddenRows.length})`))
+        .child(v_flex().w_full().gap(2).children(hiddenRows.map((r) => this.agentRow(r, t, true)))));
   }
 
   render() {
@@ -638,18 +417,12 @@ export default class BondAgents extends View {
           .justify_between()
           .p(2)
           .child(
-            h_flex()
-              .items_center()
-              .gap(6)
-              .child(div().text_size(14).child("👥"))
-              .child(
-                div()
-                  .text_size(UI.text.title)
-                  .font_bold()
-                  .font_family(UI.fontSans)
-                  .text_color(t.foreground)
-                  .child("AGENTES")
-              )
+            div()
+              .text_size(UI.text.small)
+              .font_semibold()
+              .font_family(UI.fontSans)
+              .text_color(t.muted)
+              .child("AGENTES")
           )
           .child(
             h_flex()

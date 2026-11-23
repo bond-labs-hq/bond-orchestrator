@@ -50,6 +50,15 @@
 
 ### Novedades
 
+- **Panel Agentes rediseñado (lista compacta):** sin tarjetas anidadas. Cabecera del run con
+  el título en dos líneas, la rama, el estado y un conmutador segmentado Pestañas | Paneles; un
+  único aviso «gru te necesita» con la pregunta y «Responder →»; una fila por agente con su
+  icono, nombre, «programa · rol» y el estado con ancho fijo (ya no se sale de la tarjeta);
+  commits y ficheros solo cuando hay datos; clic en la fila para ir a su terminal, ocultar con
+  el icono del ojo, y los ocultos agrupados aparte.
+- **Iconos de agente en el panel Agentes:** cada fila lleva el icono de su agente (pi, agy,
+  Claude, Codex, Copilot…), el que herdr-app detecta para su terminal o, si no, el de su tipo;
+  las iniciales quedan para los que no tienen icono.
 - **gru y minions:** la terminal del orquestador de cada run se llama `gru` (como en bond) y
   el panel Agentes y la cabecera de panel muestran el nombre delante del programa («gru ·
   pi», «kevin · antigravity»). Con bond 1.16.7 o posterior, los delegados toman el primer

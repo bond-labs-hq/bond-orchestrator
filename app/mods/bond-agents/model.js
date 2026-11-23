@@ -454,3 +454,61 @@ export function initTabToClose(space, paneList, machine, agentAddrs = []) {
   const leaderShown = (paneList ?? []).some((p) => tabIds.has(p.tab) && termIndex(p.terminal) === 1 && machineOf(p.terminal) === machine);
   return leaderShown ? init.id : null;
 }
+
+// --- Panel Agentes, lista compacta (2026-11-23): one row per agent, no nested cards. ---
+
+/** Is this row the run's orchestrator (gru / the hub leader)? */
+export function isLeaderRow(row) {
+  const pane = String(row?.pane ?? row?.agent?.pane ?? "");
+  return row?.repo === "orquestador" || row?.repoLabel === "orquestador" || row?.agent?.name === "hub leader"
+    || row?.path === "/workspace/hub" || pane.endsWith("/t1");
+}
+
+/** The row's name: its terminal's (gru, a minion), else its program's. */
+export function rowName(row) {
+  return String(row?.minion || row?.agentName || "agente");
+}
+
+/** Short program names for the role line (the command people type). */
+const KIND_SHORT = { antigravity: "agy", "claude-code": "claude", "github-copilot": "copilot", "gemini-cli": "gemini" };
+
+/** «agy · orquestador», «pi · delegado», «claude · web» (a hub worker shows its repo). */
+export function rowRole(row) {
+  const raw = String(row?.agentName || row?.agent?.kind || "agente");
+  const kind = KIND_SHORT[raw.toLowerCase()] ?? raw;
+  const role = isLeaderRow(row) ? "orquestador" : row?.isDelegate ? "delegado" : String(row?.repoLabel || "worker");
+  return `${kind} · ${role}`;
+}
+
+/** «3 commits · 5 ficheros», or null when there is nothing to say (no empty dashes). */
+export function rowStats(row) {
+  const ahead = Number(row?.ahead) || 0;
+  const files = Array.isArray(row?.files) ? row.files.length : Number(row?.files) || 0;
+  const dirty = Number(row?.dirty) || 0;
+  const parts = [];
+  if (ahead > 0) parts.push(`${ahead} ${ahead === 1 ? "commit" : "commits"}`);
+  if (files > 0 || dirty > 0) parts.push(`${files || dirty} ${(files || dirty) === 1 ? "fichero" : "ficheros"}`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+const GENERIC_WAIT = /^\s*esperando respuesta\s*:?/i;
+
+/**
+ * The one attention notice of a run: the first row that waits for the person (a question,
+ * or a waiting state), as { row, name, text }; `text` is the question itself, or null when
+ * it only says «Esperando respuesta: x» (the title already says who). Null when none waits.
+ */
+export function attentionOf(rows, runReason = null) {
+  // The run's own reason (failure_reason of a waiting run) is the question when no row has one.
+  const fallback = runReason == null ? "" : String(runReason);
+  for (const row of rows ?? []) {
+    const q = row?.question ?? (isLeaderRow(row) && fallback ? fallback : null);
+    const text = q == null ? "" : typeof q === "object" ? String(q.text ?? "") : String(q);
+    const waiting = row?.style?.tone === "blocked" || /espera|blocked|bloque/i.test(String(row?.agentStatus ?? ""));
+    if (text.trim() || waiting) {
+      return { row, name: rowName(row), text: text.trim() && !GENERIC_WAIT.test(text) ? text.trim() : null };
+    }
+  }
+  return null;
+}
+

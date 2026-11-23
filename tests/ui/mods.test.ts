@@ -1631,3 +1631,40 @@ describe('panel Agentes: el icono de cada agente (2026-11-23)', () => {
     assert.match(src, /pic\.tint \? svg\(pic\.icon\)/);
   });
 });
+
+describe('panel Agentes · lista compacta (2026-11-23)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let m: any;
+  before(async () => {
+    m = await import(path.join(modsDir, 'bond-agents', 'model.js'));
+  });
+  const gru = { repo: 'orquestador', pane: 'bond-run-r1/t1', minion: 'gru', agentName: 'antigravity', ahead: 3, files: ['a', 'b'], style: { label: 'En espera', tone: 'blocked' }, agentStatus: 'en espera' };
+  const kevin = { isDelegate: true, pane: 'bond-run-r1/t2', minion: 'kevin', agentName: 'pi', ahead: 0, files: [], style: { label: 'Trabajando', tone: 'working' }, agentStatus: 'working', question: null };
+
+  it('nombre, rol corto y estadísticas solo con datos', () => {
+    assert.strictEqual(m.rowName(gru), 'gru');
+    assert.strictEqual(m.rowRole(gru), 'agy · orquestador');
+    assert.strictEqual(m.rowRole(kevin), 'pi · delegado');
+    assert.strictEqual(m.rowRole({ agentName: 'claude', repoLabel: 'web' }), 'claude · web', 'un worker de hub enseña su repo');
+    assert.strictEqual(m.rowStats(gru), '3 commits · 2 ficheros');
+    assert.strictEqual(m.rowStats(kevin), null, 'sin «- commits · - ficheros»');
+    assert.strictEqual(m.rowStats({ ahead: 1, files: ['x'] }), '1 commit · 1 fichero');
+  });
+
+  it('un solo aviso: quién espera y su pregunta; la genérica «Esperando respuesta» no se repite', () => {
+    assert.deepStrictEqual(m.attentionOf([kevin, gru], '¿Creo /users?'), { row: gru, name: 'gru', text: '¿Creo /users?' });
+    assert.strictEqual(m.attentionOf([gru], 'Esperando respuesta: agy').text, null);
+    assert.strictEqual(m.attentionOf([kevin]), null, 'nadie espera');
+    assert.strictEqual(m.attentionOf([{ ...kevin, question: { text: '¿Sigo?' } }]).text, '¿Sigo?');
+  });
+
+  it('la vista: filas sin tarjetas anidadas, estado de ancho fijo, aviso único, ocultos aparte y conmutador segmentado', () => {
+    const src = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
+    assert.match(src, /\.child\(div\(\)\.max_w\(76\)\.truncate\(\)\.child\(stateLabel\)\)/, 'el estado no se sale');
+    assert.match(src, /attentionOf\(shown, s\.state === "waiting" \? s\.run\?\.failure_reason : null\)/);
+    assert.match(src, /`Ocultos \(\$\{hiddenRows\.length\}\)`/);
+    assert.match(src, /seg\("agents-mode-tabs", "Pestañas", !panels\)/);
+    assert.ok(!src.includes('Git Worktree:'), 'sin la caja de worktree vacía');
+    assert.ok(!src.includes('Esperando respuesta:"'), 'la pregunta ya no se repite dentro de la fila');
+  });
+});
