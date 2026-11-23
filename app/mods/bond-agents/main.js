@@ -3,7 +3,7 @@
 // fetched from GET /api/v1/runs/:id/team-status within the container.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, run, shared, setShared, readTextFile, writeTextFile, home } from "herdr";
+import { theme, run, shared, setShared, readTextFile, writeTextFile, appHome } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
 import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections } from "./model.js";
@@ -154,7 +154,7 @@ export default class BondAgents extends View {
   async applyPanelLayout() {
     try {
       const name = String(shared("layout") || "bond");
-      const path = `${home()}/layouts/${name}.json`;
+      const path = `${appHome()}/layouts/${name}.json`;
       const text = await readTextFile(path);
       if (text == null) return;
       let doc;
