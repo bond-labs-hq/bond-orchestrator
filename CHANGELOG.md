@@ -2,8 +2,31 @@
 
 ## Sin publicar
 
+### Novedades
+
+- **Jira Cloud como historia y credenciales para los agentes (plan bond-app-azure-jira P2):**
+  los tickets pueden vincular issues de Jira Cloud (`https://<sitio>.atlassian.net/browse/KEY-123`)
+  como historia de usuario del run, con rama `feat/jira-<sitio>-<key>`.
+  Ajustes añade la sección «Jira» (entre GitHub e Imagen) para configurar el sitio, email y API
+  token (verificado mediante `/rest/api/3/myself`), con interruptor «Disponible para los agentes»
+  activado por defecto.
+  El alta de ticket en `bond-board` permite listar issues asignadas abiertas y buscar en Jira por texto
+  o clave, rellenando la URL, el título y la historia (resumen + descripción en texto plano convertida
+  desde Atlassian Document Format).
+  Con «Disponible para los agentes» activado, las variables `JIRA_URL`, `JIRA_USERNAME` y `JIRA_API_TOKEN`
+  se inyectan a los agentes del run por stdin en ficheros 0600 (`agent-env.d/jira.env`), sin pasar por
+  `docker -e` ni argumentos.
+
 ### Arreglos
 
+- **Revisión P2 (Jira):** el API token no viaja a un sitio distinto del configurado (el run
+  se bloquea con `jira_site_mismatch` y el cliente rechaza hosts que no sean
+  `https://<sitio>.atlassian.net`); no se siguen redirecciones (el `Authorization` no salta
+  de host). La búsqueda del alta reconoce claves `KEY-123` (`key = … OR text ~ …`), sigue la
+  paginación de `/search/jql` hasta 200 issues y escapa barras invertidas en la JQL. El id
+  del ticket de Jira incluye el sitio (`jira-<sitio>-<key>`) para que no colisionen claves
+  repetidas entre sitios. En Ajustes se puede guardar con el token vacío para conservarlo,
+  y el alta ya no muestra resultados de búsqueda de Jira obsoletos.
 - **Reconfigurar pi ya no borra su clave:** Ajustes no enseña la clave guardada, y guardar
   el formulario con el campo vacío dejaba el provider sin `apiKey` (pi no arranca: «No API key
   found»). Ahora un provider guardado sin clave conserva la que tenía, y si nunca tuvo se guarda

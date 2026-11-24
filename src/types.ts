@@ -176,6 +176,24 @@ export function parseGitHubIssueUrl(url: string): { owner: string; repo: string;
   };
 }
 
+/** Plan bond-app-azure-jira P2: validate Jira issue URL: https://<site>.atlassian.net/browse/<KEY-123> */
+export function validateJiraIssueUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const clean = url.trim().replace(/[#?].*$/, '');
+  return /^https:\/\/[a-zA-Z0-9_-]+\.atlassian\.net\/browse\/[a-zA-Z0-9_-]+$/.test(clean);
+}
+
+/** Plan bond-app-azure-jira P2: parse Jira issue URL into site and issueKey. */
+export function parseJiraIssueUrl(url: string): { site: string; issueKey: string } {
+  const clean = url.trim().replace(/[#?].*$/, '');
+  const m = /^https:\/\/([a-zA-Z0-9_-]+\.atlassian\.net)\/browse\/([a-zA-Z0-9_-]+)$/.exec(clean);
+  if (!m) throw new Error(`Not a Jira issue URL: '${url}'`);
+  return {
+    site: `https://${m[1]}`,
+    issueKey: m[2],
+  };
+}
+
 export interface Run {
   id: string;
   ticket_id: string;
@@ -408,6 +426,42 @@ export function validateGitHubToken(token: unknown): token is string {
 /** A GitHub login: 1-39 letters, digits or single hyphens. */
 export function validateGitHubLogin(login: unknown): login is string {
   return typeof login === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login);
+}
+
+/** Plan bond-app-azure-jira P2: Jira Cloud credential. */
+export interface JiraCredential {
+  site: string;
+  email: string;
+  token: string;
+  agents_enabled: boolean;
+  account_name?: string | null;
+  updated_at: string;
+}
+
+export interface JiraCredentialSummary {
+  configured: boolean;
+  site?: string;
+  email?: string;
+  agents_enabled?: boolean;
+  account_name?: string | null;
+  updated_at?: string;
+}
+
+export function validateJiraSite(site: unknown): site is string {
+  if (typeof site !== 'string') return false;
+  return /^https:\/\/[a-zA-Z0-9_-]+\.atlassian\.net\/?$/.test(site.trim());
+}
+
+export function normalizeJiraSite(site: string): string {
+  return site.trim().replace(/\/+$/, '');
+}
+
+export function validateJiraEmail(email: unknown): email is string {
+  return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+export function validateJiraToken(token: unknown): token is string {
+  return typeof token === 'string' && token.trim().length > 0;
 }
 
 /** P7: Row of `bond team status --json` inside the run's container. */

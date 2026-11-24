@@ -106,6 +106,7 @@ export const SECTIONS = [
   { id: "agents", label: "Agentes" },
   { id: "github", label: "GitHub" },
   { id: "azure", label: "Azure DevOps" },
+  { id: "jira", label: "Jira" },
   { id: "image", label: "Imagen" },
   { id: "advanced", label: "Avanzado" },
 ];
@@ -134,7 +135,7 @@ export function missingInImage(setup) {
 }
 
 /** «⚠ n» / «⟳» marks of each section from the loaded state; null when nothing is pending. */
-export function sectionMarks({ conn, setup, creds, now = Date.now() }) {
+export function sectionMarks({ conn, setup, creds, jira, now = Date.now() }) {
   const marks = {};
   if (conn && conn.state !== "ok") marks.orchestrator = { mark: "⚠", tone: "error" };
   if (setup) {
@@ -149,6 +150,9 @@ export function sectionMarks({ conn, setup, creds, now = Date.now() }) {
     if (!setup.github?.configured) marks.github = { mark: "⚠", tone: "error" };
     if (!setup.image?.present) marks.image = { mark: "⚠", tone: "error" };
     else if (setup.image.stale || missingInImage(setup).length) marks.image = { mark: "⟳", tone: "waiting" };
+  }
+  if (jira?.invalid) {
+    marks.jira = { mark: "⚠", tone: "error" };
   }
   return marks;
 }
@@ -270,6 +274,13 @@ export default class BondSettings extends View {
     this.github = null; // what the orchestrator has stored: { configured, login }
     this.ghLocal = null; // the host's gh session: { installed, login, ok }
     this.ghBusy = false;
+    this.jira = null;
+    this.jiraSite = InputState.new({ placeholder: "https://tu-organizacion.atlassian.net" });
+    this.jiraEmail = InputState.new({ placeholder: "tu-email@empresa.com" });
+    this.jiraToken = InputState.new({ placeholder: "API token de Jira Cloud (atlassian.com)" });
+    this.jiraAgentsEnabled = true;
+    this.jiraBusy = false;
+    this.jiraError = null;
     this.setup = null; // W-P2 «Configuración»: el agregado de GET /setup
     this.conn = null; // «Orquestador»: { state, detail } de diagnose()
     this.connBusy = null; // "reconnect" | "restart" | "start" mientras dura la acción
@@ -303,6 +314,12 @@ export default class BondSettings extends View {
         this.creds = (await api("/settings/credentials")) ?? [];
         this.github = (await api("/settings/github")) ?? { configured: false };
         this.azureDevOps = (await api("/settings/azure-devops")) ?? { configured: false };
+        this.jira = (await api("/settings/jira")) ?? { configured: false };
+        if (this.jira?.configured) {
+          if (!this.jiraSite.value()) this.jiraSite.set_value(this.jira.site ?? "");
+          if (!this.jiraEmail.value()) this.jiraEmail.set_value(this.jira.email ?? "");
+          this.jiraAgentsEnabled = this.jira.agents_enabled !== false;
+        }
         if (!this.wizSelection && !this.toolSelection) this.setup = (await api("/setup")) ?? null;
         if (this.setup && this.aptLoaded === null) {
           this.aptLoaded = (this.setup.apt_extra ?? []).join(" ");
@@ -975,6 +992,114 @@ export default class BondSettings extends View {
       .child(this.note("Se comprueba contra la organización al guardar; el PAT se guarda en el orquestador y llega a cada run por stdin, nunca a la imagen."));
   }
 
+  jiraSection() {
+    const t = theme();
+    const j = this.jira;
+    const configured = Boolean(j?.configured);
+    const statusText = configured
+      ? `Conectado como ${j.account_name ?? j.email} en ${j.site}`
+      : "Sin conectar";
+    const statusColor = configured ? this.tone(t, "ok") : t.muted;
+
+    return v_flex().gap(12)
+      .child(this.sectionTitle("Jira", "Para enlazar issues como historia del ticket y dar acceso a los agentes."))
+      .child(v_flex().gap(4)
+        .child(this.status("jira-status", statusText, statusColor))
+        .when(!configured, (el) => el.child(this.note("Jira es opcional: configúralo para buscar y enlazar issues de Jira Cloud como historias de tus tickets."))))
+      .child(v_flex().gap(8)
+        .child(v_flex().gap(3)
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Sitio de Jira Cloud"))
+          .child(Input.new(this.jiraSite).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+        .child(v_flex().gap(3)
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Email de la cuenta"))
+          .child(Input.new(this.jiraEmail).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+        .child(v_flex().gap(3)
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("API token de Jira Cloud"))
+          .child(Input.new(this.jiraToken).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).child("El token nunca se muestra tras guardarse y viaja a los agentes solo por stdin. Déjalo vacío para conservar el token guardado.")))
+        .child(v_flex().gap(2)
+          .child(h_flex().id("jira-agents-enabled").gap(7).items_center().px(2).py(3).cursor_pointer()
+            .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)
+            .on_click((_e, cx) => {
+              this.jiraAgentsEnabled = !this.jiraAgentsEnabled;
+              cx.notify();
+            })
+            .child(div().w(13).h(13).rounded(3).border_1()
+              .border_color(this.jiraAgentsEnabled ? t.accent : t.border)
+              .bg(this.jiraAgentsEnabled ? t.accent : t.input)
+              .child(div().text_size(10).text_center().text_color(t.chrome).child(this.jiraAgentsEnabled ? "✓" : "")))
+            .child("Disponible para los agentes"))
+          .when(this.jiraAgentsEnabled, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+            .child("Aviso de riesgo: con «Disponible para los agentes» activado, cualquier agente del run puede usar el API token con todos sus permisos (JIRA_URL, JIRA_USERNAME, JIRA_API_TOKEN por stdin).")))))
+      .when(Boolean(this.jiraError), (el) => el.child(div().id("jira-error").text_size(UI.text.small).text_color(t.blocked).child(this.jiraError)))
+      .child(h_flex().gap(6).flex_wrap()
+        .child(this.button("jira-save", this.jiraBusy ? "Guardando…" : "Guardar", true, (cx) => this.saveJira(cx)))
+        .when(configured, (el) => el.child(this.button("jira-remove", "Quitar", false, (cx) => this.removeJira(cx)))));
+  }
+
+  saveJira(cx) {
+    const site = this.jiraSite.value().trim();
+    const email = this.jiraEmail.value().trim();
+    const token = this.jiraToken.value().trim();
+    if (!site) {
+      this.jiraError = "Introduce la URL de tu sitio de Jira Cloud (https://<algo>.atlassian.net)";
+      cx.notify();
+      return;
+    }
+    if (!email) {
+      this.jiraError = "Introduce el email de tu cuenta";
+      cx.notify();
+      return;
+    }
+    if (!token && !this.jira?.configured) {
+      this.jiraError = "Introduce el API token de Jira";
+      cx.notify();
+      return;
+    }
+    this.jiraBusy = true;
+    this.jiraError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const body = {
+          site,
+          email,
+          token,
+          agents_enabled: this.jiraAgentsEnabled,
+        };
+        const summary = await api("/settings/jira", { method: "PUT", body });
+        this.jira = summary;
+        this.jiraToken.set_value("");
+        this.jiraError = null;
+      } catch (e) {
+        this.jiraError = String(e?.message ?? e);
+        if (this.jira) this.jira.invalid = true;
+      } finally {
+        this.jiraBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  removeJira(cx) {
+    this.jiraBusy = true;
+    this.jiraError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const summary = await api("/settings/jira", { method: "DELETE" });
+        this.jira = summary;
+        this.jiraToken.set_value("");
+        this.jiraError = null;
+      } catch (e) {
+        this.jiraError = String(e?.message ?? e);
+      } finally {
+        this.jiraBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
   /** Tool groups as the person has them now (the pending PUT wins over the loaded state). */
   selectedTools() {
     return this.toolSelection ?? (this.setup?.tools_selected ?? []);
@@ -1156,7 +1281,7 @@ export default class BondSettings extends View {
     const t = theme();
     const wizard = this.view === "wizard";
     const current = this.currentSection();
-    const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds });
+    const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds, jira: this.jira });
     const nav = wizard
       ? WIZARD_STEPS.map((id, i) => {
         const label = SECTIONS.find((x) => x.id === id).label;
@@ -1169,6 +1294,7 @@ export default class BondSettings extends View {
       agents: () => this.agentsSection(),
       github: () => this.githubSection(),
       azure: () => this.azureSection(),
+      jira: () => this.jiraSection(),
       image: () => this.imageSection(),
       advanced: () => this.advancedSection(),
     }[current]();

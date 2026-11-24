@@ -6,10 +6,16 @@ import {
   isValidAgent,
   validateGitHubLogin,
   validateGitHubToken,
+  validateJiraSite,
+  normalizeJiraSite,
+  validateJiraEmail,
+  validateJiraToken,
   type AgentCredential,
   type AgentCredentialSummary,
   type GitHubCredentialSummary,
   type AzureDevOpsCredentialSummary,
+  type JiraCredential,
+  type JiraCredentialSummary,
 } from '../types.ts';
 import { APT_PACKAGE_RE, DEFAULT_TOOLS, TOOL_IDS } from '../runner/tool-catalog.ts';
 
@@ -322,6 +328,74 @@ export class SettingsRepository {
 
   deleteAzureDevOpsCredential(): boolean {
     return this.db.prepare('DELETE FROM azure_devops_credential WHERE id = 1').run().changes > 0;
+  }
+
+  // --- Plan bond-app-azure-jira P2: Jira Cloud credentials ---------------------------
+
+  setJiraCredential(
+    site: string,
+    email: string,
+    token: string,
+    agentsEnabled = true,
+    accountName?: string | null
+  ): JiraCredentialSummary {
+    if (!validateJiraSite(site)) {
+      throw new Error("Invalid Jira site URL (must be https://<name>.atlassian.net)");
+    }
+    if (!validateJiraEmail(email)) {
+      throw new Error("Invalid Jira email address");
+    }
+    if (!validateJiraToken(token)) {
+      throw new Error("Invalid Jira API token");
+    }
+    const normalizedSite = normalizeJiraSite(site);
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO jira_credential (id, site, email, token, agents_enabled, account_name, updated_at)
+      VALUES (1, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        site = excluded.site,
+        email = excluded.email,
+        token = excluded.token,
+        agents_enabled = excluded.agents_enabled,
+        account_name = excluded.account_name,
+        updated_at = excluded.updated_at
+    `).run(normalizedSite, email.trim(), token.trim(), agentsEnabled ? 1 : 0, accountName ?? null, now);
+    return this.getJiraSummary();
+  }
+
+  getJiraCredential(): JiraCredential | null {
+    const row = this.db.prepare('SELECT site, email, token, agents_enabled, account_name, updated_at FROM jira_credential WHERE id = 1').get() as
+      | { site: string; email: string; token: string; agents_enabled: number; account_name?: string | null; updated_at: string }
+      | undefined;
+    if (!row) return null;
+    return {
+      site: String(row.site),
+      email: String(row.email),
+      token: String(row.token),
+      agents_enabled: Boolean(row.agents_enabled),
+      account_name: row.account_name ? String(row.account_name) : null,
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  getJiraSummary(): JiraCredentialSummary {
+    const row = this.db.prepare('SELECT site, email, agents_enabled, account_name, updated_at FROM jira_credential WHERE id = 1').get() as
+      | { site: string; email: string; agents_enabled: number; account_name?: string | null; updated_at: string }
+      | undefined;
+    if (!row) return { configured: false };
+    return {
+      configured: true,
+      site: String(row.site),
+      email: String(row.email),
+      agents_enabled: Boolean(row.agents_enabled),
+      account_name: row.account_name ? String(row.account_name) : null,
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  deleteJiraCredential(): boolean {
+    return this.db.prepare('DELETE FROM jira_credential WHERE id = 1').run().changes > 0;
   }
 
   // --- W-P1: setup state (wizard) -----------------------------------------------------

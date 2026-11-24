@@ -14,12 +14,24 @@ import {
 } from '../core/orchestrator.ts';
 import { InvalidBuildOptionsError, InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubApiError } from '../runner/github-client.ts';
+import { JiraApiError } from '../runner/jira-client.ts';
 import { validateAptExtra, validateToolGroups } from '../runner/tool-catalog.ts';
-import { keepPiKeys } from '../db/settings-repo.ts';
 import { normalizeAzureOrgUrl } from '../runner/azure-devops-client.ts';
+import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
-import { isValidAgent, isSetupAgent, SETUP_AGENTS, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
+import {
+  isValidAgent,
+  isSetupAgent,
+  SETUP_AGENTS,
+  validateGitHubLogin,
+  validateGitHubToken,
+  validateJiraSite,
+  validateJiraEmail,
+  validateJiraToken,
+  type CreateTicketInput,
+  type RunState,
+} from '../types.ts';
 
 /** What the server can ask of the process that runs it. */
 export interface ServerHooks {
@@ -164,11 +176,37 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       }
 
       // Plan bond-app-nuevo-ticket (P1, D2): issues to link a new ticket to — the ones
-      // assigned to the user (GitHub session from Ajustes), open, `ready` first.
+      // assigned to the user (GitHub session from Ajustes, or Jira Cloud), open, `ready` first.
       if (pathname === '/api/v1/issues/assigned' && method === 'GET') {
         const provider = parsedUrl.searchParams.get('provider') || 'github';
-        if (provider !== 'github') {
+        if (provider !== 'github' && provider !== 'jira') {
           sendJson(400, { error: `Unknown issue provider: ${provider}` });
+          return;
+        }
+        if (provider === 'jira') {
+          const jiraCred = orchestrator.settingsRepo.getJiraCredential();
+          if (!jiraCred) {
+            sendJson(409, { error: 'jira_not_configured' });
+            return;
+          }
+          try {
+            const issues = await orchestrator.jira.listAssigned(jiraCred.site, jiraCred.email, jiraCred.token);
+            const summary = orchestrator.settingsRepo.getJiraSummary();
+            sendJson(200, {
+              ok: true,
+              provider: 'jira',
+              login: summary.account_name ?? summary.email ?? null,
+              site: summary.site,
+              issues,
+            });
+          } catch (err: unknown) {
+            const status = err instanceof JiraApiError ? err.status : 0;
+            if (status === 401 || status === 403) {
+              sendJson(409, { error: 'jira_not_configured', detail: (err as Error).message });
+            } else {
+              sendJson(502, { error: 'jira_api_error', detail: (err as Error).message });
+            }
+          }
           return;
         }
         const ghToken = orchestrator.settingsRepo.getGitHubToken();
@@ -186,6 +224,29 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             sendJson(409, { error: 'github_not_configured' });
           } else {
             sendJson(502, { error: 'github_api_error', detail: (err as Error).message });
+          }
+        }
+        return;
+      }
+
+      // Plan bond-app-azure-jira (P2): búsqueda de issues de Jira por texto y/o proyecto
+      if (pathname === '/api/v1/issues/jira/search' && method === 'GET') {
+        const q = String(parsedUrl.searchParams.get('q') || '').trim();
+        const project = String(parsedUrl.searchParams.get('project') || '').trim();
+        const jiraCred = orchestrator.settingsRepo.getJiraCredential();
+        if (!jiraCred) {
+          sendJson(409, { error: 'jira_not_configured' });
+          return;
+        }
+        try {
+          const issues = await orchestrator.jira.search(jiraCred.site, jiraCred.email, jiraCred.token, { q, project });
+          sendJson(200, { ok: true, provider: 'jira', issues });
+        } catch (err: unknown) {
+          const status = err instanceof JiraApiError ? err.status : 0;
+          if (status === 401 || status === 403) {
+            sendJson(409, { error: 'jira_not_configured', detail: (err as Error).message });
+          } else {
+            sendJson(502, { error: 'jira_api_error', detail: (err as Error).message });
           }
         }
         return;
@@ -765,6 +826,72 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'DELETE') {
           orchestrator.settingsRepo.deleteGitHubCredential();
           sendJson(200, orchestrator.settingsRepo.getGitHubSummary());
+          return;
+        }
+      }
+
+      // Plan bond-app-azure-jira (P2): Jira Cloud credential (email + API token).
+      // The API only ever says whether one is stored, for which site, email and account; never the token.
+      if (pathname === '/api/v1/settings/jira') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.settingsRepo.getJiraSummary());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson();
+          const site = typeof body.site === 'string' ? body.site.trim() : '';
+          const email = typeof body.email === 'string' ? body.email.trim() : '';
+          const agentsEnabled = body.agents_enabled !== false;
+
+          if (!validateJiraSite(site)) {
+            sendJson(400, { error: "'site' must be a Jira Cloud URL (https://<name>.atlassian.net)" });
+            return;
+          }
+          if (!validateJiraEmail(email)) {
+            sendJson(400, { error: "'email' is required and must be a valid email" });
+            return;
+          }
+          let token = typeof body.token === 'string' ? body.token.trim() : '';
+          if (!validateJiraToken(token)) {
+            // Empty token with a credential already stored: keep the stored one, so the
+            // site, the email or the «Disponible para los agentes» switch can be
+            // changed without retyping the token (the API never shows it).
+            const existing = orchestrator.settingsRepo.getJiraCredential();
+            if (!existing) {
+              sendJson(400, { error: "'token' is required" });
+              return;
+            }
+            token = existing.token;
+          }
+
+          let accountName: string | undefined;
+          try {
+            const user = await orchestrator.jira.myself(site, email, token);
+            accountName = user.displayName;
+          } catch (err: unknown) {
+            const status = err instanceof JiraApiError ? err.status : 0;
+            const msg = (err as Error).message;
+            if (status === 401 || status === 403) {
+              sendJson(409, { error: 'jira_authentication_failed', detail: msg });
+            } else {
+              sendJson(400, { error: 'jira_connection_failed', detail: msg });
+            }
+            return;
+          }
+
+          const summary = orchestrator.settingsRepo.setJiraCredential(
+            site,
+            email,
+            token,
+            agentsEnabled,
+            accountName
+          );
+          sendJson(200, summary);
+          return;
+        }
+        if (method === 'DELETE') {
+          orchestrator.settingsRepo.deleteJiraCredential();
+          sendJson(200, orchestrator.settingsRepo.getJiraSummary());
           return;
         }
       }

@@ -535,8 +535,10 @@ export function validateNewTicket(form) {
 
   const issueUrl = String(f.issue_url ?? f.issue ?? "").trim();
   if (issueUrl) {
-    if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*(?:[#?].*)?$/.test(issueUrl)) {
-      errors.issue = "URL de GitHub Issue no válida (https://github.com/org/repo/issues/123)";
+    const isGh = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9][0-9]*(?:[#?].*)?$/.test(issueUrl);
+    const isJira = /^https:\/\/[A-Za-z0-9_-]+\.atlassian\.net\/browse\/[A-Za-z0-9_-]+(?:[#?].*)?$/.test(issueUrl);
+    if (!isGh && !isJira) {
+      errors.issue = "URL de issue no válida (GitHub o Jira Cloud: https://site.atlassian.net/browse/KEY-123)";
     } else {
       body.issue_url = issueUrl;
     }
@@ -569,14 +571,45 @@ export async function listRepoIssues(api, owner, repo) {
   return api(`/issues/repo?provider=github&owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`);
 }
 
-/** D1: the id the backend will give the ticket for this issue (`gh-<owner>-<repo>-<n>`). */
+/** Búsqueda de issues de Jira por texto y/o proyecto */
+export async function searchJiraIssues(api, { q = "", project = "" } = {}) {
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (project) params.set("project", project);
+  return api(`/issues/jira/search?${params.toString()}`);
+}
+
+/** D1: the id the backend will give the ticket for this issue (`gh-<owner>-<repo>-<n>` or `jira-<site>-<key>`). */
 export function issueTicketId(issue) {
   const url = String(issue?.url ?? "").trim();
   const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)(?:[#?].*)?$/.exec(url);
-  if (!m) return null;
-  const slug = (s) => s.replace(/[^A-Za-z0-9_.-]/g, "-").replace(/^[-.]+|[-.]+$/g, "");
-  const id = `gh-${slug(m[1])}-${slug(m[2])}-${m[3]}`.replace(/\.{2,}/g, "-");
-  return id.length <= 80 ? id : null;
+  if (m) {
+    const slug = (s) => s.replace(/[^A-Za-z0-9_.-]/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+    const id = `gh-${slug(m[1])}-${slug(m[2])}-${m[3]}`.replace(/\.{2,}/g, "-");
+    return id.length <= 80 ? id : null;
+  }
+  const j = /^https:\/\/([a-zA-Z0-9_-]+)\.atlassian\.net\/browse\/([a-zA-Z0-9_-]+)(?:[#?].*)?$/.exec(url);
+  if (j) {
+    const slug = (s) => s.replace(/[^A-Za-z0-9_.-]/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+    // El tenant entra en el id: dos sitios pueden compartir claves de proyecto.
+    const id = `jira-${slug(j[1].toLowerCase())}-${slug(j[2].toLowerCase())}`.replace(/\.{2,}/g, "-");
+    return id.length <= 80 ? id : null;
+  }
+  return null;
+}
+
+/**
+ * cambio de proveedor de historia: deja el estado de búsqueda/pools a cero para el
+ * proveedor entrante (sin resultados Jira obsoletos ni pools mezclados). Se pasa el
+ * propio objeto de la vista; devuelve el mismo para encadenar.
+ */
+export function resetIssueProviderState(board) {
+  board.assignedPool = null;
+  board.issuePanel = null;
+  board.issues = null;
+  board.reposError = null;
+  board.jiraResults = null;
+  return board;
 }
 
 /** P7: Delete ticket and tear down all associated resources (container, network, machine, worktrees, branches). */
