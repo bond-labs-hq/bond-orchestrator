@@ -1,6 +1,6 @@
 # Changelog
 
-## Sin publicar
+## v0.1.6 — 2026-11-24
 
 ### Novedades
 
@@ -47,79 +47,6 @@
   Con «Disponible para los agentes» activado, las variables `JIRA_URL`, `JIRA_USERNAME` y `JIRA_API_TOKEN`
   se inyectan a los agentes del run por stdin en ficheros 0600 (`agent-env.d/jira.env`), sin pasar por
   `docker -e` ni argumentos.
-
-### Arreglos
-
-- **Revisión P2 (Jira):** el API token no viaja a un sitio distinto del configurado (el run
-  se bloquea con `jira_site_mismatch` y el cliente rechaza hosts que no sean
-  `https://<sitio>.atlassian.net`); no se siguen redirecciones (el `Authorization` no salta
-  de host). La búsqueda del alta reconoce claves `KEY-123` (`key = … OR text ~ …`), sigue la
-  paginación de `/search/jql` hasta 200 issues y escapa barras invertidas en la JQL. El id
-  del ticket de Jira incluye el sitio (`jira-<sitio>-<key>`) para que no colisionen claves
-  repetidas entre sitios. En Ajustes se puede guardar con el token vacío para conservarlo,
-  y el alta ya no muestra resultados de búsqueda de Jira obsoletos.
-- **Reconfigurar pi ya no borra su clave:** Ajustes no enseña la clave guardada, y guardar
-  el formulario con el campo vacío dejaba el provider sin `apiKey` (pi no arranca: «No API key
-  found»). Ahora un provider guardado sin clave conserva la que tenía, y si nunca tuvo se guarda
-  `none`, que pi acepta con servidores que no la comprueban.
-- **codex no se para en «Hooks need review»:** arranca con `--dangerously-bypass-hook-trust`
-  (el hook de estado de bond lo frenaba).
-- **Los delegados también trabajan sin preguntar:** `bond-delegate` arranca codex y claude sin
-  argumentos, así que pedían permiso para cada comando. Ahora la imagen envuelve `codex` (en
-  modo interactivo añade `--dangerously-bypass-hook-trust` y
-  `--dangerously-bypass-approvals-and-sandbox`, si no vienen ya) y hornea claude con
-  `permissions.defaultMode: "bypassPermissions"`. copilot ya lo tenía con su envoltorio.
-- **Login de copilot que no terminaba:** `copilot login` se cierra al autorizar y su pantalla
-  desaparece; ahora basta con que aparezca el fichero del token.
-- **Runs de agy sin historia:** con un ticket sin historia ni prompt, agy se lanzaba con `-i`
-  sin argumento, salía con código 2 y el run moría al arrancar como `container_error`. Ahora
-  `-i` solo va cuando hay primer mensaje.
-- **El error de arranque ya no se pierde:** se guarda como evento `run.start_failed` y en el
-  log del orquestador; si el agente muere al arrancar, el motivo es `agent_exited` (no el
-  genérico `container_error`), y el tablero lo avisa también con una notificación aunque el
-  diálogo de lanzamiento ya no esté abierto.
-- **Cada run vivo en su espacio:** pulsar la tarjeta abre el espacio de la máquina del run,
-  con el orquestador como primera pestaña. Antes, la terminal se ponía encima de la pestaña
-  que estuviera abierta (a veces una shell del host).
-- **PESTAÑAS fiable:** el panel Agentes compara en cada refresco lo que debería verse con lo
-  que se ve. Volver de PANELES recupera también el orquestador, y una pestaña aparcada o
-  perdida se repone. Se elimina la memoria de espejados (`bond.agents.mirrored`).
-- **PANELES con divisiones nativas:** una pestaña del espacio del run dividida en hasta 4
-  agentes, en vez de bloques `bond-runterm` escritos en el layout (que quedaban apretados
-  bajo la pestaña activa). Pasar de PESTAÑAS a PANELES y volver deja siempre la misma vista,
-  y cada run guarda su modo. `app:install` reconoce como suyo un layout que solo tenga esos
-  bloques antiguos y lo limpia sin `--force`.
-- **Kanban:** las cinco columnas se reparten todo el ancho (antes eran de 270 px fijos y
-  dejaban un hueco a la derecha); la etiqueta de la rama se recorta dentro de la tarjeta en vez
-  de salirse; la columna WAITING ya no se enmarca en rojo, y desaparece «Abrir sesión →», que
-  repetía el pie de la tarjeta. La barra de color de la izquierda de cada tarjeta (que asomaba
-  por las esquinas redondeadas) se sustituye por el borde en el color del estado en RUNNING,
-  WAITING y ERROR. Los avisos de columna vacía tienen todos la misma altura.
-- **Menos rojo en el tablero:** RUNNING pasa a verde y WAITING (y blocked) a amarillo;
-  FINISHED y PR lista, a azul para no confundirse con RUNNING. Solo ERROR sigue en rojo. Con
-  un tema sin colores `bond_*`, RUNNING y WAITING usan también verde y amarillo (antes caían
-  en el `working` amarillo y el `blocked` rojo de herdr).
-- **La rejilla de PANELES no vacía el espacio:** el orquestador ya no se aparca al montarla
-  (herdr-app cerraba el espacio vacío y los agentes quedaban vivos pero invisibles). Si el
-  espacio del run desaparece, el panel Agentes lo vuelve a crear, y la pestaña `bond-init`
-  no se cierra si contiene un agente.
-- **Ocultar sin matar:** la × de una pestaña de run y «Ocultar» en la fila del agente lo
-  aparcan; solo vuelve con «Sincronizar Terminal».
-- **Agente cerrado:** si el agente del run sale con un código distinto de 0 (por ejemplo,
-  porque se cerró su pestaña en herdr-app), el run pasa a Waiting con aviso en vez de fallar
-  y destruir el contenedor; un mensaje lo relanza.
-- **Skills hc en la imagen:** `ENV BOND_APP=1` va ahora antes del `RUN` de `setup.sh`. Antes,
-  `bond setup` se ejecutaba sin la variable y la imagen llevaba las skills de delegación
-  clásicas (Herdr), así que los delegados acababan en paneles de Herdr dentro del contenedor y
-  no aparecían en el panel Agentes. Hay que reconstruir la imagen.
-- **«Rebuild…» de Ajustes conserva los agentes:** pedía la imagen sin lista de agentes y
-  `setup.sh` construía la mínima (solo pi), así que un rebuild quitaba agy o claude de la
-  imagen. Ahora, sin lista explícita, se usan los agentes elegidos en el asistente.
-- **Barra de título:** pasa de 44 a 36 px. La versión se toma de `package.json`: el
-  instalador escribe `mods/bond-titlebar/version.js` y ya no sale «v0.1.20» fijo.
-
-### Novedades
-
 - **Azure Repos:** tickets sobre repos de Azure DevOps (`dev.azure.com/<org>/<proyecto>/_git/<repo>`)
   con clon, push, PR (API REST de Azure Repos) y borrado de la rama al borrar el ticket.
   Ajustes → Azure DevOps guarda la organización y el PAT, que se comprueba al guardar y, si
@@ -240,15 +167,80 @@
 - **Modos PESTAÑAS/PANELES por run:** delegados espejados como pestañas, o como bloques del
   layout (hasta 4, orquestador primero). La reconciliación es idempotente y aparca los
   espejados muertos o de otro run.
-
-## v0.1.6 — 2026-11-23
-
-### Novedades
-
 - **Login OAuth para agy**: flujo de autenticación Google OAuth OOB pilotado en contenedor efímero mediante tmux desde Ajustes (`bond-settings`).
 - **Custodia e inyección segura de credenciales de agy**: almacenamiento de `antigravity-oauth-token` (0600) en el directorio de datos del orquestador, e inyección en el contenedor vía stdin antes de arrancar. Sincronización automática de rotaciones del refresh token al terminar el run.
 - **Protección contra falta o caducidad de sesión**: detección de ausencia de token antes del lanzamiento y de mensajes `You are currently not signed in` durante la ejecución, marcando el run como `blocked` con aviso directo al usuario (`sin sesion agy: haz Login OAuth en Ajustes`).
 - **Ejecución desatendida de agy**: invocación mediante `bond tui --agent agy -- --dangerously-skip-permissions -i <prompt>`, con bypass de onboarding (`cache/onboarding.json`) y pre-configuración de carpetas de confianza (`trustedWorkspaces` en `settings.json`) en `runner/setup.sh`.
+
+### Arreglos
+
+- **Revisión P2 (Jira):** el API token no viaja a un sitio distinto del configurado (el run
+  se bloquea con `jira_site_mismatch` y el cliente rechaza hosts que no sean
+  `https://<sitio>.atlassian.net`); no se siguen redirecciones (el `Authorization` no salta
+  de host). La búsqueda del alta reconoce claves `KEY-123` (`key = … OR text ~ …`), sigue la
+  paginación de `/search/jql` hasta 200 issues y escapa barras invertidas en la JQL. El id
+  del ticket de Jira incluye el sitio (`jira-<sitio>-<key>`) para que no colisionen claves
+  repetidas entre sitios. En Ajustes se puede guardar con el token vacío para conservarlo,
+  y el alta ya no muestra resultados de búsqueda de Jira obsoletos.
+- **Reconfigurar pi ya no borra su clave:** Ajustes no enseña la clave guardada, y guardar
+  el formulario con el campo vacío dejaba el provider sin `apiKey` (pi no arranca: «No API key
+  found»). Ahora un provider guardado sin clave conserva la que tenía, y si nunca tuvo se guarda
+  `none`, que pi acepta con servidores que no la comprueban.
+- **codex no se para en «Hooks need review»:** arranca con `--dangerously-bypass-hook-trust`
+  (el hook de estado de bond lo frenaba).
+- **Los delegados también trabajan sin preguntar:** `bond-delegate` arranca codex y claude sin
+  argumentos, así que pedían permiso para cada comando. Ahora la imagen envuelve `codex` (en
+  modo interactivo añade `--dangerously-bypass-hook-trust` y
+  `--dangerously-bypass-approvals-and-sandbox`, si no vienen ya) y hornea claude con
+  `permissions.defaultMode: "bypassPermissions"`. copilot ya lo tenía con su envoltorio.
+- **Login de copilot que no terminaba:** `copilot login` se cierra al autorizar y su pantalla
+  desaparece; ahora basta con que aparezca el fichero del token.
+- **Runs de agy sin historia:** con un ticket sin historia ni prompt, agy se lanzaba con `-i`
+  sin argumento, salía con código 2 y el run moría al arrancar como `container_error`. Ahora
+  `-i` solo va cuando hay primer mensaje.
+- **El error de arranque ya no se pierde:** se guarda como evento `run.start_failed` y en el
+  log del orquestador; si el agente muere al arrancar, el motivo es `agent_exited` (no el
+  genérico `container_error`), y el tablero lo avisa también con una notificación aunque el
+  diálogo de lanzamiento ya no esté abierto.
+- **Cada run vivo en su espacio:** pulsar la tarjeta abre el espacio de la máquina del run,
+  con el orquestador como primera pestaña. Antes, la terminal se ponía encima de la pestaña
+  que estuviera abierta (a veces una shell del host).
+- **PESTAÑAS fiable:** el panel Agentes compara en cada refresco lo que debería verse con lo
+  que se ve. Volver de PANELES recupera también el orquestador, y una pestaña aparcada o
+  perdida se repone. Se elimina la memoria de espejados (`bond.agents.mirrored`).
+- **PANELES con divisiones nativas:** una pestaña del espacio del run dividida en hasta 4
+  agentes, en vez de bloques `bond-runterm` escritos en el layout (que quedaban apretados
+  bajo la pestaña activa). Pasar de PESTAÑAS a PANELES y volver deja siempre la misma vista,
+  y cada run guarda su modo. `app:install` reconoce como suyo un layout que solo tenga esos
+  bloques antiguos y lo limpia sin `--force`.
+- **Kanban:** las cinco columnas se reparten todo el ancho (antes eran de 270 px fijos y
+  dejaban un hueco a la derecha); la etiqueta de la rama se recorta dentro de la tarjeta en vez
+  de salirse; la columna WAITING ya no se enmarca en rojo, y desaparece «Abrir sesión →», que
+  repetía el pie de la tarjeta. La barra de color de la izquierda de cada tarjeta (que asomaba
+  por las esquinas redondeadas) se sustituye por el borde en el color del estado en RUNNING,
+  WAITING y ERROR. Los avisos de columna vacía tienen todos la misma altura.
+- **Menos rojo en el tablero:** RUNNING pasa a verde y WAITING (y blocked) a amarillo;
+  FINISHED y PR lista, a azul para no confundirse con RUNNING. Solo ERROR sigue en rojo. Con
+  un tema sin colores `bond_*`, RUNNING y WAITING usan también verde y amarillo (antes caían
+  en el `working` amarillo y el `blocked` rojo de herdr).
+- **La rejilla de PANELES no vacía el espacio:** el orquestador ya no se aparca al montarla
+  (herdr-app cerraba el espacio vacío y los agentes quedaban vivos pero invisibles). Si el
+  espacio del run desaparece, el panel Agentes lo vuelve a crear, y la pestaña `bond-init`
+  no se cierra si contiene un agente.
+- **Ocultar sin matar:** la × de una pestaña de run y «Ocultar» en la fila del agente lo
+  aparcan; solo vuelve con «Sincronizar Terminal».
+- **Agente cerrado:** si el agente del run sale con un código distinto de 0 (por ejemplo,
+  porque se cerró su pestaña en herdr-app), el run pasa a Waiting con aviso en vez de fallar
+  y destruir el contenedor; un mensaje lo relanza.
+- **Skills hc en la imagen:** `ENV BOND_APP=1` va ahora antes del `RUN` de `setup.sh`. Antes,
+  `bond setup` se ejecutaba sin la variable y la imagen llevaba las skills de delegación
+  clásicas (Herdr), así que los delegados acababan en paneles de Herdr dentro del contenedor y
+  no aparecían en el panel Agentes. Hay que reconstruir la imagen.
+- **«Rebuild…» de Ajustes conserva los agentes:** pedía la imagen sin lista de agentes y
+  `setup.sh` construía la mínima (solo pi), así que un rebuild quitaba agy o claude de la
+  imagen. Ahora, sin lista explícita, se usan los agentes elegidos en el asistente.
+- **Barra de título:** pasa de 44 a 36 px. La versión se toma de `package.json`: el
+  instalador escribe `mods/bond-titlebar/version.js` y ya no sale «v0.1.20» fijo.
 
 ## v0.1.5 — 2026-11-20
 
