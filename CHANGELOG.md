@@ -66,6 +66,10 @@
 
 ### Novedades
 
+- **Base para dar credenciales a los agentes del run:** ficheros `agent-env.d/*.env` (0600,
+  por stdin) que la máquina hc del run carga al arrancar su core, así que los heredan el
+  agente, sus delegados y sus MCP. Sin `docker -e`. La usan las integraciones de Azure DevOps
+  y Jira.
 - **Docker en el run:** casilla «Docker en el run» al crear un ticket (marcada sola si el repo
   trae devcontainer) y grupo «Docker en el run» en Ajustes → Imagen (docker, buildx, compose y
   la CLI de devcontainers). Solo esos runs van con `--privileged`, su propio volumen para

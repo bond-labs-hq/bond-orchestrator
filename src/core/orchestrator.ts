@@ -163,6 +163,32 @@ export function signedOutOn(agent: string, screen: string): boolean {
 /** A ticket asks for Docker in the run and the runner image does not carry it. */
 export const DOCKER_REQUIRED = 'el ticket pide Docker y la imagen no lo lleva: marca «Docker en el run» en Ajustes → Imagen y reconstruye';
 
+/** What AGENT_ENV_SCRIPT holds: it exports every agent-env.d/*.env of the user. */
+export const AGENT_ENV_SCRIPT_BODY = [
+  '# bond-app: credenciales para los agentes del run (plan bond-app-azure-jira P0).',
+  '# Lo carga el arranque del core de hc (viaCommandFor): lo heredan todas sus terminales.',
+  'for _bond_env in "$HOME"/.config/bond-app/agent-env.d/*.env; do',
+  '  [ -r "$_bond_env" ] && . "$_bond_env"',
+  'done',
+  'unset _bond_env',
+  '',
+].join('\n');
+
+/**
+ * One agent-env file: `export NAME='value'` lines, shell-quoted. Names are upper-case
+ * identifiers; values may not carry newlines or NUL (they would break the file).
+ */
+export function agentEnvFile(source: string, vars: Record<string, string>): string {
+  if (!/^[a-z][a-z0-9-]{0,40}$/.test(source)) throw new ValidationError(`Invalid agent env source '${source}'`);
+  const lines = [`# bond-app: ${source} (no editar: se reescribe en cada run)`];
+  for (const [name, value] of Object.entries(vars)) {
+    if (!/^[A-Z_][A-Z0-9_]{0,63}$/.test(name)) throw new ValidationError(`Invalid variable name '${name}'`);
+    if (/[\n\r\0]/.test(value)) throw new ValidationError(`Variable '${name}' cannot contain line breaks`);
+    lines.push(`export ${name}='${value.replace(/'/g, `'\\''`)}'`);
+  }
+  return lines.join('\n') + '\n';
+}
+
 export function agentExitedReason(exitCode: number | null | undefined): string {
   return `El agente se cerró (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
 }
@@ -362,6 +388,38 @@ export class Orchestrator {
     return this.settingsRepo.listSummaries()
       .filter((s) => s.configured)
       .map((s) => s.agent);
+  }
+
+  /**
+   * Plan bond-app-azure-jira P0: credentials meant for the agents of the run (their MCP
+   * servers, skills, delegates), as environment variables. Each source becomes
+   * `~/.config/bond-app/agent-env.d/<name>.env` (0600, by stdin) and the script BASH_ENV
+   * points at (AGENT_ENV_SCRIPT, the hc core starts with it) exports them all. Never
+   * through `docker -e`, arguments or the image (D7).
+   */
+  agentEnvSources(): Array<{ name: string; vars: Record<string, string> }> {
+    return [];
+  }
+
+  async prepareAgentEnv(containerName: string, home = '/home/runner', withSources = true): Promise<string[]> {
+    const write = async (dest: string, content: string) => {
+      const res = await this.dockerClient.injectStdin(
+        containerName,
+        ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', dest],
+        content,
+        'runner'
+      );
+      if (res.exitCode !== 0) throw new Error(`Agent env injection failed with code ${res.exitCode}: ${res.stderr}`);
+    };
+    await write(`${home}/.config/bond-app/agent-env.sh`, AGENT_ENV_SCRIPT_BODY);
+    const written: string[] = [];
+    if (!withSources) return written;
+    for (const source of this.agentEnvSources()) {
+      const dest = `${home}/.config/bond-app/agent-env.d/${source.name}.env`;
+      await write(dest, agentEnvFile(source.name, source.vars));
+      written.push(dest);
+    }
+    return written;
   }
 
   async injectCredentials(containerName: string, agents: string[], home = '/home/runner'): Promise<string[]> {
@@ -2420,6 +2478,9 @@ export class Orchestrator {
       await this.injectCredentials(run.container_name!, [
         ...new Set([...teamAgentsList, ...this.allConfiguredAgents()]),
       ]);
+      // P0 (plan bond-app-azure-jira): the agent credentials arrive with the team too; every
+      // bash of the run re-reads them through BASH_ENV.
+      await this.prepareAgentEnv(run.container_name!);
       if (!stillAnalyzing()) return current();
       const session = this.hubSessionOf(run);
       // Review L-2: a restart during the launch left the team open: keep it, do not relaunch.
@@ -3070,6 +3131,9 @@ fi
       if (ticket.mode !== 'hub') {
         await this.injectCredentials(containerInfo.containerName, this.allConfiguredAgents());
       }
+      // P0 (plan bond-app-azure-jira): the BASH_ENV script always (the hc core starts with
+      // it); the agent credentials too, except in a hub before its team starts (M-1).
+      await this.prepareAgentEnv(containerInfo.containerName, '/home/runner', ticket.mode !== 'hub');
 
       assertQueued();
 

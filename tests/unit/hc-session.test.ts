@@ -78,7 +78,7 @@ describe('hc client (P3, D19)', () => {
     assert.strictEqual(machineNameForRun('run-20261111T101010-abc123'), 'bond-run-20261111t101010-abc123');
     assert.strictEqual(
       viaCommandFor('bond-app-run-1'),
-      'docker exec -i -u runner -w /home/runner bond-app-run-1 sh -c'
+      `docker exec -i -u runner -w /home/runner bond-app-run-1 sh -c '[ -r /home/runner/.config/bond-app/agent-env.sh ] && . /home/runner/.config/bond-app/agent-env.sh; exec sh -c "$1"' bond-app-agent-env`
     );
     // Negative: a container name that could inject shell words is refused.
     for (const bad of ['a b', 'x;rm -rf /', '$(id)', '-u root']) {
@@ -98,7 +98,7 @@ describe('hc client (P3, D19)', () => {
     const hc = new HcClient('hc', exec);
     await hc.addMachine('bond-r1', 'bond-app-r1');
     assert.deepStrictEqual(calls[0], [
-      'machine', 'add', '--via', 'docker exec -i -u runner -w /home/runner bond-app-r1 sh -c',
+      'machine', 'add', '--via', `docker exec -i -u runner -w /home/runner bond-app-r1 sh -c '[ -r /home/runner/.config/bond-app/agent-env.sh ] && . /home/runner/.config/bond-app/agent-env.sh; exec sh -c "$1"' bond-app-agent-env`,
       '--name', 'bond-r1', '--install', '--json',
     ]);
     const address = await hc.startTerminal('bond-r1', ['pi', 'fix the bug'], '/workspace/repo');

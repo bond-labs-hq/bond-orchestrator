@@ -189,6 +189,15 @@ paso de `docker build` («Paso N de M»), el tiempo y la última línea de `setu
 (`GET /api/v1/system/rebuild` da `{running, step, total, detail, started_at, ok, error}`). El botón **Shell** del tablero abre zsh
 (con oh-my-zsh) si el contenedor lo tiene y bash si no.
 
+**Credenciales para los agentes del run (plan bond-app-azure-jira P0):** algunas
+credenciales (PAT de Azure DevOps, API token de Jira) pueden llegar también a los agentes, para
+sus MCP y skills. Cada una se escribe por stdin en
+`~/.config/bond-app/agent-env.d/<nombre>.env` (0600, `export NOMBRE='valor'`) y
+`~/.config/bond-app/agent-env.sh` las exporta todas. El `--via` de la máquina hc del run
+carga ese script antes de arrancar el core de hc, así que lo heredan todas sus terminales (el
+agente, sus delegados y sus MCP); nunca van por `docker -e`, argumentos ni la imagen. En un hub
+llegan con el equipo, no antes (M-1).
+
 **Docker en el run (plan bond-app-ajustes-imagen P4):** para proyectos con devcontainer o
 compose. Requiere el grupo **docker** del catálogo en la imagen (docker-ce, buildx, compose del
 repo apt oficial de Docker y la CLI de devcontainers fijada; `runner` entra en el grupo

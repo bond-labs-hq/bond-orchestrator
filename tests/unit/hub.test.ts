@@ -428,6 +428,8 @@ describe('P5 second half', () => {
       `agent HOME=${home}`,
       `rm ${home}`,
       'write /home/runner/.pi/agent/models.json',
+      // plan bond-app-azure-jira P0: the agent env arrives with the team, never before.
+      'write /home/runner/.config/bond-app/agent-env.sh',
       'team',
     ]);
     assert.strictEqual(o.runRepo.get(run.id)!.state, 'running');
