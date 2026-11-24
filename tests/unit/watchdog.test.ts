@@ -179,6 +179,40 @@ describe('Watchdog (Criteria 3 & 4, N2)', () => {
     assert.strictEqual(updatedRun.failure_reason, 'timeout');
   });
 
+  it('never terminates a run with timeout_minutes 0, running or queued, after any delay (0 = no timeout)', async () => {
+    const ticket = ticketRepo.create({
+      id: 'ticket-no-timeout',
+      title: 'No timeout check',
+      repo_url: 'https://github.com/org/repo.git',
+      timeout_minutes: 0, // 0 = sin timeout
+    });
+
+    // Running for 10 days: the execution timeout must not fire.
+    const running = runRepo.create(ticket.id, 'run-no-timeout-running');
+    runRepo.update(running.id, {
+      state: 'running',
+      container_name: 'bond-app-run-no-timeout-running',
+      started_at: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(),
+      cost_usd: 0.05,
+    });
+    assert.strictEqual(await watchdog.checkRun(running.id), false);
+    assert.strictEqual(runRepo.get(running.id)!.state, 'running');
+
+    // Queued for 3 minutes (over the old 120s fallback): it must stay queued.
+    const threeMinutesAgo = new Date(Date.now() - 180_000).toISOString();
+    const queued = runRepo.create(ticket.id, 'run-no-timeout-queued');
+    runRepo.update(queued.id, {
+      state: 'queued',
+      container_name: 'bond-app-run-no-timeout-queued',
+      created_at: threeMinutesAgo,
+      updated_at: threeMinutesAgo,
+    });
+    assert.strictEqual(await watchdog.checkRun(queued.id), false);
+    assert.strictEqual(runRepo.get(queued.id)!.state, 'queued');
+
+    assert.strictEqual(mockDocker.stoppedContainers.length, 0);
+  });
+
   it('guards against concurrent sweeps and duplicate terminations (N2)', async () => {
     const ticket = ticketRepo.create({
       id: 'ticket-race',

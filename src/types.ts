@@ -97,6 +97,7 @@ export interface Ticket {
   mode: TicketMode;
   target_branch: string;
   budget_usd: number;
+  /** Max minutes before the watchdog terminates the run; 0 (the default) = no timeout. */
   timeout_minutes: number;
   agent: string;
   model?: string;
@@ -130,6 +131,7 @@ export interface CreateTicketInput {
   repo_agents?: Record<string, string>;
   target_branch?: string;
   budget_usd?: number;
+  /** Timeout in minutes; 0 (the default) = no timeout, negative is rejected. */
   timeout_minutes?: number;
   agent?: string;
   model?: string;

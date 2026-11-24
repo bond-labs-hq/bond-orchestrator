@@ -55,6 +55,57 @@ describe('Database Repositories (SQLite)', () => {
     assert.strictEqual(ticketRepo.get('ticket-101'), null);
   });
 
+  it('defaults timeout_minutes to 0 (no timeout) and validates it accepts 0 but not negatives/NaN/Infinity', () => {
+    const ticket = ticketRepo.create({
+      id: 'ticket-timeout-default',
+      title: 'Timeout default and validation',
+      repo_url: 'https://github.com/org/repo.git',
+    });
+    assert.strictEqual(ticket.timeout_minutes, 0);
+
+    const explicit = ticketRepo.create({
+      id: 'ticket-timeout-zero',
+      title: 'Explicit zero timeout',
+      repo_url: 'https://github.com/org/repo.git',
+      timeout_minutes: 0,
+    });
+    assert.strictEqual(explicit.timeout_minutes, 0);
+
+    const positive = ticketRepo.create({
+      id: 'ticket-timeout-positive',
+      title: 'Positive timeout still fine',
+      repo_url: 'https://github.com/org/repo.git',
+      timeout_minutes: 30,
+    });
+    assert.strictEqual(positive.timeout_minutes, 30);
+
+    for (const bad of [-1, -20, NaN, Infinity, -Infinity, 'abc']) {
+      assert.throws(
+        () =>
+          ticketRepo.create({
+            id: `ticket-timeout-bad-${String(bad)}`,
+            title: 'Bad timeout',
+            repo_url: 'https://github.com/org/repo.git',
+            timeout_minutes: bad as unknown as number,
+          }),
+        /timeout_minutes/,
+        `create must reject timeout_minutes=${String(bad)}`
+      );
+    }
+
+    // update: accepts 0 and positives, rejects negatives, NaN and Infinity.
+    assert.strictEqual(ticketRepo.update(ticket.id, { timeout_minutes: 0 })!.timeout_minutes, 0);
+    assert.strictEqual(ticketRepo.update(ticket.id, { timeout_minutes: 45 })!.timeout_minutes, 45);
+    assert.strictEqual(ticketRepo.update(ticket.id, { timeout_minutes: 0 })!.timeout_minutes, 0);
+    for (const bad of [-5, NaN, Infinity]) {
+      assert.throws(
+        () => ticketRepo.update(ticket.id, { timeout_minutes: bad }),
+        /timeout_minutes/,
+        `update must reject timeout_minutes=${String(bad)}`
+      );
+    }
+  });
+
   it('manages run lifecycle and queries', () => {
     const ticket = ticketRepo.create({
       id: 'ticket-202',
