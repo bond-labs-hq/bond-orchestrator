@@ -403,8 +403,9 @@ WRAP
 }
 
 # claude sin preguntas al arrancar: onboarding hecho, confianza en las carpetas de los runs,
-# sin la confirmación de --dangerously-skip-permissions y sin auto-update (la versión la
-# fija la imagen). Se combina con el settings.json que traiga --config, sin pisarlo.
+# sin la confirmación de --dangerously-skip-permissions, sin auto-update (la versión la
+# fija la imagen) y sin sugerencias de prompt: claude escribe en gris una propuesta en su
+# caja de entrada y quien lee la pantalla (pi al delegar, hc read) la toma por texto real. Se combina con el settings.json que traiga --config, sin pisarlo.
 # hasCompletedOnboarding y projects.<dir>.hasTrustDialogAccepted no están documentados:
 # verificados con claude 2.1.328 (spike del plan bond-app-claude-agente).
 bake_claude() {
@@ -424,13 +425,14 @@ fs.writeFileSync(process.env.CLAUDE_STATE, JSON.stringify(state, null, 2) + "\n"
 const settings = read(process.env.CLAUDE_SETTINGS);
 if (!settings.theme) settings.theme = "dark";
 settings.skipDangerousModePermissionPrompt = true;
+settings.promptSuggestionEnabled = false;
 settings.env = { ...(settings.env || {}), DISABLE_AUTOUPDATER: "1" };
 fs.writeFileSync(process.env.CLAUDE_SETTINGS, JSON.stringify(settings, null, 2) + "\n", { mode: 0o644 });
 ' || die "no se pudo hornear la configuración de claude"
   chmod 0600 "$RUNNER_HOME/.claude.json"
   chmod 0644 "$RUNNER_HOME/.claude/settings.json"
   chown_if_runner "$RUNNER_HOME/.claude.json" "$RUNNER_HOME/.claude/settings.json"
-  log "claude horneado: onboarding, confianza en /workspace, sin confirmación de bypass ni auto-update"
+  log "claude horneado: onboarding, confianza en /workspace, sin confirmación de bypass, auto-update ni sugerencias"
 }
 
 version_of() {

@@ -3801,9 +3801,13 @@ fi
     }
     this.rebuildInFlight = true;
     try {
+      // Without an explicit list, the image keeps the agents chosen in the wizard: a bare
+      // «Rebuild…» from Ajustes used to drop to the minimal image (pi), losing agy/claude.
+      const agents = extras.agents ?? this.selectedImageAgents();
       await this.rebuildImpl(this.config.runnerImage, {
         ...versions,
         ...extras,
+        ...(agents ? { agents } : {}),
         data_dir: this.config.dataDir,
       });
       return {
@@ -3813,6 +3817,16 @@ fi
       };
     } finally {
       this.rebuildInFlight = false;
+    }
+  }
+
+  /** The wizard's agent selection, or undefined when nothing was chosen (setup.sh's default). */
+  private selectedImageAgents(): string[] | undefined {
+    try {
+      const sel = this.settingsRepo?.getSetupSelection?.()?.agents_selected ?? [];
+      return sel.length ? [...sel] : undefined;
+    } catch {
+      return undefined;
     }
   }
 

@@ -37,6 +37,40 @@ const RELOAD_KEY = "bond.settings.reload";
 /** DOM-safe id fragment for a provider model id (they carry :, / and spaces). */
 const slug = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
 
+/**
+ * Agents whose credential comes from a login driven in a throwaway container (the
+ * orchestrator's /settings/<agent>/login/* API) instead of a pasted config.
+ */
+const LOGIN_TEXT = {
+  agy: {
+    button: "Login OAuth…",
+    title: "Login OAuth de agy",
+    intro: "Login OAuth para agy en un contenedor efímero. Al autenticar, la sesión se guarda en el orquestador (0600) y se inyecta en cada run.",
+    starting: "Iniciando contenedor y agy…",
+    startingSub: "Generando la URL de autorización de Google…",
+    placeholder: "pega aquí el código de autorización",
+    step2: "2. Pega el código de autorización:",
+    authenticating: "Verificando código y autenticando con agy…",
+    success: (email) => `✓ Autenticado con éxito${email ? `: ${email}` : ""}`,
+    successSub: "La sesión ha quedado guardada en el orquestador (0600). El contenedor efímero se ha destruido.",
+  },
+  claude: {
+    button: "Login con Claude…",
+    title: "Login con Claude",
+    intro: "«claude setup-token» en un contenedor efímero: un token de un año que solo sirve para inferencia con tu suscripción. Se guarda en el orquestador (0600) y se inyecta en cada run. Se revoca en claude.ai/settings/claude-code.",
+    starting: "Iniciando contenedor y claude…",
+    startingSub: "Generando la URL de autorización de Anthropic…",
+    placeholder: "pega aquí el código que muestra la página",
+    step2: "2. Autoriza y pega el código que te muestra la página:",
+    authenticating: "Verificando código y obteniendo el token…",
+    success: () => `✓ Token guardado · caduca el ${new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10)}`,
+    successSub: "El token no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para revocarlo: claude.ai/settings/claude-code.",
+  },
+};
+
+/** « · caduca el AAAA-MM-DD» for credentials with a known expiry (claude's setup-token). */
+const expiryText = (iso) => (iso ? ` · caduca el ${String(iso).slice(0, 10)}` : "");
+
 export default class BondSettings extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -118,11 +152,12 @@ export default class BondSettings extends View {
     }
     if (this.view === "rebuild") return;
     if (this.view === "agy-login") {
+      this.loginAgent = p.agent === "claude" ? "claude" : "agy";
       this.agyStatus = "starting";
       this.agyUrl = null;
       this.agyEmail = null;
       this.agyError = null;
-      this.agyCode = InputState.new({ placeholder: "pega aquí el código de autorización" });
+      this.agyCode = InputState.new({ placeholder: LOGIN_TEXT[this.loginAgent].placeholder });
       this.agyBusy = false;
       this.startAgyLogin(cx);
       cx.timer.every(800, (cx) => {
@@ -800,7 +835,7 @@ export default class BondSettings extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await api("/settings/agy/login/start", { method: "POST" });
+        const res = await api(`/settings/${this.loginAgent ?? "agy"}/login/start`, { method: "POST" });
         if (res?.status) this.agyStatus = res.status;
         if (res?.url) this.agyUrl = res.url;
         if (res?.email) this.agyEmail = res.email;
@@ -818,7 +853,7 @@ export default class BondSettings extends View {
   pollAgyStatus(cx) {
     cx.spawn(async (cx) => {
       try {
-        const res = await api("/settings/agy/login/status");
+        const res = await api(`/settings/${this.loginAgent ?? "agy"}/login/status`);
         if (!res) return;
         let changed = false;
         if (res.status && res.status !== this.agyStatus) {
@@ -860,7 +895,7 @@ export default class BondSettings extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await api("/settings/agy/login/code", {
+        const res = await api(`/settings/${this.loginAgent ?? "agy"}/login/code`, {
           method: "POST",
           body: { code },
         });
@@ -881,7 +916,7 @@ export default class BondSettings extends View {
     const p = props() ?? {};
     cx.spawn(async (cx) => {
       try {
-        await api("/settings/agy/login/cancel", { method: "POST" });
+        await api(`/settings/${this.loginAgent ?? "agy"}/login/cancel`, { method: "POST" });
       } catch {}
       if (close && p.overlay) {
         closeOverlay(p.overlay);
@@ -910,7 +945,7 @@ export default class BondSettings extends View {
     const p = props() ?? {};
     cx.spawn(async (cx) => {
       try {
-        await api("/settings/agy/login/finish", { method: "POST" });
+        await api(`/settings/${this.loginAgent ?? "agy"}/login/finish`, { method: "POST" });
       } catch {}
       if (p.overlay) {
         closeOverlay(p.overlay);
@@ -920,18 +955,16 @@ export default class BondSettings extends View {
 
   renderAgyLogin(p) {
     const t = theme();
+    const L = LOGIN_TEXT[this.loginAgent ?? "agy"];
     const children = [];
 
-    children.push(
-      div().text_size(11.5).text_color(t.dim)
-        .child("Login OAuth para agy en un contenedor efímero. Al autenticar, la sesión se guarda en el orquestador (0600) y se inyecta en cada run.")
-    );
+    children.push(div().text_size(11.5).text_color(t.dim).child(L.intro));
 
     if (this.agyStatus === "starting") {
       children.push(
         v_flex().gap(6).py(12).items_center()
-          .child(div().text_size(12).text_color(t.muted).child("Iniciando contenedor y agy…"))
-          .child(div().text_size(11).text_color(t.dim).child("Generando la URL de autorización de Google…"))
+          .child(div().text_size(12).text_color(t.muted).child(L.starting))
+          .child(div().text_size(11).text_color(t.dim).child(L.startingSub))
       );
     } else if (this.agyStatus === "waiting_code") {
       children.push(
@@ -951,7 +984,7 @@ export default class BondSettings extends View {
                 )
               )
           )
-          .child(div().text_size(12).font_semibold().text_color(t.foreground).pt(4).child("2. Pega el código de autorización:"))
+          .child(div().text_size(12).font_semibold().text_color(t.foreground).pt(4).child(L.step2))
           .child(
             Input.new(this.agyCode).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5)
           )
@@ -959,14 +992,14 @@ export default class BondSettings extends View {
     } else if (this.agyStatus === "authenticating") {
       children.push(
         v_flex().gap(6).py(12).items_center()
-          .child(div().text_size(12).text_color(t.muted).child("Verificando código y autenticando con agy…"))
+          .child(div().text_size(12).text_color(t.muted).child(L.authenticating))
           .child(div().text_size(11).text_color(t.dim).child("Guardando sesión en el orquestador…"))
       );
     } else if (this.agyStatus === "success") {
       children.push(
         v_flex().gap(8).py(8)
-          .child(div().text_size(13).font_semibold().text_color(t.working).child(`✓ Autenticado con éxito${this.agyEmail ? `: ${this.agyEmail}` : ""}`))
-          .child(div().text_size(11.5).text_color(t.dim).child("La sesión ha quedado guardada en el orquestador (0600). El contenedor efímero se ha destruido."))
+          .child(div().text_size(13).font_semibold().text_color(t.working).child(L.success(this.agyEmail)))
+          .child(div().text_size(11.5).text_color(t.dim).child(L.successSub))
       );
     }
 
@@ -989,24 +1022,24 @@ export default class BondSettings extends View {
       actions.push(this.button("agy-cancel", "Cancelar", false, (cx) => this.cancelAgyLogin(cx)));
     }
 
-    return this.renderDialog("Login OAuth de agy", children, actions, true);
+    return this.renderDialog(L.title, children, actions, true);
   }
 
   renderPanel() {
     const t = theme();
     const row = (c) => {
-      const isAgy = c.agent === "agy";
+      const login = LOGIN_TEXT[c.agent];
       const statusText = c.configured
-        ? (c.email ? c.email : `credencial${c.provider ? ` · ${c.provider}` : ""}`)
+        ? (c.email ? c.email : `credencial${c.provider ? ` · ${c.provider}` : ""}`) + expiryText(c.expires_at)
         : "sin credencial";
-      const btnText = isAgy ? "Login OAuth…" : (c.configured ? "Renovar" : "Iniciar");
+      const btnText = login ? login.button : (c.configured ? "Renovar" : "Iniciar");
       return h_flex().id(`cred-${c.agent}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
         .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(c.agent))
         .child(div().flex_1().text_size(UI.text.small).text_color(c.configured ? t.working : t.dim).truncate()
           .child(statusText))
         .child(this.button(`renew-${c.agent}`, btnText, false, () => openOverlay({
           mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
-          props: isAgy ? { view: "agy-login" } : { view: "credential", agent: c.agent, provider: c.provider ?? "" },
+          props: login ? { view: "agy-login", agent: c.agent } : { view: "credential", agent: c.agent, provider: c.provider ?? "" },
         })));
     };
     return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).font_family("JetBrains Mono").overflow_y_scrollbar()
@@ -1022,7 +1055,7 @@ export default class BondSettings extends View {
       .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
       .children(this.creds.map(row))
       .child(div().text_size(UI.text.small).text_color(t.dim)
-        .child("Los tickets de agentes sin credencial no se bloquean; si una caduca, renuévala aquí."))
+        .child("Sin credencial, los tickets de agy y claude quedan bloqueados (los demás arrancan igual); si una caduca, renuévala aquí."))
       .child(div().pt(8).text_size(UI.text.small).font_semibold().text_color(t.muted).child("IMAGEN DEL RUNNER"))
       .child(this.button("rebuild", "Rebuild…", false, () => openOverlay({
         mod: "bond-settings", kind: "dialog", modal: true, width: 420, props: { view: "rebuild" },
@@ -1073,15 +1106,15 @@ export default class BondSettings extends View {
         const c = this.creds.find((x) => x.agent === name);
         const configured = Boolean(state?.configured);
         const bits = [c?.provider, c?.updated_at ? String(c.updated_at).slice(0, 10) : null].filter(Boolean);
-        const isAgy = name === "agy";
-        const status = configured ? (c?.email ? c.email : ["credencial", ...bits].join(" · ")) : "sin credencial";
-        const btnLabel = isAgy ? "Login OAuth…" : (configured ? "Renovar" : "Iniciar");
+        const login = LOGIN_TEXT[name];
+        const status = configured ? (c?.email ? c.email : ["credencial", ...bits].join(" · ")) + expiryText(c?.expires_at) : "sin credencial";
+        const btnLabel = login ? login.button : (configured ? "Renovar" : "Iniciar");
         return h_flex().id(`wiz-cred-row-${name}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
           .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(name))
           .child(div().flex_1().text_size(UI.text.small).text_color(configured ? t.working : t.dim).truncate().child(status))
           .child(this.button(`wiz-cred-${name}`, btnLabel, false, () => openOverlay({
             mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
-            props: isAgy ? { view: "agy-login" } : { view: "credential", agent: name, provider: c?.provider ?? "" },
+            props: login ? { view: "agy-login", agent: name } : { view: "credential", agent: name, provider: c?.provider ?? "" },
           })));
       });
       return v_flex().gap(6)

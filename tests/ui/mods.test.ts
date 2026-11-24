@@ -373,6 +373,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'card-menu', overlay: 'o1', cardId: 't-run', card: { id: 't-run', title: 'Running one', canOpen: true, canShell: true, canDeliver: true, canCancel: true, canFinish: true, containerCommand: 'docker exec -it -u runner c bash' } }, 'card-menu', []],
       ['bond-settings', { view: 'credential', overlay: 'o1', agent: 'pi', provider: 'llamaswap' }, 'credential', []],
       ['bond-settings', { view: 'agy-login', overlay: 'o1' }, 'agy-login', []],
+      ['bond-settings', { view: 'agy-login', overlay: 'o1', agent: 'claude' }, 'claude-login',
+        [['this.agyStatus = "starting";\n      this.agyUrl', 'this.agyStatus = "waiting_code";\n      this.agyUrl']]],
       ['bond-settings', { view: 'rebuild', overlay: 'o1' }, 'rebuild', []],
       ['bond-settings', {}, 'github-stored-and-session',
         [['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],
@@ -968,6 +970,47 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // 5. El paso 2 del wizard dice que pi ofrece el formulario (plan: «la entrada de pi
     //    ofrece modelo local / OpenAI-compatible»).
     assert.ok(src.includes('«modelo local / OpenAI-compatible» (nombre, URL, clave opcional)'), 'pista del paso 2');
+  });
+
+  it('claude P3: «Login con Claude…» en Ajustes con su caducidad y el diálogo de setup-token (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const settings = (name: string, fixedProps: Record<string, unknown>, replacements: Array<[string, string]>) => {
+      const dir = path.join(scratch, `bond-settings-${name}`);
+      fs.cpSync(path.join(modsDir, 'bond-settings'), dir, {
+        recursive: true,
+        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
+      });
+      const main = path.join(dir, 'main.js');
+      let src = fs.readFileSync(main, 'utf8');
+      src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(fixedProps)}; }\n`;
+      for (const [find, replace] of replacements) {
+        assert.ok(src.includes(find), `bond-settings ${name}: '${find}' found`);
+        src = src.replace(find, replace);
+      }
+      fs.writeFileSync(main, src);
+      return execFileSync('herdr-app', ['check', dir, '--print-spec'], {
+        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: 60_000,
+      });
+    };
+    const creds = [
+      { agent: 'agy', configured: true, provider: 'oauth', email: 'a@b.c' },
+      { agent: 'claude', configured: true, provider: 'setup-token', updated_at: '2026-11-24T10:00:00Z', expires_at: '2027-11-24T10:00:00Z' },
+    ];
+    const panel = settings('claude-panel', {}, [['this.creds = [];', `this.creds = ${JSON.stringify(creds)};`], ['    this.load(cx);\n', '']]);
+    assert.match(panel, /check passed/);
+    assert.ok(panel.includes('Login con Claude…'), 'botón de login de claude');
+    assert.ok(panel.includes('Login OAuth…'), 'agy sigue con el suyo');
+    assert.ok(panel.includes('caduca el 2027-11-24'), 'caducidad del token');
+
+    const dialog = settings('claude-dialog', { view: 'agy-login', overlay: 'o1', agent: 'claude' },
+      [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://claude.ai/oauth/authorize?x=1";\n      cx.timer']]);
+    assert.match(dialog, /check passed/);
+    assert.ok(dialog.includes('Login con Claude'), 'título');
+    assert.ok(dialog.includes('claude.ai/settings/claude-code'), 'cómo revocarlo');
+    assert.ok(dialog.includes('Autoriza y pega el código'), 'paso del código');
+    assert.ok(!dialog.includes('Google'), 'sin textos de agy');
   });
 
   it('wizard W-P4: multiselector de modelos cargado del provider y modelo de sugerencias (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {

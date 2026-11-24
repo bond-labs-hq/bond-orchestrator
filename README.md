@@ -110,7 +110,10 @@ por la API ni a los logs. Cada run lo recibe por stdin en `~/.claude/oauth-token
 un envoltorio de la imagen (el `claude` del PATH) arranca la CLI con `CLAUDE_CODE_OAUTH_TOKEN`
 solo en su proceso: nunca en `docker -e`, en argumentos ni en la imagen. La imagen hornea el
 onboarding, la confianza en `/workspace`, `/workspace/repo` y `/workspace/hub`, el bypass sin
-confirmación y el auto-update desactivado. Sin token, el run queda **Blocked** con «sin sesión
+confirmación, el auto-update desactivado y las sugerencias de prompt apagadas
+(`promptSuggestionEnabled: false`: el texto gris que claude propone en su caja de entrada lo
+leería como real quien mire la pantalla, como pi al delegar). Para usarlo: elige claude en el
+asistente, «Rebuild…» y «Login con Claude…»; la fila de claude enseña «caduca el AAAA-MM-DD». Sin token, el run queda **Blocked** con «sin sesión
 claude: haz «Login con Claude» en Ajustes», y si claude dice que no tiene sesión válida durante
 el run, también. El token caduca al año (`expires_at` en las credenciales) y se revoca en
 claude.ai/settings/claude-code.

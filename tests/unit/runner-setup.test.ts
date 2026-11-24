@@ -233,6 +233,7 @@ describe('setup.sh: --config (criterio 2)', () => {
     const settingsFile = path.join(s.home, '.claude', 'settings.json');
     const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
     assert.strictEqual(settings.skipDangerousModePermissionPrompt, true);
+    assert.strictEqual(settings.promptSuggestionEnabled, false, 'sin texto fantasma en la caja de entrada');
     assert.strictEqual(settings.env.DISABLE_AUTOUPDATER, '1');
     assert.strictEqual(settings.theme, 'light', 'no pisa el tema del usuario');
     assert.strictEqual(settings.env.ANTHROPIC_BASE_URL, 'http://192.0.2.10:1234', 'conserva su env');

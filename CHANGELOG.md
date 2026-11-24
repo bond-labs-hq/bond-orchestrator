@@ -45,11 +45,19 @@
   `bond setup` se ejecutaba sin la variable y la imagen llevaba las skills de delegación
   clásicas (Herdr), así que los delegados acababan en paneles de Herdr dentro del contenedor y
   no aparecían en el panel Agentes. Hay que reconstruir la imagen.
+- **«Rebuild…» de Ajustes conserva los agentes:** pedía la imagen sin lista de agentes y
+  `setup.sh` construía la mínima (solo pi), así que un rebuild quitaba agy o claude de la
+  imagen. Ahora, sin lista explícita, se usan los agentes elegidos en el asistente.
 - **Barra de título:** pasa de 44 a 36 px. La versión se toma de `package.json`: el
   instalador escribe `mods/bond-titlebar/version.js` y ya no sale «v0.1.20» fijo.
 
 ### Novedades
 
+- **Claude en los runs (Ajustes y asistente):** «Login con Claude…» en la fila de claude de
+  Ajustes y del asistente, con el mismo diálogo que agy (enlace, código, éxito o error), cómo
+  revocar el token y «caduca el AAAA-MM-DD» en la fila. Probado con runs reales: claude como
+  agente principal y como delegado de pi. La imagen apaga las sugerencias de prompt de claude,
+  que dejaban texto gris en su caja de entrada y confundían a quien lee la pantalla.
 - **Claude en los runs (backend):** login con `claude setup-token` desde la API de Ajustes
   (`/api/v1/settings/claude/login/*`, el mismo pilotaje que agy), el token custodiado como
   credencial de claude, inyectado por stdin en `~/.claude/oauth-token` y leído por un envoltorio

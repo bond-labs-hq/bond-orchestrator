@@ -606,6 +606,27 @@ describe('POST /system/rebuild: agent list and options (image plan P2)', () => {
       fs.rmSync(h.tempDir, { recursive: true, force: true });
     }
   });
+
+  it('without an agent list, keeps the wizard selection (Ajustes «Rebuild…» used to drop to pi only)', async () => {
+    const h = makeHarness();
+    const seen: Array<string[] | undefined> = [];
+    (h.orchestrator as unknown as { rebuildImpl: (i: string, o?: { agents?: string[] }) => Promise<void> }).rebuildImpl =
+      async (_image, options) => { seen.push(options?.agents); };
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      // nothing chosen: setup.sh's own default (no --agents)
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: {} })).status, 200);
+      h.settingsRepo.saveSetupSelection({ agents_selected: ['pi', 'agy', 'claude'] });
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: {} })).status, 200);
+      // an explicit list still wins
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: { agents: ['pi'] } })).status, 200);
+      assert.deepStrictEqual(seen, [undefined, ['pi', 'agy', 'claude'], ['pi']]);
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('POST /system/restart («Reiniciar orquestador» en Ajustes)', () => {
