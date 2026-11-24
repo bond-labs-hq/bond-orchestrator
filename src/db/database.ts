@@ -105,6 +105,17 @@ export function initDatabase(dbPath: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    -- Plan bond-app-azure-jira P1: the Azure DevOps PAT for Azure Repos (clone, push, PR).
+    -- One row; never returned by the API. agents_enabled: it also reaches the run's agents.
+    CREATE TABLE IF NOT EXISTS azure_devops_credential (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      org_url TEXT NOT NULL,
+      pat TEXT NOT NULL,
+      account TEXT,
+      agents_enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+
     -- W-P1 (wizard): key/value store for the orchestrator's own setup state
     -- (agents_selected, setup_done). Small strings only; never credentials.
     CREATE TABLE IF NOT EXISTS app_settings (

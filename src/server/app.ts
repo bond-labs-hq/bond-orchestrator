@@ -16,6 +16,7 @@ import { InvalidBuildOptionsError, InvalidVersionError, type RunnerVersions } fr
 import { GitHubApiError } from '../runner/github-client.ts';
 import { validateAptExtra, validateToolGroups } from '../runner/tool-catalog.ts';
 import { keepPiKeys } from '../db/settings-repo.ts';
+import { normalizeAzureOrgUrl } from '../runner/azure-devops-client.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, isSetupAgent, SETUP_AGENTS, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
@@ -764,6 +765,56 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'DELETE') {
           orchestrator.settingsRepo.deleteGitHubCredential();
           sendJson(200, orchestrator.settingsRepo.getGitHubSummary());
+          return;
+        }
+      }
+
+      // Plan bond-app-azure-jira P1: the Azure DevOps PAT (Azure Repos). PUT checks it against
+      // the organization before storing it; the PAT never comes back.
+      if (pathname === '/api/v1/settings/azure-devops') {
+        const repo = orchestrator.settingsRepo;
+        if (method === 'GET') {
+          sendJson(200, repo.getAzureDevOpsSummary());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson();
+          const agents = body.agents_enabled === undefined ? undefined : body.agents_enabled;
+          if (agents !== undefined && typeof agents !== 'boolean') {
+            sendJson(400, { error: "'agents_enabled' must be a boolean" });
+            return;
+          }
+          if (body.pat === undefined && body.org_url === undefined) {
+            if (agents === undefined || !repo.getAzureDevOpsCredential()) {
+              sendJson(400, { error: "'org_url' and 'pat' are required" });
+              return;
+            }
+            sendJson(200, repo.setAzureDevOpsAgentsEnabled(agents));
+            return;
+          }
+          const orgUrl = normalizeAzureOrgUrl(String(body.org_url ?? ''));
+          if (!orgUrl) {
+            sendJson(400, { error: "'org_url' must be https://dev.azure.com/<organización>" });
+            return;
+          }
+          const pat = String(body.pat ?? '').trim();
+          if (!/^[A-Za-z0-9]{20,200}$/.test(pat)) {
+            sendJson(400, { error: "'pat' must be an Azure DevOps personal access token" });
+            return;
+          }
+          let who: { name: string; email?: string };
+          try {
+            who = await orchestrator.azure.whoAmI(pat, orgUrl);
+          } catch (err: unknown) {
+            sendJson(409, { error: 'azure_devops_rejected', detail: (err as Error).message });
+            return;
+          }
+          sendJson(200, repo.setAzureDevOpsCredential(orgUrl, pat, who.email ? `${who.name} <${who.email}>` : who.name, agents ?? true));
+          return;
+        }
+        if (method === 'DELETE') {
+          repo.deleteAzureDevOpsCredential();
+          sendJson(200, repo.getAzureDevOpsSummary());
           return;
         }
       }

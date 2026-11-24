@@ -128,7 +128,7 @@ export default class BondBoard extends View {
         title: InputState.new({ placeholder: "título del ticket" }),
         model: InputState.new({ placeholder: "por defecto" }),
         issue: InputState.new({ placeholder: "https://github.com/org/repo/issues/123 (o pulsa Buscar)" }),
-        repo: InputState.new({ placeholder: "https://github.com/org/repo" }),
+        repo: InputState.new({ placeholder: "https://github.com/org/repo o https://dev.azure.com/org/proyecto/_git/repo" }),
         repos: TextareaState.new({ placeholder: "un repo por línea: https://github.com/org/repo [agente]" }),
         hub: InputState.new({ placeholder: "https://github.com/org/hub" }),
         base: InputState.new({ placeholder: "rama base (opcional: main)" }),

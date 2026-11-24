@@ -189,6 +189,20 @@ paso de `docker build` («Paso N de M»), el tiempo y la última línea de `setu
 (`GET /api/v1/system/rebuild` da `{running, step, total, detail, started_at, ok, error}`). El botón **Shell** del tablero abre zsh
 (con oh-my-zsh) si el contenedor lo tiene y bash si no.
 
+**Azure Repos (plan bond-app-azure-jira P1):** un ticket de un solo repo puede trabajar sobre
+Azure Repos además de GitHub (`https://dev.azure.com/<org>/<proyecto>/_git/<repo>`; también se
+aceptan la forma con `<usuario>@` y la antigua `<org>.visualstudio.com`, y se guarda la forma
+canónica). Ajustes → Azure DevOps guarda la organización y un PAT (comprobados contra
+`connectionData` al guardar; el PAT nunca vuelve por la API). El clon y el push usan ese PAT por
+stdin, como el token de GitHub, solo para repos de esa organización; la PR se abre con la API
+REST de Azure Repos (o se enlaza la activa que ya exista) y el borrado del ticket comprueba y
+borra la rama allí. El autor de los commits es la cuenta del PAT. Con «Disponible para los
+agentes del run» (activado por defecto) los agentes reciben `AZURE_DEVOPS_ORG_URL`,
+`AZURE_DEVOPS_PAT` y `AZURE_DEVOPS_EXT_PAT` (lo que usan `az devops` y las skills de PR):
+pueden usar el PAT con todos sus permisos, así que conviene crearlo con lo justo («Code: read &
+write» y, si hace falta, «Pull requests»). Los hubs y las listas de repos siguen siendo solo
+de GitHub.
+
 **Credenciales para los agentes del run (plan bond-app-azure-jira P0):** algunas
 credenciales (PAT de Azure DevOps, API token de Jira) pueden llegar también a los agentes, para
 sus MCP y skills. Cada una se escribe por stdin en

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { REPO_NAME_RE } from '../core/hub.ts';
+import { azureRepoUrl, parseAzureRepoUrl } from '../core/repo-host.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
@@ -108,9 +109,13 @@ export function normalizeLayout(rawInput: LayoutInput): TicketLayout {
     return { repo_url: repos[0].url, base_branch: repos[0].base_branch, hub_url: null, hub_base: null, repos };
   }
 
-  const repoUrl = String(input.repo_url).trim();
-  if (!validateGitHubUrl(repoUrl)) {
-    throw new Error(`Invalid repo_url '${repoUrl}'. Only https://github.com/<owner>/<repo>[.git] URLs are allowed.`);
+  // Plan bond-app-azure-jira P1: a single-repo ticket may live on GitHub or Azure Repos
+  // (kept in its canonical dev.azure.com form). Hubs and repo lists stay GitHub only.
+  const rawRepoUrl = String(input.repo_url).trim();
+  const azure = parseAzureRepoUrl(rawRepoUrl);
+  const repoUrl = azure ? azureRepoUrl(azure) : rawRepoUrl;
+  if (!validateGitHubUrl(repoUrl) && !azure) {
+    throw new Error(`Invalid repo_url '${repoUrl}'. Only https://github.com/<owner>/<repo>[.git] or https://dev.azure.com/<org>/<project>/_git/<repo> URLs are allowed.`);
   }
   const base = input.base_branch || 'main';
   if (!validateBranchName(base)) throw new Error(`Invalid base_branch '${base}'`);

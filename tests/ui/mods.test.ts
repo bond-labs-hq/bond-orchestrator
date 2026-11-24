@@ -795,7 +795,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const agents = settings('dlg-agents', { view: 'settings', section: 'agents' }, [withSetup(SETUP()), withCreds(CREDS_PI), withConn('ok')]);
     assert.match(agents, /check passed/);
     assert.ok(agents.includes('"Ajustes"') && agents.includes('bond-settings-dialog'));
-    for (const id of ['orchestrator', 'agents', 'github', 'image', 'advanced']) assert.ok(agents.includes(`nav-${id}`), `sección ${id}`);
+    for (const id of ['orchestrator', 'agents', 'github', 'azure', 'image', 'advanced']) assert.ok(agents.includes(`nav-${id}`), `sección ${id}`);
     assert.ok(!/W-P\d|\(D\d+\)/.test(agents), 'sin códigos internos en pantalla');
     // Agentes: solo los elegidos, con estado y una acción; el resto para añadir.
     assert.ok(agents.includes('agent-row-pi') && agents.includes('agent-row-claude') && !agents.includes('agent-row-codex'));
@@ -865,6 +865,17 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],
       ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" };']]);
     assert.ok(ghOk.includes('Conectado como octo-cat') && ghOk.includes('"Quitar"') && !ghOk.includes('Usar la sesión de gh'), 'sin estados contradictorios');
+
+    // 3b. Azure DevOps (plan bond-app-azure-jira P1): opcional, campos, interruptor de agentes.
+    const az0 = settings('dlg-azure-none', { view: 'settings', section: 'azure' }, [withSetup(SETUP()), withConn('ok')]);
+    assert.match(az0, /check passed/);
+    assert.ok(az0.includes('nav-azure') && az0.includes('"Sin conectar"') && az0.includes('Opcional: solo hace falta'));
+    assert.ok(az0.includes('azure-agents') && az0.includes('Disponible para los agentes del run') && az0.includes('AZURE_DEVOPS_PAT'));
+    assert.ok(!az0.includes('nav-mark-azure'), 'opcional: sin marca de pendiente');
+    const az1 = settings('dlg-azure-ok', { view: 'settings', section: 'azure' }, [withSetup(SETUP()), withConn('ok'),
+      ['this.azureDevOps = null;', 'this.azureDevOps = { configured: true, org_url: "https://dev.azure.com/acme", account: "Ana <ana@acme.com>", agents_enabled: true };']]);
+    assert.ok(az1.includes('Conectado como Ana <ana@acme.com>') && az1.includes('Organización: https://dev.azure.com/acme'));
+    assert.ok(az1.includes('PAT (vacío: conserva el guardado)') && az1.includes('azure-remove'));
 
     // 4. Orquestador caído: marca, «Arrancar» y el diagnóstico.
     const down = settings('dlg-orch', { view: 'settings', section: 'orchestrator' }, [withSetup(SETUP()), withConn('down')]);

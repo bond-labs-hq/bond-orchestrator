@@ -66,6 +66,11 @@
 
 ### Novedades
 
+- **Azure Repos:** tickets sobre repos de Azure DevOps (`dev.azure.com/<org>/<proyecto>/_git/<repo>`)
+  con clon, push, PR (API REST de Azure Repos) y borrado de la rama al borrar el ticket.
+  Ajustes → Azure DevOps guarda la organización y el PAT, que se comprueba al guardar y, si
+  está activado «Disponible para los agentes del run», llega a los agentes como
+  `AZURE_DEVOPS_ORG_URL`, `AZURE_DEVOPS_PAT` y `AZURE_DEVOPS_EXT_PAT` (`az devops`, skills de PR).
 - **Base para dar credenciales a los agentes del run:** ficheros `agent-env.d/*.env` (0600,
   por stdin) que la máquina hc del run carga al arrancar su core, así que los heredan el
   agente, sus delegados y sus MCP. Sin `docker -e`. La usan las integraciones de Azure DevOps

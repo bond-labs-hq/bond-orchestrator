@@ -1,4 +1,5 @@
 import { validateBranchName, validateGitHubUrl, type Run, type Ticket } from '../types.ts';
+import { validateRepoUrl } from './repo-host.ts';
 
 /**
  * P4: delivery of a run (commit, push of `feat/<ticket>`, pull request).
@@ -26,7 +27,8 @@ function normalizeRepoUrl(url: string): string {
  * ticket's repo. Anything else is refused before any command runs.
  */
 export function assertPushTarget(ticket: Ticket, repoUrl: string, branch: string): void {
-  if (!validateGitHubUrl(repoUrl) || normalizeRepoUrl(repoUrl) !== normalizeRepoUrl(ticket.repo_url)) {
+  // GitHub or Azure Repos (plan bond-app-azure-jira P1); hubs stay GitHub (below).
+  if (!validateRepoUrl(repoUrl) || normalizeRepoUrl(repoUrl) !== normalizeRepoUrl(ticket.repo_url)) {
     throw new PushNotAllowedError(`Push refused: '${repoUrl}' is not this ticket's repo (${ticket.repo_url})`);
   }
   if (!validateBranchName(branch) || branch.startsWith('refs/') || branch !== ticket.target_branch) {

@@ -105,6 +105,7 @@ export const SECTIONS = [
   { id: "orchestrator", label: "Orquestador" },
   { id: "agents", label: "Agentes" },
   { id: "github", label: "GitHub" },
+  { id: "azure", label: "Azure DevOps" },
   { id: "image", label: "Imagen" },
   { id: "advanced", label: "Avanzado" },
 ];
@@ -253,6 +254,15 @@ export default class BondSettings extends View {
 
     this.creds = [];
     this.toolSelection = null; // the tool groups while their PUT /setup is in flight
+    // Plan bond-app-azure-jira P1: Azure DevOps (Azure Repos). The PAT field never shows the
+    // stored one; an empty PAT with a stored credential only changes the switch.
+    this.azureDevOps = null;
+    this.azureOrg = InputState.new({ placeholder: "https://dev.azure.com/tu-organización" });
+    this.azurePat = InputState.new({ placeholder: "PAT con Code: read & write (y Pull requests si tus skills lo usan)" });
+    this.azurePat.set_masked(true);
+    this.azureAgents = true;
+    this.azureBusy = false;
+    this.azureOrgLoaded = false;
     this.rbStatus = null; // GET /system/rebuild: { running, step, total, detail, ok, error }
     this.aptInput = InputState.new({ placeholder: "p. ej. graphviz tmux (separados por espacios o comas)" });
     this.aptLoaded = null; // what the field was filled with, so polling never overwrites typing
@@ -292,6 +302,7 @@ export default class BondSettings extends View {
       try {
         this.creds = (await api("/settings/credentials")) ?? [];
         this.github = (await api("/settings/github")) ?? { configured: false };
+        this.azureDevOps = (await api("/settings/azure-devops")) ?? { configured: false };
         if (!this.wizSelection && !this.toolSelection) this.setup = (await api("/setup")) ?? null;
         if (this.setup && this.aptLoaded === null) {
           this.aptLoaded = (this.setup.apt_extra ?? []).join(" ");
@@ -887,6 +898,83 @@ export default class BondSettings extends View {
         .when(stored, (el) => el.child(this.button("gh-remove", "Quitar", false, (cx) => this.removeGithub(cx)))));
   }
 
+  // ---- Plan bond-app-azure-jira P1: Azure DevOps -----------------------------------------
+
+  saveAzure(cx) {
+    if (this.azureBusy) return;
+    const stored = Boolean(this.azureDevOps?.configured);
+    const org = String(this.azureOrg.value() ?? "").trim();
+    const pat = String(this.azurePat.value() ?? "").trim();
+    let body;
+    if (pat) body = { org_url: org, pat, agents_enabled: this.azureAgents };
+    else if (stored) body = { agents_enabled: this.azureAgents };
+    else {
+      this.error = "Escribe la URL de la organización y el PAT.";
+      cx.notify();
+      return;
+    }
+    this.azureBusy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.azureDevOps = await api("/settings/azure-devops", { method: "PUT", body });
+        this.azurePat.set_value("");
+        notify({ title: "Azure DevOps guardado", body: this.azureDevOps?.account ?? "", level: "success" });
+      } catch (e) {
+        this.error = `Azure DevOps: ${String(e?.message ?? e)}`;
+      }
+      this.azureBusy = false;
+      cx.notify();
+    });
+  }
+
+  removeAzure(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        this.azureDevOps = await api("/settings/azure-devops", { method: "DELETE" });
+        this.azureOrgLoaded = false;
+        notify({ title: "Credencial de Azure DevOps quitada", level: "info" });
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  azureSection() {
+    const t = theme();
+    const az = this.azureDevOps;
+    const stored = Boolean(az?.configured);
+    if (stored && !this.azureOrgLoaded) {
+      this.azureOrgLoaded = true;
+      this.azureOrg.set_value(az.org_url ?? "");
+      this.azureAgents = az.agents_enabled !== false;
+    }
+    const label = (text) => div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
+    const input = (state) => Input.new(state).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12);
+    return v_flex().gap(12)
+      .child(this.sectionTitle("Azure DevOps", "Para tickets sobre repos de Azure Repos: clonar, crear ramas y abrir PR."))
+      .child(this.status("azure-status", stored ? `Conectado${az.account ? ` como ${az.account}` : ""}` : "Sin conectar",
+        stored ? this.tone(t, "ok") : t.dim))
+      .when(stored, (el) => el.child(this.note(`Organización: ${az.org_url}`)))
+      .when(!stored, (el) => el.child(this.note("Opcional: solo hace falta si tus tickets trabajan sobre Azure Repos.")))
+      .child(v_flex().gap(4)
+        .child(label("Organización"))
+        .child(input(this.azureOrg))
+        .child(label(stored ? "PAT (vacío: conserva el guardado)" : "PAT"))
+        .child(input(this.azurePat)))
+      .child(h_flex().id("azure-agents").gap(8).items_center().cursor_pointer()
+        .on_click((_e, cx) => { this.azureAgents = !this.azureAgents; cx.notify(); })
+        .child(this.checkbox(this.azureAgents))
+        .child(div().text_size(UI.text.body).text_color(t.foreground).child("Disponible para los agentes del run")))
+      .when(this.azureAgents, (el) => el.child(this.note("Los agentes reciben AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PAT y AZURE_DEVOPS_EXT_PAT (az devops, skills de PR): pueden usar el PAT con todos sus permisos. Dale solo los que necesites.")))
+      .child(h_flex().gap(6)
+        .child(this.button("azure-save", this.azureBusy ? "Comprobando…" : "Guardar", true, (cx) => this.saveAzure(cx)))
+        .when(stored, (el) => el.child(this.button("azure-remove", "Quitar", false, (cx) => this.removeAzure(cx)))))
+      .child(this.note("Se comprueba contra la organización al guardar; el PAT se guarda en el orquestador y llega a cada run por stdin, nunca a la imagen."));
+  }
+
   /** Tool groups as the person has them now (the pending PUT wins over the loaded state). */
   selectedTools() {
     return this.toolSelection ?? (this.setup?.tools_selected ?? []);
@@ -1080,6 +1168,7 @@ export default class BondSettings extends View {
       orchestrator: () => this.orchestratorSection(),
       agents: () => this.agentsSection(),
       github: () => this.githubSection(),
+      azure: () => this.azureSection(),
       image: () => this.imageSection(),
       advanced: () => this.advancedSection(),
     }[current]();

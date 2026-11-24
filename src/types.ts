@@ -341,6 +341,16 @@ export interface AgyLoginSessionState {
   error?: string;
 }
 
+/** Plan bond-app-azure-jira P1: what the API says about the Azure DevOps PAT (never the PAT). */
+export interface AzureDevOpsCredentialSummary {
+  configured: boolean;
+  org_url?: string;
+  account?: string;
+  /** The PAT also reaches the run's agents (AZURE_DEVOPS_* variables). */
+  agents_enabled?: boolean;
+  updated_at?: string;
+}
+
 /** D20: what the API says about the stored GitHub credential (never the token). */
 export interface GitHubCredentialSummary {
   configured: boolean;

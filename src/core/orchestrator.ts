@@ -28,6 +28,8 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
+import { AzureDevOpsClient } from '../runner/azure-devops-client.ts';
+import { parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl } from './repo-host.ts';
 import { AgyLoginManager, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
@@ -103,6 +105,15 @@ export class ValidationError extends Error {
  * D20: launching needs a GitHub credential (the user's gh session stored from Ajustes) or
  * an explicit token in the request. The message is shown as is by the launch dialog.
  */
+/** Plan bond-app-azure-jira P1: a ticket on Azure Repos with no Azure DevOps PAT stored. */
+export class AzureDevOpsCredentialMissingError extends ValidationError {
+  code = 'azure_devops_credential_missing';
+  constructor() {
+    super('No hay credencial de Azure DevOps: añade la organización y el PAT en Ajustes → Azure DevOps antes de lanzar el run');
+    this.name = 'AzureDevOpsCredentialMissingError';
+  }
+}
+
 export class GitHubCredentialMissingError extends ValidationError {
   code = 'github_credential_missing';
   constructor() {
@@ -206,6 +217,8 @@ export class Orchestrator {
   public hcClient: HcClient;
   // P4: opens the run's pull request with the GitHub REST API (token in the header only).
   public github: GitHubClient;
+  /** Plan bond-app-azure-jira P1: Azure Repos (PR and branches) with the stored PAT. */
+  public azure: AzureDevOpsClient = new AzureDevOpsClient();
 
   private reconcileTimer: NodeJS.Timeout | null = null;
   private inFlightTerminations = new Set<string>();
@@ -398,7 +411,62 @@ export class Orchestrator {
    * through `docker -e`, arguments or the image (D7).
    */
   agentEnvSources(): Array<{ name: string; vars: Record<string, string> }> {
-    return [];
+    const sources: Array<{ name: string; vars: Record<string, string> }> = [];
+    // P1: the Azure DevOps PAT, for `az devops`/`az repos` and the user's PR skills.
+    const azure = this.settingsRepo.getAzureDevOpsCredential?.();
+    if (azure && azure.agents_enabled) {
+      sources.push({
+        name: 'azure-devops',
+        vars: { AZURE_DEVOPS_ORG_URL: azure.org_url, AZURE_DEVOPS_PAT: azure.pat, AZURE_DEVOPS_EXT_PAT: azure.pat },
+      });
+    }
+    return sources;
+  }
+
+  /**
+   * Plan bond-app-azure-jira P1: what bond-app needs to act on a repo's host — the token
+   * for its clone and push (stdin) and the API calls of the delivery and the ticket's
+   * deletion — whether the repo is on GitHub or on Azure Repos. Null token = no credential.
+   */
+  repoAccessFor(repoUrl: string, runId?: string): {
+    host: 'github' | 'azure';
+    label: string;
+    token: string | null;
+    missing: () => ValidationError;
+    branchExists: (branch: string) => Promise<boolean>;
+    branchMerged: (branch: string, base: string) => Promise<boolean>;
+    deleteBranch: (branch: string) => Promise<boolean>;
+    openPullRequest: (pr: { head: string; base: string; title: string; body: string }) => Promise<{ number: number; url: string; created: boolean }>;
+  } {
+    const label = repoLabel(repoUrl);
+    if (repoHostOf(repoUrl) === 'azure') {
+      const cred = this.settingsRepo.getAzureDevOpsCredential();
+      const ref = parseAzureRepoUrl(repoUrl)!;
+      // A PAT is per organization: a repo of another one gets none (it would leak).
+      const token = cred && cred.org_url.toLowerCase() === ref.orgUrl.toLowerCase() ? cred.pat : null;
+      return {
+        host: 'azure',
+        label,
+        token,
+        missing: () => new AzureDevOpsCredentialMissingError(),
+        branchExists: (b) => this.azure.remoteBranchExists(token!, repoUrl, b),
+        branchMerged: (b, base) => this.azure.isBranchMerged(token!, repoUrl, b, base),
+        deleteBranch: (b) => this.azure.deleteRemoteBranch(token!, repoUrl, b),
+        openPullRequest: (pr) => this.azure.openPullRequest(token!, repoUrl, pr),
+      };
+    }
+    const token = (runId ? this.runTokens.get(runId) : undefined) || this.settingsRepo.getGitHubToken() || null;
+    const gh = () => parseGitHubRepo(repoUrl);
+    return {
+      host: 'github',
+      label,
+      token,
+      missing: () => new GitHubCredentialMissingError(),
+      branchExists: (b) => this.github.remoteBranchExists(token!, gh().owner, gh().repo, b),
+      branchMerged: (b, base) => this.github.isBranchMerged(token!, gh().owner, gh().repo, b, base),
+      deleteBranch: (b) => this.github.deleteRemoteBranch(token!, gh().owner, gh().repo, b),
+      openPullRequest: (pr) => this.github.openPullRequest(token!, repoUrl, pr),
+    };
   }
 
   async prepareAgentEnv(containerName: string, home = '/home/runner', withSources = true): Promise<string[]> {
@@ -1314,15 +1382,21 @@ export class Orchestrator {
       this.agentEvent(run, 'verification.passed', { commands: ticket.verify_commands.length });
 
       // 2. Commit what the agent left on the run's branch and bundle it.
+      // The commit's author: the GitHub login (noreply address) or, on Azure Repos, the
+      // account the PAT belongs to (P1, plan bond-app-azure-jira).
       const login = this.settingsRepo.getGitHubSummary().login;
+      const azureAccount = repoHostOf(ticket.repo_url) === 'azure' ? this.settingsRepo.getAzureDevOpsSummary().account : undefined;
+      const azureMatch = azureAccount ? /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(azureAccount) : null;
+      const authorName = azureMatch ? azureMatch[1] : azureAccount || login || 'bond-app';
+      const authorEmail = azureMatch ? azureMatch[2] : !azureAccount && login ? `${login}@users.noreply.github.com` : 'bond-app@localhost';
       const commit = await this.dockerClient.exec(
         ctr,
         [
           'sh', '-c', COMMIT_SCRIPT, 'bond-commit',
           ticket.target_branch,
           `${ticket.title}\n\nbond-app run ${runId} (ticket ${ticket.id})`,
-          login || 'bond-app',
-          login ? `${login}@users.noreply.github.com` : 'bond-app@localhost',
+          authorName,
+          authorEmail,
           '/workspace/repo',
           BUNDLE_PATH,
           expectedTree,
@@ -1342,8 +1416,9 @@ export class Orchestrator {
       // on the exact object pushed: it is the committed head, adds commits to the real base
       // from GitHub and changes nothing under .github/workflows (review HIGH-1).
       // D2: push retries up to 3 times with growing backoff; exhausted -> blocked.
-      const token = this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
-      if (!token) throw new GitHubCredentialMissingError();
+      const access = this.repoAccessFor(ticket.repo_url, runId);
+      const token = access.token;
+      if (!token) throw access.missing();
       const shouldRetryPush = (err: unknown) => {
         const msg = String((err as Error).message || err);
         return !msg.includes('nothing to deliver') && !msg.includes('.github/workflows') && !msg.includes('does not match the committed head');
@@ -1378,7 +1453,7 @@ export class Orchestrator {
       const pr = await this.retryDeliveryStep(
         'pr',
         run,
-        () => this.github.openPullRequest(token, ticket.repo_url, {
+        () => access.openPullRequest({
           head: ticket.target_branch,
           base: ticket.base_branch,
           title: ticket.title,
@@ -2011,8 +2086,9 @@ export class Orchestrator {
     assertPushTarget(ticket, repoUrl, branch);
     if (!/^[0-9a-f]{40}$/.test(expectedSha)) throw new Error('Invalid expected head sha');
     if (!run.container_name) throw new Error('The run has no container');
-    const secret = token || this.runTokens.get(runId) || this.settingsRepo.getGitHubToken();
-    if (!secret) throw new GitHubCredentialMissingError();
+    const access = this.repoAccessFor(repoUrl, runId);
+    const secret = token || access.token;
+    if (!secret) throw access.missing();
     return this.pushBundle(run, repoUrl, branch, BUNDLE_PATH, expectedSha, ticket.base_branch, secret);
   }
 
@@ -2868,15 +2944,20 @@ export class Orchestrator {
     // D20: an explicit token in the request wins; else the stored GitHub credential (the
     // user's gh session); without either the launch is refused (N4). It still reaches the
     // container only on stdin (D8).
+    // P1 (plan bond-app-azure-jira): the clone token is the one of the repo's host — the
+    // GitHub token as always, or the Azure DevOps PAT for an Azure Repos ticket.
+    const onAzure = ticket.mode !== 'hub' && repoHostOf(ticket.repo_url) === 'azure';
     const githubToken = options.skipClone
       ? undefined
-      : options.githubToken || this.settingsRepo.getGitHubToken() || undefined;
+      : onAzure
+        ? this.repoAccessFor(ticket.repo_url).token || undefined
+        : options.githubToken || this.settingsRepo.getGitHubToken() || undefined;
     if (!options.skipClone) {
       if (!githubToken) {
-        throw new GitHubCredentialMissingError();
+        throw onAzure ? new AzureDevOpsCredentialMissingError() : new GitHubCredentialMissingError();
       }
-      if (options.githubToken) this.runTokens.set(runId, options.githubToken);
-      if (!validateGitHubUrl(ticket.repo_url)) {
+      if (options.githubToken && !onAzure) this.runTokens.set(runId, options.githubToken);
+      if (!(ticket.mode === 'hub' ? validateGitHubUrl(ticket.repo_url) : validateRepoUrl(ticket.repo_url))) {
         throw new ValidationError(`Invalid repo_url '${ticket.repo_url}'`);
       }
     } else if (ticket.mode === 'hub') {
@@ -3654,24 +3735,19 @@ fi
       const branch = ticket.target_branch;
       const base = ticket.base_branch || 'main';
 
-      if (token) {
+      {
         const unmerged: string[] = [];
-        const toDelete: Array<{ owner: string; repo: string }> = [];
+        const toDelete: Array<ReturnType<Orchestrator['repoAccessFor']>> = [];
 
         for (const repoUrl of reposToCheck) {
-          let owner: string;
-          let repo: string;
-          try {
-            const parsed = parseGitHubRepo(repoUrl);
-            owner = parsed.owner;
-            repo = parsed.repo;
-          } catch {
-            continue;
-          }
+          // P1 (plan bond-app-azure-jira): GitHub or Azure Repos, each with its own token.
+          if (!validateRepoUrl(repoUrl)) continue;
+          const access = this.repoAccessFor(repoUrl);
+          if (!access.token) continue;
 
           let exists = false;
           try {
-            exists = await this.github.remoteBranchExists(token, owner, repo, branch);
+            exists = await access.branchExists(branch);
           } catch {
             continue;
           }
@@ -3679,16 +3755,16 @@ fi
           if (exists) {
             let merged = false;
             try {
-              merged = await this.github.isBranchMerged(token, owner, repo, branch, base);
+              merged = await access.branchMerged(branch, base);
             } catch {
               // Fail closed: if check fails or throws, treat as unmerged so user work is protected
               merged = false;
             }
 
             if (!merged) {
-              unmerged.push(`${owner}/${repo}`);
+              unmerged.push(access.label);
             }
-            toDelete.push({ owner, repo });
+            toDelete.push(access);
           }
         }
 
@@ -3696,9 +3772,9 @@ fi
           throw new UnmergedBranchError(unmerged.join(', '), branch, base);
         }
 
-        for (const { owner, repo } of toDelete) {
+        for (const access of toDelete) {
           try {
-            await this.github.deleteRemoteBranch(token, owner, repo, branch);
+            await access.deleteBranch(branch);
           } catch {
             // ignore API errors
           }
@@ -3767,26 +3843,28 @@ fi
       const branch = ticket.target_branch;
       const base = ticket.base_branch || 'main';
 
-      if (token) {
+      {
         for (const repoUrl of reposToCheck) {
           try {
-            const { owner, repo } = parseGitHubRepo(repoUrl);
+            if (!validateRepoUrl(repoUrl)) continue;
+            const access = this.repoAccessFor(repoUrl);
+            if (!access.token) continue;
             let exists = false;
             try {
-              exists = await this.github.remoteBranchExists(token, owner, repo, branch);
+              exists = await access.branchExists(branch);
             } catch {
               exists = true;
             }
             let merged = false;
             if (exists) {
               try {
-                merged = await this.github.isBranchMerged(token, owner, repo, branch, base);
+                merged = await access.branchMerged(branch, base);
               } catch {
                 merged = false;
               }
               if (!merged) requiresForce = true;
             }
-            remoteBranches.push({ repo: `${owner}/${repo}`, branch, base, exists, merged });
+            remoteBranches.push({ repo: access.label, branch, base, exists, merged });
           } catch {
             // ignore
           }

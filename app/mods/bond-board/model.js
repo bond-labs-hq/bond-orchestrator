@@ -435,6 +435,8 @@ export const TEAM_ENGINES = [
 export const MAX_REPOS = 8;
 
 const GITHUB_URL = /^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.git)?$/;
+/** Plan bond-app-azure-jira P1: Azure Repos (dev.azure.com or the older visualstudio.com). */
+const AZURE_URL = /^https:\/\/(?:[A-Za-z0-9][A-Za-z0-9_.-]*@)?(?:dev\.azure\.com\/[A-Za-z0-9][A-Za-z0-9_.-]*|[A-Za-z0-9][A-Za-z0-9_.-]*\.visualstudio\.com(?:\/DefaultCollection)?)\/[A-Za-z0-9_.~%'()+-]+\/_git\/[A-Za-z0-9_.~%'()+-]+\/?$/;
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<![./])$/;
 
 /**
@@ -471,7 +473,9 @@ export function validateNewTicket(form) {
   }
   if (mode === "repo") {
     const url = String(f.repo ?? "").trim();
-    if (!GITHUB_URL.test(url)) errors.repo = "URL de GitHub: https://github.com/org/repo";
+    if (!GITHUB_URL.test(url) && !AZURE_URL.test(url)) {
+      errors.repo = "URL de GitHub (https://github.com/org/repo) o de Azure Repos (https://dev.azure.com/org/proyecto/_git/repo)";
+    }
     body.repo_url = url;
     if (base) body.base_branch = base;
   } else if (mode === "list") {

@@ -9,6 +9,7 @@ import {
   type AgentCredential,
   type AgentCredentialSummary,
   type GitHubCredentialSummary,
+  type AzureDevOpsCredentialSummary,
 } from '../types.ts';
 import { APT_PACKAGE_RE, DEFAULT_TOOLS, TOOL_IDS } from '../runner/tool-catalog.ts';
 
@@ -274,6 +275,53 @@ export class SettingsRepository {
 
   deleteGitHubCredential(): boolean {
     return this.db.prepare('DELETE FROM github_credential WHERE id = 1').run().changes > 0;
+  }
+
+  // --- Plan bond-app-azure-jira P1: Azure DevOps (Azure Repos) ---------------------------
+
+  setAzureDevOpsCredential(orgUrl: string, pat: string, account: string | null, agentsEnabled: boolean): AzureDevOpsCredentialSummary {
+    if (!/^https:\/\/dev\.azure\.com\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(orgUrl)) throw new Error('Invalid Azure DevOps organization URL');
+    if (!/^[A-Za-z0-9]{20,200}$/.test(pat)) throw new Error('Invalid Azure DevOps PAT format');
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO azure_devops_credential (id, org_url, pat, account, agents_enabled, updated_at) VALUES (1, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET org_url = excluded.org_url, pat = excluded.pat, account = excluded.account,
+        agents_enabled = excluded.agents_enabled, updated_at = excluded.updated_at
+    `).run(orgUrl, pat, account, agentsEnabled ? 1 : 0, now);
+    return this.getAzureDevOpsSummary();
+  }
+
+  /** Only the «available to the agents» switch, keeping the PAT. */
+  setAzureDevOpsAgentsEnabled(enabled: boolean): AzureDevOpsCredentialSummary {
+    this.db.prepare('UPDATE azure_devops_credential SET agents_enabled = ? WHERE id = 1').run(enabled ? 1 : 0);
+    return this.getAzureDevOpsSummary();
+  }
+
+  /** For the orchestrator only: clone/push (stdin), PR calls (header), agent env (0600 file). */
+  getAzureDevOpsCredential(): { org_url: string; pat: string; agents_enabled: boolean } | null {
+    const row = this.db.prepare('SELECT org_url, pat, agents_enabled FROM azure_devops_credential WHERE id = 1').get() as
+      | { org_url?: string; pat?: string; agents_enabled?: number }
+      | undefined;
+    if (!row?.pat || !row.org_url) return null;
+    return { org_url: String(row.org_url), pat: String(row.pat), agents_enabled: Number(row.agents_enabled ?? 1) !== 0 };
+  }
+
+  getAzureDevOpsSummary(): AzureDevOpsCredentialSummary {
+    const row = this.db.prepare('SELECT org_url, account, agents_enabled, updated_at FROM azure_devops_credential WHERE id = 1').get() as
+      | { org_url?: string; account?: string | null; agents_enabled?: number; updated_at?: string }
+      | undefined;
+    if (!row) return { configured: false };
+    return {
+      configured: true,
+      org_url: String(row.org_url),
+      ...(row.account ? { account: String(row.account) } : {}),
+      agents_enabled: Number(row.agents_enabled ?? 1) !== 0,
+      updated_at: row.updated_at ? String(row.updated_at) : undefined,
+    };
+  }
+
+  deleteAzureDevOpsCredential(): boolean {
+    return this.db.prepare('DELETE FROM azure_devops_credential WHERE id = 1').run().changes > 0;
   }
 
   // --- W-P1: setup state (wizard) -----------------------------------------------------
