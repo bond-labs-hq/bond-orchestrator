@@ -51,7 +51,7 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
 - **Panel Agentes (`bond-agents`):** muestra, por run, el orquestador y sus delegados vivos
   y los refresca solos: un delegado aparece al arrancar y desaparece al terminar. Solo
   cuentan como agentes los agentes de código (bond, pi, agy/antigravity, claude, codex,
-  copilot, opencode, gemini, crush…). Los servidores de desarrollo y las shells (npm, node,
+  copilot, gemini…). Los servidores de desarrollo y las shells (npm, node,
   bash, python…) no tienen fila, no suman en «N activos» ni ocupan bloque. La terminal `t1`
   siempre cuenta. Cada run tiene un botón para elegir entre dos modos:
   - **PESTAÑAS** (por defecto): una pestaña por agente en el espacio del run, primero el

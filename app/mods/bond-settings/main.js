@@ -91,7 +91,7 @@ const BLOCKING = new Set(["agy", "claude"]);
 const DAY = 86400000;
 
 /** Program icon of an agent (herdr's icons), as in the Agentes panel; null → initials. */
-const AGENT_ICONS = { pi: true, antigravity: false, claude: false, codex: false, crush: false, copilot: true, opencode: true };
+const AGENT_ICONS = { pi: true, antigravity: false, claude: false, codex: false, copilot: true };
 const ICON_ALIASES = { agy: "antigravity" };
 function agentIcon(agent) {
   const name = ICON_ALIASES[agent] ?? agent;

@@ -57,6 +57,8 @@
   el tiempo y lo que está haciendo (lo que narra `setup.sh`: «agente instalado: claude…»),
   también si abres Ajustes con un build ya en marcha; si falla, lo dice. Nuevo
   `GET /api/v1/system/rebuild` con el estado del build en curso o del último.
+- **Fuera opencode y crush:** dejan de ser agentes de bond-app (tickets, Ajustes, tablero);
+  quedan pi, claude, codex, copilot y agy.
 - **Ajustes → Imagen con herramientas:** casillas por grupo (los tres base arriba y los SDK
   aparte, desmarcados), con tamaño aproximado y si cada uno está en la imagen, «falta» o
   «sobra»; campo de paquetes de Debian; «⟳ Cambios sin aplicar» con lo que cambiaría y

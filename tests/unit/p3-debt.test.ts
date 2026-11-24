@@ -514,7 +514,7 @@ base = "main"
         id: 't-other-agent',
         title: 'Other agent test',
         repos: [{ url: 'https://github.com/org/r1.git' }],
-        agent: 'opencode', // Not pi!
+        agent: 'codex', // Not pi!
       });
 
       // Access private analysisArgv via any

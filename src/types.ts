@@ -35,7 +35,7 @@ export type FailureReason =
   | 'invalid_issue_url'
   | 'issue_inaccessible';
 
-export const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'opencode', 'copilot', 'crush', 'agy'] as const;
+export const SUPPORTED_AGENTS = ['pi', 'claude', 'codex', 'copilot', 'agy'] as const;
 export type SupportedAgent = (typeof SUPPORTED_AGENTS)[number];
 
 export function isValidAgent(agent: string): agent is SupportedAgent {
@@ -45,7 +45,7 @@ export function isValidAgent(agent: string): agent is SupportedAgent {
 /**
  * Wizard plan (D-W3, image plan D-B): the agents runner/setup.sh can bake into the image,
  * which are the ones the setup wizard offers and `agents_selected` validates against.
- * opencode/crush/coding-by-stdin are not selectable yet.
+ * Since 2026-11-24 the same five as SUPPORTED_AGENTS (opencode and crush were dropped).
  */
 export const SETUP_AGENTS = ['pi', 'claude', 'codex', 'copilot', 'agy'] as const;
 export type SetupAgent = (typeof SETUP_AGENTS)[number];

@@ -4,6 +4,7 @@ import { REPO_NAME_RE } from '../core/hub.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
+  SUPPORTED_AGENTS,
   validateBranchName,
   validateVerifyCommands,
   type Ticket,
@@ -199,7 +200,7 @@ export class TicketRepository {
 
     const agent = input.agent || 'pi';
     if (!isValidAgent(agent)) {
-      throw new Error(`Invalid agent '${agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
+      throw new Error(`Invalid agent '${agent}'. Supported agents are: ${SUPPORTED_AGENTS.join(', ')}`);
     }
 
     const repoAgents = normalizeRepoAgents(input.repo_agents);
@@ -326,7 +327,7 @@ export class TicketRepository {
       throw new Error("'repo_agents' is for an existing hub; in a list, give each repo its 'agent'");
     }
     if (updates.agent !== undefined && !isValidAgent(updates.agent)) {
-      throw new Error(`Invalid agent '${updates.agent}'. Supported agents are: pi, claude, codex, opencode, copilot, crush, agy`);
+      throw new Error(`Invalid agent '${updates.agent}'. Supported agents are: ${SUPPORTED_AGENTS.join(', ')}`);
     }
     if (updates.target_branch !== undefined && !validateBranchName(updates.target_branch)) {
       throw new Error(`Invalid target_branch '${updates.target_branch}'`);

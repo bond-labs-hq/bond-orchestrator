@@ -309,12 +309,8 @@ export class Orchestrator {
         return '/home/runner/.claude/oauth-token';
       case 'codex':
         return '/home/runner/.codex/config.json';
-      case 'opencode':
-        return '/home/runner/.opencode/config.json';
       case 'copilot':
         return '/home/runner/.copilot/config.json';
-      case 'crush':
-        return '/home/runner/.crush/config.json';
       case 'agy':
         return '/home/runner/.gemini/antigravity-cli/antigravity-oauth-token';
     }

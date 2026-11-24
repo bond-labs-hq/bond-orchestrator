@@ -417,7 +417,7 @@ export function filterCards(cards, filter) {
 }
 
 /** Agents a ticket can name (the orchestrator's list, src/db/ticket-repo.ts). */
-export const AGENTS = ["pi", "claude", "codex", "opencode", "copilot", "crush", "agy"];
+export const AGENTS = ["pi", "claude", "codex", "copilot", "agy"];
 
 /** Where a new ticket works: one repo or an existing hub. */
 export const TICKET_MODES = [
