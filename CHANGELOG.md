@@ -66,6 +66,12 @@
 
 ### Novedades
 
+- **Docker en el run:** casilla «Docker en el run» al crear un ticket (marcada sola si el repo
+  trae devcontainer) y grupo «Docker en el run» en Ajustes → Imagen (docker, buildx, compose y
+  la CLI de devcontainers). Solo esos runs van con `--privileged`, su propio volumen para
+  `/var/lib/docker` y `dockerd` dentro; dentro funcionan `docker run`, compose y
+  `devcontainer up`. Si la imagen no lleva Docker, el run se bloquea con el aviso. El riesgo
+  (el contenedor puede tomar el anfitrión en Linux) está documentado en AGENTS.md.
 - **La imagen sale desfasada cuando cambia su receta:** el build guarda como etiqueta una huella
   de `runner/` (Dockerfile, `setup.sh`, `versions.env`, scripts; sin los `.md` ni el staging) y
   Ajustes → Imagen marca ⟳ «receta de la imagen actualizada en bond-app» si no coincide con la

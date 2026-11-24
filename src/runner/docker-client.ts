@@ -17,6 +17,13 @@ export interface ContainerStartOptions {
   pidsLimit?: number;
   securityProfile?: boolean;
   extraMounts?: string[];
+  /**
+   * Plan bond-app-ajustes-imagen P4: «Docker en el run». The container runs --privileged
+   * with its own anonymous volume for /var/lib/docker (gone with `docker rm -v`, never
+   * shared) and BOND_DIND=1, a flag the entrypoint reads to start dockerd. Accepted risk:
+   * on Linux such a run can take over the host (decision 2026-11-24).
+   */
+  docker?: boolean;
 }
 
 export interface ContainerInfo {
@@ -160,8 +167,13 @@ export class DockerClient {
     // P3 (D-BB): BOND_APP=1 selects hc transport in bond; passed defensively for older runner images.
     args.push('--network', network, '--init', '-e', 'BOND_TEAM_NO_TABLE=1', '-e', 'BOND_APP=1');
 
+    if (options.docker) {
+      // dockerd needs the privileges the hardened profile drops; nothing else changes.
+      args.push('--privileged', '-v', '/var/lib/docker', '-e', 'BOND_DIND=1');
+    }
+
     // Security options: criterion 12
-    if (options.securityProfile !== false) {
+    if (options.securityProfile !== false && !options.docker) {
       args.push(
         '--cap-drop=ALL',
         '--cap-add=CHOWN',
@@ -180,7 +192,8 @@ export class DockerClient {
     // Resource limits (M2)
     const cpus = options.cpus ?? 2;
     const memory = options.memory ?? '2g';
-    const pidsLimit = options.pidsLimit ?? 200;
+    // dockerd and the containers it starts share the run's pid budget.
+    const pidsLimit = options.docker ? Math.max(options.pidsLimit ?? 200, 4096) : (options.pidsLimit ?? 200);
 
     args.push(`--cpus=${cpus}`, `--memory=${memory}`, `--pids-limit=${pidsLimit}`);
 

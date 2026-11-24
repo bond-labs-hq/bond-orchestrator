@@ -77,7 +77,7 @@ Uso: setup.sh --agents pi,copilot [--config DIR] [--credentials FICHERO] [--skip
   --with-bond           instala bond (pin BOND_VERSION de versions.env) y deja su config de
                         máquina hecha para el usuario runner (D-H/D-I; ver runner/SPIKE-BOND.md)
   --tools LISTA         grupos de herramientas de developer, separados por comas:
-                        esenciales, busqueda, shell, python, go, rust, java, dotnet, js, db, cloud
+                        esenciales, busqueda, shell, python, go, rust, java, dotnet, js, db, cloud, docker
                         (cloud incluye azure-cli: anula --skip-az)
   --apt-extra LISTA     paquetes apt de Debian adicionales, separados por comas
 EOF
@@ -141,7 +141,7 @@ done
 
 # Grupos de herramientas (plan bond-app-ajustes-imagen P2). El catálogo de la API
 # (src/runner/tool-catalog.ts) tiene la misma lista; un test las mantiene iguales.
-SUPPORTED_TOOLS=(esenciales busqueda shell python go rust java dotnet js db cloud)
+SUPPORTED_TOOLS=(esenciales busqueda shell python go rust java dotnet js db cloud docker)
 TOOLS_ordered=()
 if [ -n "$TOOLS_RAW" ]; then
   IFS=',' read -r -a REQ_TOOLS <<< "$TOOLS_RAW"
@@ -587,6 +587,26 @@ install_tool_dotnet() {
   apt-get update -qq && apt-get install -y -qq --no-install-recommends dotnet-sdk-8.0 >/dev/null
 }
 
+# Docker en el run (plan bond-app-ajustes-imagen P4): el motor y sus plugins del repo apt
+# oficial de Docker (firmado), la CLI de devcontainers fijada, y runner en el grupo docker.
+# dockerd solo arranca en los runs que lo piden (entrypoint.sh con BOND_DIND=1, contenedor
+# --privileged); en los demás el binario está pero no hay demonio ni permisos para él.
+install_tool_docker() {
+  local keyring=/etc/apt/keyrings/docker.asc
+  mkdir -p /etc/apt/keyrings
+  [ -f "$keyring" ] || curl -fsSL https://download.docker.com/linux/debian/gpg -o "$keyring"
+  chmod go+r "$keyring"
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=$keyring] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin iptables >/dev/null
+  command -v npm >/dev/null 2>&1 || die "la CLI de devcontainers se instala con npm y npm no está en el PATH"
+  npm install -g --registry=https://registry.npmjs.org "@devcontainers/cli@$DEVCONTAINERS_CLI_VERSION" >/dev/null
+  npm cache clean --force >/dev/null 2>&1 || true
+  if runner_account_exists; then usermod -aG docker "$RUNNER_USER"; fi
+}
+
 install_tool_group() {
   local tmp
   case "$1" in
@@ -627,6 +647,7 @@ install_tool_group() {
       ln -sf /usr/local/bin/bun /usr/local/bin/bunx
       rm -rf "$tmp" ;;
     db) ;;
+    docker) install_tool_docker ;;
     cloud)
       fetch_verified "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" /usr/local/bin/kubectl "$KUBECTL_SHA256"
       chmod 0755 /usr/local/bin/kubectl

@@ -55,3 +55,36 @@ describe('DockerClient container run arguments and Dockerfile environment (P3)',
     );
   });
 });
+
+describe('Docker en el run (plan bond-app-ajustes-imagen P4)', () => {
+  const base = { runId: 'run-1', ticketId: 't-1', image: 'bond-app-runner:p7' };
+
+  it('sin el check: perfil endurecido, sin privilegios, sin volumen ni BOND_DIND', () => {
+    const args = new DockerClient().buildRunArgs(base, 'net');
+    assert.ok(args.includes('--cap-drop=ALL') && args.includes('no-new-privileges'));
+    assert.ok(!args.includes('--privileged'));
+    assert.ok(!args.includes('BOND_DIND=1'));
+    assert.ok(!args.includes('/var/lib/docker'));
+    assert.ok(args.includes('--pids-limit=200'));
+  });
+
+  it('con el check: --privileged, volumen anónimo propio para /var/lib/docker, BOND_DIND=1 y pids para dockerd', () => {
+    const args = new DockerClient().buildRunArgs({ ...base, docker: true }, 'net');
+    assert.ok(args.includes('--privileged'));
+    const v = args.indexOf('/var/lib/docker');
+    assert.ok(v > 0 && args[v - 1] === '-v', 'volumen anónimo (sin ruta del host)');
+    assert.ok(!args.some((a) => /:\/var\/lib\/docker/.test(a)), 'nunca un bind del host');
+    assert.ok(!args.some((a) => a.includes('docker.sock')), 'nunca el socket del host');
+    assert.ok(args.includes('BOND_DIND=1'));
+    assert.ok(!args.includes('--cap-drop=ALL'), 'privileged sustituye al perfil endurecido');
+    assert.ok(args.includes('--pids-limit=4096'));
+    assert.strictEqual(args.at(-1), 'bond-app-runner:p7', 'la imagen sigue al final');
+  });
+
+  it('el entrypoint levanta dockerd solo con BOND_DIND=1 y antes de bajar a runner', () => {
+    const ep = fs.readFileSync(path.join(__dirname, '..', '..', 'runner', 'entrypoint.sh'), 'utf8');
+    const dind = ep.indexOf('if [ "${BOND_DIND:-0}" = "1" ]');
+    assert.ok(dind > 0 && dind < ep.indexOf('exec setpriv'));
+    assert.match(ep, /dockerd >\/var\/log\/dockerd\.log 2>&1 &/);
+  });
+});

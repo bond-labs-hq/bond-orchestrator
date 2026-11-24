@@ -160,6 +160,9 @@ export function signedOutOn(agent: string, screen: string): boolean {
   return false;
 }
 
+/** A ticket asks for Docker in the run and the runner image does not carry it. */
+export const DOCKER_REQUIRED = 'el ticket pide Docker y la imagen no lo lleva: marca «Docker en el run» en Ajustes → Imagen y reconstruye';
+
 export function agentExitedReason(exitCode: number | null | undefined): string {
   return `El agente se cerró (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
 }
@@ -2864,6 +2867,19 @@ export class Orchestrator {
       }
     }
 
+    // P4 (plan bond-app-ajustes-imagen): «Docker en el run» needs the image's docker group.
+    if (ticket.docker === true) {
+      let tools: string[] | undefined;
+      try {
+        tools = (await this.dockerClient.inspectRunnerImage(this.config.runnerImage)).tools;
+      } catch {}
+      if (tools && !tools.includes('docker')) {
+        this.setState(run.id, 'queued', 'blocked', DOCKER_REQUIRED);
+        this.startingRuns.delete(runId);
+        return this.runRepo.get(run.id)!;
+      }
+    }
+
     // P2: an agent that needs its own login (agy, claude) without a stored one: BLOCKED before launch
     if (LOGIN_REQUIRED[ticket.agent] && !this.settingsRepo.getCredential(ticket.agent)) {
       this.setState(run.id, 'queued', 'blocked', LOGIN_REQUIRED[ticket.agent]);
@@ -2907,6 +2923,7 @@ export class Orchestrator {
         memory: this.config.memory,
         pidsLimit: this.config.pidsLimit,
         extraMounts,
+        docker: ticket.docker === true,
       });
 
       containerName = containerInfo.containerName;

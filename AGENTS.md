@@ -23,5 +23,6 @@ Supone una máquina de un solo usuario (D18): sin usuarios múltiples en el host
 - No pasar credenciales ni tokens en variables de entorno (`-e`), argumentos de línea de comandos ni en la imagen Docker; viajan por stdin de `docker exec`.
 - No compartir volúmenes entre contenedores de distintos runs (`--network bridge`, sin montajes compartidos).
 - No publicar puertos ni meter `sshd` en la imagen: al contenedor se llega solo por `docker exec` (hc, D19).
+- Contenedores privilegiados solo con «Docker en el run» (ticket `docker: true`, decisión 2026-11-24): `--privileged`, volumen anónimo propio para `/var/lib/docker` y `dockerd` dentro. Nunca montar el socket de Docker del anfitrión ni compartir ese volumen entre runs, y ningún otro run va privilegiado.
 - Los tests que usan `hc` van en una sesión propia (`tests/helpers/hc-sandbox.ts`); nunca contra el core, las máquinas ni la ventana de herdr-app del usuario.
 - No ejecutar agentes reales contra proveedores de pago sin autorización explícita de presupuesto.

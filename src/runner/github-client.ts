@@ -133,6 +133,21 @@ export class GitHubClient {
     };
   }
 
+  /**
+   * Plan bond-app-ajustes-imagen P4: whether the repo carries a devcontainer
+   * (`.devcontainer/` or `.devcontainer.json`) at `ref` (default branch when omitted), so
+   * the new-ticket dialog can pre-tick «Docker en el run». Unreadable reads as false.
+   */
+  async hasDevcontainer(token: string, owner: string, repo: string, ref?: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return false;
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    for (const p of ['.devcontainer', '.devcontainer.json']) {
+      const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/contents/${p}${q}`);
+      if (res.status === 200) return true;
+    }
+    return false;
+  }
+
   /** P7: check if a remote branch exists on GitHub. */
   async remoteBranchExists(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
     const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`);

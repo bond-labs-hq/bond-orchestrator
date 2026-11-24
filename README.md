@@ -189,6 +189,19 @@ paso de `docker build` («Paso N de M»), el tiempo y la última línea de `setu
 (`GET /api/v1/system/rebuild` da `{running, step, total, detail, started_at, ok, error}`). El botón **Shell** del tablero abre zsh
 (con oh-my-zsh) si el contenedor lo tiene y bash si no.
 
+**Docker en el run (plan bond-app-ajustes-imagen P4):** para proyectos con devcontainer o
+compose. Requiere el grupo **docker** del catálogo en la imagen (docker-ce, buildx, compose del
+repo apt oficial de Docker y la CLI de devcontainers fijada; `runner` entra en el grupo
+`docker`). El ticket lo pide con la casilla «Docker en el run» del alta (`docker: true` en la
+API), que se marca sola si el repo trae `.devcontainer/` o `.devcontainer.json`
+(`GET /api/v1/repos/devcontainer`). Solo esos runs arrancan su contenedor con `--privileged`,
+un volumen anónimo propio para `/var/lib/docker` (se borra con el contenedor, `docker rm -v`) y
+`BOND_DIND=1`, con el que el entrypoint levanta `dockerd` antes de bajar a `runner`; el resto
+de runs siguen con el perfil endurecido. Si el ticket pide Docker y la imagen no lo lleva, el run
+queda bloqueado con el aviso. **Riesgo aceptado:** en Linux, un agente de un run con Docker
+puede tomar el anfitrión; en Windows y Mac, la VM de Docker Desktop. Nada se instala en el
+anfitrión y nunca se monta su socket.
+
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
 `!complete && !setup_done`, `bond-board` abre una vez por sesión el overlay del asistente en
 `bond-settings`, que es el mismo diálogo de Ajustes recorrido en tres pasos: **Agentes**

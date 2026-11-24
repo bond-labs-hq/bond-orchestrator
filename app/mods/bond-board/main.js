@@ -140,6 +140,12 @@ export default class BondBoard extends View {
       this.pickedIssue = null;
       this.carryBody = true; // lleva el cuerpo de la issue a la historia salvo que se desmarque
       this.bondify = true; // bondifica el repo si no lo está salvo que se desmarque (P4, D-U)
+      // Plan bond-app-ajustes-imagen P4: «Docker en el run». Se pre-marca si el repo trae
+      // devcontainer, salvo que la persona ya lo haya tocado.
+      this.docker = false;
+      this.dockerTouched = false;
+      this.devcontainerRepo = null; // "owner/repo" con devcontainer detectado
+      this.devcontainerChecked = null; // último "owner/repo@base" consultado
       this.issuePanel = null;
       this.issues = null;
       this.issuesLoading = false;
@@ -149,6 +155,12 @@ export default class BondBoard extends View {
       this.issueRepo = null;
       this.repoQuery = InputState.new({ placeholder: "buscar repo…" });
       this.repoQuery.on("change", (_e, cx) => cx.notify());
+      // P4: con un repo de GitHub completo (escrito o elegido con su issue) se mira si trae
+      // devcontainer; checkDevcontainer no repite la misma consulta.
+      for (const f of [this.fields.repo, this.fields.base]) {
+        f.on("change", (_e, cx) => this.checkDevcontainer(cx));
+        f.on("blur", (_e, cx) => this.checkDevcontainer(cx));
+      }
       this.assignedPool = null;
       this.poolLoading = false;
       this.repoResults = [];
@@ -388,6 +400,7 @@ export default class BondBoard extends View {
         ? (this.carryBody ? String(this.pickedIssue.body ?? "") : "")
         : undefined,
       bondify: this.bondify,
+      docker: this.docker,
     });
     this.errors = check.errors;
     this.error = null;
@@ -1268,6 +1281,49 @@ export default class BondBoard extends View {
       .child("Bondificar el repo si no lo está (bond init + commit propio)");
   }
 
+  // P4: «Docker en el run». Avisa del riesgo (contenedor privilegiado) en la propia casilla.
+  dockerRow() {
+    const t = theme();
+    return v_flex().gap(2)
+      .child(h_flex()
+        .id("ticket-docker")
+        .gap(7).items_center().px(2).py(3).cursor_pointer()
+        .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)
+        .on_click((_e, cx) => {
+          this.docker = !this.docker;
+          this.dockerTouched = true;
+          cx.notify();
+        })
+        .child(div().w(13).h(13).rounded(3).border_1()
+          .border_color(this.docker ? t.accent : t.border)
+          .bg(this.docker ? t.accent : t.input)
+          .child(div().text_size(10).text_center().text_color(t.chrome).child(this.docker ? "✓" : "")))
+        .child("Docker en el run (devcontainers, compose…)")
+        .when(Boolean(this.devcontainerRepo), (el) => el.child(div().id("ticket-docker-devcontainer").text_size(UI.text.tiny).text_color(t.accent).child("el repo trae devcontainer"))))
+      .when(this.docker, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+        .child("El contenedor del run va privilegiado: un agente podría tomar este equipo (en Windows y Mac, la VM de Docker Desktop). La imagen necesita el grupo «Docker en el run».")));
+  }
+
+  /** P4: asks the orchestrator whether the repo carries a devcontainer; pre-ticks Docker. */
+  checkDevcontainer(cx) {
+    const m = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(this.fields.repo.value() ?? "").trim());
+    if (!m || this.mode !== "repo") return;
+    const base = String(this.fields.base?.value?.() ?? "").trim();
+    const key = `${m[1]}/${m[2]}@${base}`;
+    if (key === this.devcontainerChecked) return;
+    this.devcontainerChecked = key;
+    cx.spawn(async (cx) => {
+      try {
+        const q = `owner=${encodeURIComponent(m[1])}&repo=${encodeURIComponent(m[2])}${base ? `&ref=${encodeURIComponent(base)}` : ""}`;
+        const res = await api(`/repos/devcontainer?${q}`);
+        if (key !== this.devcontainerChecked) return;
+        this.devcontainerRepo = res?.devcontainer ? `${m[1]}/${m[2]}` : null;
+        if (res?.devcontainer && !this.dockerTouched) this.docker = true;
+        cx.notify();
+      } catch {}
+    });
+  }
+
   pickIssue(it) {
     this.pickedIssue = it;
     this.issuePanel = null;
@@ -1445,6 +1501,7 @@ export default class BondBoard extends View {
       if (row) body.push(row);
     }
     body.push(this.bondifyRow());
+    body.push(this.dockerRow());
     body.push(
       this.field("Dónde trabaja", h_flex().gap(6).flex_wrap()
         .children(TICKET_MODES.map((m) => this.choice(`mode-${m.id}`, m.label, this.mode === m.id, () => { this.mode = m.id; }))), null),

@@ -105,6 +105,8 @@ export interface Ticket {
   verify_commands: string[];
   /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
   bondify: boolean;
+  /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
+  docker?: boolean;
   /** P9: engine for bond team inside run container: 'hc' (default, native panes) or 'herdr' (TUI mode). */
   team_engine?: 'hc' | 'herdr';
   status: RunState;
@@ -135,6 +137,8 @@ export interface CreateTicketInput {
   verify_commands?: string[];
   /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
   bondify?: boolean;
+  /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
+  docker?: boolean;
   /** P9: engine for bond team inside run container: 'hc' (default) or 'herdr'. */
   team_engine?: 'hc' | 'herdr';
 }

@@ -217,6 +217,28 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // Plan bond-app-ajustes-imagen P4: ¿trae el repo devcontainer? (pre-marca «Docker en el run»).
+      if (pathname === '/api/v1/repos/devcontainer' && method === 'GET') {
+        const owner = String(parsedUrl.searchParams.get('owner') || '');
+        const repo = String(parsedUrl.searchParams.get('repo') || '');
+        const ref = String(parsedUrl.searchParams.get('ref') || '').trim() || undefined;
+        if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) || (ref && !/^[A-Za-z0-9._\/-]{1,200}$/.test(ref))) {
+          sendJson(400, { error: 'repo_invalid' });
+          return;
+        }
+        const ghToken = orchestrator.settingsRepo.getGitHubToken();
+        if (!ghToken) {
+          sendJson(200, { devcontainer: false, checked: false });
+          return;
+        }
+        try {
+          sendJson(200, { devcontainer: await orchestrator.github.hasDevcontainer(ghToken, owner, repo, ref), checked: true });
+        } catch {
+          sendJson(200, { devcontainer: false, checked: false });
+        }
+        return;
+      }
+
       // Segundo paso: issues abiertas de un repo (ready primero, las mías asignadas después).
       if (pathname === '/api/v1/issues/repo' && method === 'GET') {
         const owner = String(parsedUrl.searchParams.get('owner') || '');

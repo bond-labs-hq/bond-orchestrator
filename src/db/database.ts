@@ -50,6 +50,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       repo_agents TEXT,
       team_engine TEXT DEFAULT 'hc',
       bondify INTEGER NOT NULL DEFAULT 1,
+      docker INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'ready',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -179,6 +180,10 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!ticketCols.some((c) => c.name === 'bondify')) {
     db.exec('ALTER TABLE tickets ADD COLUMN bondify INTEGER DEFAULT 1;');
     db.exec('UPDATE tickets SET bondify = 1 WHERE bondify IS NULL;');
+  }
+  // Plan bond-app-ajustes-imagen P4: «Docker en el run» (privileged container + dockerd); off.
+  if (!ticketCols.some((c) => c.name === 'docker')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN docker INTEGER NOT NULL DEFAULT 0;');
   }
 
   return db;

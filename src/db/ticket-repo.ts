@@ -217,6 +217,9 @@ export class TicketRepository {
       throw new Error("Field 'bondify' must be a boolean");
     }
     const bondify = input.bondify !== false;
+    if (input.docker !== undefined && typeof input.docker !== 'boolean') {
+      throw new Error("Field 'docker' must be a boolean");
+    }
     if (layoutBases(layout).includes(targetBranch)) {
       throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
     }
@@ -227,8 +230,8 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, repo_agents, issue_url, story, team_engine, bondify, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        hub_url, hub_base, repos, repo_agents, issue_url, story, team_engine, bondify, docker, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -254,6 +257,7 @@ export class TicketRepository {
       input.story ?? null,
       teamEngine,
       bondify ? 1 : 0,
+      input.docker === true ? 1 : 0,
       status,
       now,
       now
@@ -353,6 +357,9 @@ export class TicketRepository {
     if (updates.bondify !== undefined && typeof updates.bondify !== 'boolean') {
       throw new Error("Field 'bondify' must be a boolean");
     }
+    if (updates.docker !== undefined && typeof updates.docker !== 'boolean') {
+      throw new Error("Field 'docker' must be a boolean");
+    }
 
     // Preserve status: status is managed via run lifecycle, not arbitrary ticket patch
     const merged = { ...existing, ...updates, status: existing.status, updated_at: new Date().toISOString() };
@@ -362,7 +369,7 @@ export class TicketRepository {
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
         verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
-        issue_url = ?, story = ?, team_engine = ?, bondify = ?, status = ?, updated_at = ?
+        issue_url = ?, story = ?, team_engine = ?, bondify = ?, docker = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
 
@@ -386,6 +393,7 @@ export class TicketRepository {
       merged.story ?? null,
       merged.team_engine === 'herdr' ? 'herdr' : 'hc',
       merged.bondify ? 1 : 0,
+      merged.docker ? 1 : 0,
       merged.status,
       merged.updated_at,
       id
@@ -429,6 +437,7 @@ export class TicketRepository {
       verify_commands: parseVerifyCommands(row.verify_commands),
       team_engine: (row.team_engine === 'hc' ? 'hc' : 'herdr') as 'hc' | 'herdr',
       bondify: row.bondify !== null && row.bondify !== undefined ? Number(row.bondify) !== 0 : true,
+      docker: Number(row.docker ?? 0) !== 0,
       status: row.status as RunState,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),

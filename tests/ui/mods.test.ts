@@ -343,6 +343,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       // P6: the new-ticket dialog (each mode, and with errors shown), the filter picker,
       // and the board filtered with folded columns.
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo', []],
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo-docker',
+        [['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-list-errors',
         [['this.mode = "repo";', 'this.mode = "list";'], ['this.errors = {};', 'this.errors = { title: "Pon un título", repos: "Una lista lleva al menos dos repos" };']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub', [['this.mode = "repo";', 'this.mode = "hub";']]],
@@ -1030,6 +1032,24 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(dialog.includes('claude.ai/settings/claude-code'), 'cómo revocarlo');
     assert.ok(dialog.includes('Autoriza y pega el código'), 'paso del código');
     assert.ok(!dialog.includes('Google'), 'sin textos de agy');
+  });
+
+  it('Docker en el run P4: casilla del alta con el aviso del riesgo y la marca de devcontainer (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const dir = path.join(scratch, 'bond-board-create-docker-spec');
+    fs.cpSync(path.join(modsDir, 'bond-board'), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
+    const main = path.join(dir, 'main.js');
+    let src = fs.readFileSync(main, 'utf8');
+    src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'create', overlay: 'o1' })}; }\n`;
+    const spec = (patch: [string, string] | null) => {
+      fs.writeFileSync(main, patch ? src.replace(patch[0], patch[1]) : src);
+      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+    };
+    const off = spec(null);
+    assert.match(off, /check passed/);
+    assert.ok(off.includes('ticket-docker') && off.includes('Docker en el run (devcontainers, compose…)'));
+    assert.ok(!off.includes('va privilegiado'), 'el aviso solo con la casilla marcada');
+    const on = spec(['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']);
+    assert.ok(on.includes('va privilegiado') && on.includes('ticket-docker-devcontainer') && on.includes('el repo trae devcontainer'));
   });
 
   it('codex y copilot P3: diálogos de login (dirección de vuelta de ChatGPT y código de dispositivo de GitHub) (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {

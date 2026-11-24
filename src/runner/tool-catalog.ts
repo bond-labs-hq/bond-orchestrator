@@ -39,6 +39,13 @@ export const TOOL_CATALOG: readonly ToolGroup[] = [
   { id: 'js', label: 'JS extra', description: 'pnpm y yarn (corepack) y bun', default: false, size_mb: 100 },
   { id: 'db', label: 'Clientes de bases de datos', description: 'postgresql-client y redis-tools', default: false, size_mb: 30 },
   { id: 'cloud', label: 'Cloud', description: 'azure-cli, kubectl y terraform', default: false, size_mb: 1200 },
+  {
+    id: 'docker',
+    label: 'Docker en el run',
+    description: 'docker, buildx, compose y la CLI de devcontainers; solo arranca en los tickets con «Docker en el run» (contenedor privilegiado)',
+    default: false,
+    size_mb: 450,
+  },
 ];
 
 export const TOOL_IDS: readonly string[] = TOOL_CATALOG.map((g) => g.id);
