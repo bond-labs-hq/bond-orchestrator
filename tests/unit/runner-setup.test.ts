@@ -403,3 +403,74 @@ describe('setup.sh: manifiesto e idempotencia (criterios 5 y 6)', () => {
     assert.match(fs.readFileSync(s2.manifest, 'utf8'), /agent=pi .*config_sha256=none/);
   });
 });
+
+describe('setup.sh --tools / --apt-extra (plan bond-app-ajustes-imagen P2)', () => {
+  it('el catálogo de la API y el de setup.sh son la misma lista', async () => {
+    const { TOOL_IDS } = await import('../../src/runner/tool-catalog.ts');
+    const src = fs.readFileSync(SETUP, 'utf8');
+    const m = src.match(/^SUPPORTED_TOOLS=\(([^)]*)\)$/m);
+    assert.ok(m, 'SUPPORTED_TOOLS en setup.sh');
+    assert.deepStrictEqual(m![1].trim().split(/\s+/), [...TOOL_IDS]);
+  });
+
+  it('registra en el manifiesto los grupos y los paquetes extra pedidos', async () => {
+    const s = sandbox('tools');
+    const r = await runSetup(['--agents', 'pi', '--tools', 'esenciales,shell', '--apt-extra', 'graphviz,tmux'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /dry-run: instalaría el grupo esenciales \(ripgrep fd-find jq/);
+    assert.match(r.out, /dry-run: instalaría el grupo shell \(zsh fzf bat/);
+    assert.match(r.out, /dry-run: instalaría de apt: graphviz tmux/);
+    const manifest = fs.readFileSync(s.manifest, 'utf8');
+    assert.match(manifest, /^group=esenciales installed=yes$/m);
+    assert.match(manifest, /^group=shell installed=yes$/m);
+    assert.ok(!/^group=busqueda/m.test(manifest));
+    assert.match(manifest, /^apt_extra=graphviz,tmux$/m);
+  });
+
+  it('sin --tools no instala herramientas ni escribe grupos', async () => {
+    const s = sandbox('notools');
+    const r = await runSetup(['--agents', 'pi'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.ok(!/^group=/m.test(fs.readFileSync(s.manifest, 'utf8')));
+  });
+
+  it('rechaza grupos desconocidos o duplicados y nombres de paquete raros', async () => {
+    for (const [args, re] of [
+      [['--tools', 'esenciales,cobol'], /grupo de herramientas no soportado: 'cobol'/],
+      [['--tools', 'shell,shell'], /grupo duplicado en --tools: 'shell'/],
+      [['--apt-extra', 'graphviz,--allow-unauthenticated'], /paquete apt no válido/],
+      [['--apt-extra', '../etc/x'], /paquete apt no válido/],
+    ] as Array<[string[], RegExp]>) {
+      const s = sandbox('badtools');
+      const r = await runSetup(['--agents', 'pi', ...args], { env: s.env });
+      assert.notStrictEqual(r.code, 0, args.join(' '));
+      assert.match(r.out, re);
+      assert.ok(!fs.existsSync(s.manifest), 'falla antes de instalar nada');
+    }
+  });
+
+  it('cloud trae azure-cli aunque se pida --skip-az', async () => {
+    const s = sandbox('cloud');
+    const r = await runSetup(['--agents', 'pi', '--skip-az', '--tools', 'cloud'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /dry-run: instalaría azure-cli/);
+    assert.match(fs.readFileSync(s.manifest, 'utf8'), /^tool=az installed=yes$/m);
+  });
+
+  it('los binarios descargados llevan versión y sha256 en versions.env, y zsh no es la shell de runner', () => {
+    const versions = fs.readFileSync(path.join(REPO, 'runner', 'versions.env'), 'utf8');
+    for (const name of ['YQ', 'DELTA', 'STARSHIP', 'UV', 'GO', 'RUSTUP', 'BUN', 'KUBECTL', 'TERRAFORM']) {
+      assert.match(versions, new RegExp(`^${name}_VERSION=\\S+$`, 'm'), `${name}_VERSION`);
+      assert.match(versions, new RegExp(`^${name}_SHA256=[a-f0-9]{64}$`, 'm'), `${name}_SHA256`);
+    }
+    for (const name of ['OHMYZSH', 'ZSH_AUTOSUGGESTIONS', 'ZSH_SYNTAX_HIGHLIGHTING']) {
+      assert.match(versions, new RegExp(`^${name}_COMMIT=[a-f0-9]{40}$`, 'm'), `${name}_COMMIT`);
+    }
+    const src = fs.readFileSync(SETUP, 'utf8');
+    assert.ok(!/chsh|usermod\s+(-s|--shell)/.test(src), 'la shell de runner no cambia');
+    assert.match(src, /zstyle ':omz:update' mode disabled/, 'oh-my-zsh sin autoactualizar');
+    const dockerfile = fs.readFileSync(path.join(REPO, 'runner', 'Dockerfile'), 'utf8');
+    assert.match(dockerfile, /--shell \/bin\/bash runner/);
+    assert.match(dockerfile, /^ARG TOOLS=esenciales,busqueda,shell$/m);
+  });
+});

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_TOOLS, validateAptExtra, validateToolGroups } from './tool-catalog.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -41,6 +42,10 @@ export interface RunnerBuildOptions extends RunnerVersions {
   /** System CLIs (setup.sh --skip-gh / --skip-az); az is heavy and rarely needed. */
   skip_az?: boolean;
   skip_gh?: boolean;
+  /** Plan bond-app-ajustes-imagen P2: developer tool groups (default: the catalog's). */
+  tools?: string[];
+  /** Extra Debian packages (setup.sh --apt-extra). */
+  apt_extra?: string[];
   config_dir?: string;
   credentials_file?: string;
   /** Root the staged paths must resolve inside of (the orchestrator injects its data dir). */
@@ -194,7 +199,7 @@ export async function rebuildRunnerImage(
   options: RunnerBuildOptions = {},
   exec: DockerExec = execFileAsync as unknown as DockerExec
 ): Promise<void> {
-  const { agents, skip_az, skip_gh, config_dir, credentials_file, data_dir, ...versions } = options;
+  const { agents, skip_az, skip_gh, tools, apt_extra, config_dir, credentials_file, data_dir, ...versions } = options;
   const args: string[] = ['build', '--pull'];
   if ((versions.hc === undefined) !== (versions.hc_sha256 === undefined)) {
     throw new InvalidVersionError("'hc' and 'hc_sha256' go together: a new hc version needs its checksum");
@@ -233,6 +238,16 @@ export async function rebuildRunnerImage(
   args.push('--build-arg', `AGENTS=${agentList.join(',')}`);
   if (skip_az !== undefined) args.push('--build-arg', `SKIP_AZ=${skip_az ? '1' : '0'}`);
   if (skip_gh !== undefined) args.push('--build-arg', `SKIP_GH=${skip_gh ? '1' : '0'}`);
+  let toolList: string[];
+  let aptList: string[];
+  try {
+    toolList = tools === undefined ? [...DEFAULT_TOOLS] : validateToolGroups(tools);
+    aptList = apt_extra === undefined ? [] : validateAptExtra(apt_extra);
+  } catch (err) {
+    throw new InvalidBuildOptionsError((err as Error).message);
+  }
+  args.push('--build-arg', `TOOLS=${toolList.join(',')}`);
+  args.push('--build-arg', `APT_EXTRA=${aptList.join(',')}`);
   if ((config_dir !== undefined || credentials_file !== undefined) && !data_dir) {
     throw new InvalidBuildOptionsError("'data_dir' is required to stage config or credentials");
   }

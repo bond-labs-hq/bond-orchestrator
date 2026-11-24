@@ -10,6 +10,7 @@ import {
   type AgentCredentialSummary,
   type GitHubCredentialSummary,
 } from '../types.ts';
+import { APT_PACKAGE_RE, DEFAULT_TOOLS, TOOL_IDS } from '../runner/tool-catalog.ts';
 
 /** A `claude setup-token` token lasts one year from when it was made (stored). */
 function withExpiry(summary: AgentCredentialSummary): AgentCredentialSummary {
@@ -241,6 +242,8 @@ export class SettingsRepository {
     suggestions_model: string | null;
     default_model: string | null;
     models: string[];
+    tools_selected: string[];
+    apt_extra: string[];
   } {
     const setupDone = this.getSetting('setup_done') === 'true';
     let agentsSelected: string[] = [];
@@ -288,12 +291,36 @@ export class SettingsRepository {
         // corrupt: fallback to []
       }
     }
+    // Plan bond-app-ajustes-imagen P2: never chosen → the catalog's defaults; a stored list
+    // (even empty: «sin herramientas») is kept as is. Unknown ids from an older catalog drop.
+    let toolsSelected: string[] = [...DEFAULT_TOOLS];
+    const rawTools = this.getSetting('tools_selected');
+    if (rawTools !== null) {
+      try {
+        const parsed = JSON.parse(rawTools);
+        if (Array.isArray(parsed)) toolsSelected = TOOL_IDS.filter((id) => parsed.includes(id));
+      } catch {
+        // corrupt: the defaults; PUT overwrites it.
+      }
+    }
+    let aptExtra: string[] = [];
+    const rawApt = this.getSetting('apt_extra');
+    if (rawApt !== null) {
+      try {
+        const parsed = JSON.parse(rawApt);
+        if (Array.isArray(parsed)) aptExtra = parsed.map((p) => String(p)).filter((p) => APT_PACKAGE_RE.test(p));
+      } catch {
+        // corrupt: none.
+      }
+    }
     return {
       setup_done: setupDone,
       agents_selected: agentsSelected,
       suggestions_model: suggestionsModel,
       default_model: defaultModel,
       models,
+      tools_selected: toolsSelected,
+      apt_extra: aptExtra,
     };
   }
 
@@ -304,6 +331,8 @@ export class SettingsRepository {
     suggestions_model?: string | null;
     default_model?: string | null;
     models?: string[];
+    tools_selected?: string[];
+    apt_extra?: string[];
   }): void {
     if (selection.agents_selected !== undefined) {
       this.setSetting('agents_selected', JSON.stringify(selection.agents_selected));
@@ -320,6 +349,12 @@ export class SettingsRepository {
     }
     if (selection.models !== undefined) {
       this.setSetting('pi_models', JSON.stringify(selection.models));
+    }
+    if (selection.tools_selected !== undefined) {
+      this.setSetting('tools_selected', JSON.stringify(selection.tools_selected));
+    }
+    if (selection.apt_extra !== undefined) {
+      this.setSetting('apt_extra', JSON.stringify(selection.apt_extra));
     }
   }
 }

@@ -135,6 +135,27 @@ valida `agents_selected` (solo esos cinco; desconocido → 400), `setup_done` y
 `suggestions_model` (id de string o null, validación laxa); nunca viajan
 credenciales por aquí. El agregado no contiene secretos (D13).
 
+**Herramientas de developer en la imagen:** además de los agentes, la imagen del runner
+lleva grupos de herramientas del catálogo (`src/runner/tool-catalog.ts`, instalados por
+`runner/setup.sh --tools`): **esenciales** (ripgrep, fd, jq, yq, tree, less, file,
+zip/unzip, xz, patch, sqlite3, make, build-essential y python3 con venv), **busqueda**
+(ast-grep y shellcheck) y **shell** (zsh con oh-my-zsh, autosuggestions y
+syntax-highlighting, fzf, bat, delta como pager de git y starship) van por defecto, y suman
+unos 620 MB. Los opcionales son **python** (uv), **go**, **rust** (rustup, toolchain
+estable), **java** (Temurin 21 y Maven), **dotnet** (SDK 8), **js** (pnpm, yarn y bun),
+**db** (postgresql-client y redis-tools) y **cloud** (azure-cli, kubectl y terraform), más
+paquetes de Debian sueltos (`--apt-extra`, nombres validados). Lo que viene de apt usa los
+repos de Debian (o los firmados de Adoptium y Microsoft); lo que se descarga lleva versión
+y sha256 fijados en `runner/versions.env`, y oh-my-zsh y sus plugins se clonan en un commit
+fijado. zsh es solo para quien abre una shell: la de `runner` sigue siendo bash, porque los
+agentes ejecutan sus comandos con `$SHELL`. La selección vive en el orquestador
+(`PUT /api/v1/setup {tools_selected, apt_extra}`; sin elegir, los tres por defecto), «Rebuild»
+la usa si la petición no trae `tools`/`apt_extra`, y el manifiesto `/opt/runner-agents`
+registra lo construido (`group=…`, `apt_extra=…`). `GET /api/v1/setup` devuelve el
+`catalog` (con tamaño aproximado por grupo) y, en `image`, `stale` con `missing_agents`,
+`missing_tools`, `extra_tools` y `apt_changed`: una imagen de antes del catálogo sale
+desfasada hasta reconstruirla. El manifiesto se lee una vez por imagen (caché por id).
+
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
 `!complete && !setup_done`, `bond-board` abre una vez por sesión el overlay del asistente en
 `bond-settings`, que es el mismo diálogo de Ajustes recorrido en tres pasos: **Agentes**

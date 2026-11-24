@@ -53,6 +53,16 @@
 
 ### Novedades
 
+- **Herramientas de developer en la imagen del runner:** `setup.sh --tools` instala grupos
+  de un catálogo. Por defecto van esenciales (ripgrep, fd, jq, yq, build-essential, python3…),
+  búsqueda (ast-grep, shellcheck) y shell (zsh con oh-my-zsh, fzf, bat, delta, starship);
+  los opcionales son Python (uv), Go, Rust, Java, .NET, JS extra, clientes de bases de datos
+  y cloud, más paquetes apt sueltos. Versiones y sha256 fijados; zsh solo para la shell
+  humana, los agentes siguen con bash. La selección se guarda en el orquestador, el rebuild
+  la usa y `GET /setup` dice si la imagen está desfasada respecto a ella. Las imágenes
+  anteriores salen desfasadas: hay que reconstruir.
+- **`GET /setup` más barato:** el manifiesto de la imagen se lee una vez por imagen en lugar
+  de lanzar un `docker run` en cada consulta (Ajustes la hace cada pocos segundos).
 - **Ajustes en un diálogo:** el botón Settings abre un diálogo modal en lugar del panel
   lateral de 320 px. Secciones a la izquierda (Orquestador, Agentes, GitHub, Imagen,
   Avanzado), con ⚠ o ⟳ en las que piden algo. Agentes enseña solo los elegidos, con su

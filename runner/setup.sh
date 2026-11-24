@@ -68,6 +68,7 @@ mask() { printf 'setup.sh: %s (valor no registrado)\n' "$*"; }
 usage() {
   cat <<'EOF'
 Uso: setup.sh --agents pi,copilot [--config DIR] [--credentials FICHERO] [--skip-gh] [--skip-az] [--with-bond]
+                [--tools esenciales,busqueda,shell] [--apt-extra paquete1,paquete2]
   --agents LISTA        agentes a instalar, separados por comas (pi, claude, codex, copilot, agy)
   --config DIR          config por agente (subcarpeta por agente, un fichero cada una; sin secretos)
   --credentials FICHERO fichero 0600 con GH_TOKEN/CLAUDE_TOKEN/CODEX_TOKEN (opcional; ver credentials.example.env)
@@ -75,6 +76,10 @@ Uso: setup.sh --agents pi,copilot [--config DIR] [--credentials FICHERO] [--skip
   --skip-az             no instalar azure-cli + extensión azure-devops (por defecto, sí se instala)
   --with-bond           instala bond (pin BOND_VERSION de versions.env) y deja su config de
                         máquina hecha para el usuario runner (D-H/D-I; ver runner/SPIKE-BOND.md)
+  --tools LISTA         grupos de herramientas de developer, separados por comas:
+                        esenciales, busqueda, shell, python, go, rust, java, dotnet, js, db, cloud
+                        (cloud incluye azure-cli: anula --skip-az)
+  --apt-extra LISTA     paquetes apt de Debian adicionales, separados por comas
 EOF
 }
 
@@ -97,6 +102,8 @@ CRED_FILE=""
 SKIP_GH=0
 SKIP_AZ=0
 WITH_BOND=0
+TOOLS_RAW=""
+APT_EXTRA_RAW=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --agents) [ $# -ge 2 ] || die "--agents necesita un valor (p. ej. --agents pi,copilot)"
@@ -108,6 +115,10 @@ while [ "$#" -gt 0 ]; do
     --skip-gh) SKIP_GH=1; shift ;;
     --skip-az) SKIP_AZ=1; shift ;;
     --with-bond) WITH_BOND=1; shift ;;
+    --tools) [ $# -ge 2 ] || die "--tools necesita un valor (p. ej. --tools esenciales,shell)"
+      TOOLS_RAW="$2"; shift 2 ;;
+    --apt-extra) [ $# -ge 2 ] || die "--apt-extra necesita un valor (p. ej. --apt-extra graphviz)"
+      APT_EXTRA_RAW="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "opción desconocida: $1 (usa --help)" ;;
   esac
@@ -127,6 +138,39 @@ for a in "${REQUESTED[@]}"; do
   AGENTS_ordered+=("$a")
 done
 [ "${#AGENTS_ordered[@]}" -gt 0 ] || die "lista de agentes vacía"
+
+# Grupos de herramientas (plan bond-app-ajustes-imagen P2). El catálogo de la API
+# (src/runner/tool-catalog.ts) tiene la misma lista; un test las mantiene iguales.
+SUPPORTED_TOOLS=(esenciales busqueda shell python go rust java dotnet js db cloud)
+TOOLS_ordered=()
+if [ -n "$TOOLS_RAW" ]; then
+  IFS=',' read -r -a REQ_TOOLS <<< "$TOOLS_RAW"
+  for t in "${REQ_TOOLS[@]}"; do
+    [ -n "$t" ] || die "lista de herramientas con entradas vacías: '$TOOLS_RAW'"
+    known=0
+    for s in "${SUPPORTED_TOOLS[@]}"; do [ "$t" = "$s" ] && known=1 && break; done
+    [ "$known" -eq 1 ] || die "grupo de herramientas no soportado: '$t' (soportados: ${SUPPORTED_TOOLS[*]})"
+    for p in "${TOOLS_ordered[@]}"; do [ "$p" = "$t" ] && die "grupo duplicado en --tools: '$t'"; done
+    TOOLS_ordered+=("$t")
+  done
+fi
+APT_EXTRA=()
+if [ -n "$APT_EXTRA_RAW" ]; then
+  IFS=',' read -r -a REQ_APT <<< "$APT_EXTRA_RAW"
+  for pkg in "${REQ_APT[@]}"; do
+    # Nombres de paquete Debian: minúsculas, dígitos y + - . (nada de opciones ni rutas).
+    [[ "$pkg" =~ ^[a-z0-9][a-z0-9+.-]{1,62}$ ]] || die "paquete apt no válido en --apt-extra: '$pkg'"
+    APT_EXTRA+=("$pkg")
+  done
+fi
+
+tool_requested() {
+  local want="$1" t
+  for t in "${TOOLS_ordered[@]}"; do [ "$t" = "$want" ] && return 0; done
+  return 1
+}
+# cloud trae azure-cli: con él, --skip-az no aplica.
+tool_requested cloud && SKIP_AZ=0
 
 agent_requested() {
   local want="$1" a
@@ -435,6 +479,189 @@ fs.writeFileSync(process.env.CLAUDE_SETTINGS, JSON.stringify(settings, null, 2) 
   log "claude horneado: onboarding, confianza en /workspace, sin confirmación de bypass, auto-update ni sugerencias"
 }
 
+# --- Herramientas de developer (--tools / --apt-extra) -------------------------------
+# Paquetes apt de cada grupo (Debian bookworm). Lo que no está en apt se descarga con
+# versión y sha256 fijados en versions.env.
+tool_apt_packages() {
+  case "$1" in
+    esenciales) echo "ripgrep fd-find jq tree less file zip unzip xz-utils patch sqlite3 make build-essential python3 python3-venv python3-pip" ;;
+    busqueda) echo "shellcheck" ;;
+    shell) echo "zsh fzf bat git" ;;
+    js) echo "unzip" ;;
+    db) echo "postgresql-client redis-tools" ;;
+    cloud) echo "unzip" ;;
+    *) echo "" ;;
+  esac
+}
+
+# Descarga $1 en $2 y comprueba su sha256 ($3); nunca deja un fichero sin verificar.
+fetch_verified() {
+  local url="$1" dest="$2" sum="$3"
+  curl -fsSL -o "$dest" "$url" || die "no se pudo descargar $url"
+  echo "$sum  $dest" | sha256sum -c - >/dev/null 2>&1 || { rm -f "$dest"; die "sha256 no coincide: $url"; }
+}
+
+# Clona un repo en un commit fijado (git verifica el contenido por el hash del commit).
+clone_pinned() {
+  local url="$1" dest="$2" commit="$3"
+  git init -q "$dest"
+  git -C "$dest" fetch -q --depth 1 "$url" "$commit" || die "no se pudo traer $url@$commit"
+  git -C "$dest" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  [ "$(git -C "$dest" rev-parse HEAD)" = "$commit" ] || die "$url no está en el commit fijado $commit"
+  rm -rf "$dest/.git"
+}
+
+install_tool_shell() {
+  ln -sf /usr/bin/batcat /usr/local/bin/bat
+  local tmp; tmp="$(mktemp -d)"
+  fetch_verified "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_amd64.deb" "$tmp/delta.deb" "$DELTA_SHA256"
+  dpkg -i "$tmp/delta.deb" >/dev/null
+  fetch_verified "https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-x86_64-unknown-linux-musl.tar.gz" "$tmp/starship.tgz" "$STARSHIP_SHA256"
+  tar -xzf "$tmp/starship.tgz" -C /usr/local/bin starship
+  rm -rf "$tmp"
+  # oh-my-zsh compartido y de solo lectura en /opt; cada usuario lo carga desde su .zshrc.
+  rm -rf /opt/oh-my-zsh
+  clone_pinned https://github.com/ohmyzsh/ohmyzsh.git /opt/oh-my-zsh "$OHMYZSH_COMMIT"
+  clone_pinned https://github.com/zsh-users/zsh-autosuggestions.git /opt/oh-my-zsh/custom/plugins/zsh-autosuggestions "$ZSH_AUTOSUGGESTIONS_COMMIT"
+  clone_pinned https://github.com/zsh-users/zsh-syntax-highlighting.git /opt/oh-my-zsh/custom/plugins/zsh-syntax-highlighting "$ZSH_SYNTAX_HIGHLIGHTING_COMMIT"
+  # zsh es solo para quien abre una shell (botón Shell): la shell de runner sigue siendo
+  # bash, porque los agentes ejecutan sus comandos con $SHELL y claude copia su config.
+  local rc="$RUNNER_HOME/.zshrc"
+  if [ ! -f "$rc" ]; then
+    cat > "$rc" <<'ZSHRC'
+# bond-app (runner/setup.sh, grupo «shell»): oh-my-zsh fijado en /opt, sin autoactualizar.
+export ZSH=/opt/oh-my-zsh
+export ZSH_CACHE_DIR="$HOME/.cache/oh-my-zsh"
+mkdir -p "$ZSH_CACHE_DIR"
+ZSH_THEME=""
+zstyle ':omz:update' mode disabled
+DISABLE_AUTO_UPDATE=true
+# Sin el plugin fzf: busca sus atajos en /usr/share/doc, que la imagen slim no trae.
+plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
+source "$ZSH/oh-my-zsh.sh"
+command -v starship >/dev/null && eval "$(starship init zsh)"
+alias cat='bat --paging=never --style=plain'
+ZSHRC
+    chmod 0644 "$rc"
+    chown_if_runner "$rc"
+  fi
+  if command -v git >/dev/null && as_runner git config --global --get core.pager >/dev/null 2>&1; then :; else
+    as_runner git config --global core.pager delta || true
+    as_runner git config --global interactive.diffFilter "delta --color-only" || true
+  fi
+}
+
+install_tool_rust() {
+  local tmp; tmp="$(mktemp -d)"
+  fetch_verified "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" "$tmp/rustup-init" "$RUSTUP_SHA256"
+  chmod 0755 "$tmp/rustup-init"
+  chown_if_runner "$tmp" "$tmp/rustup-init"
+  # En el home de runner (cargo install escribe ahí); los proxies van al PATH del sistema.
+  as_runner "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain stable >/dev/null
+  rm -rf "$tmp"
+  local b
+  for b in "$RUNNER_HOME"/.cargo/bin/*; do ln -sf "$b" "/usr/local/bin/$(basename "$b")"; done
+}
+
+install_tool_java() {
+  local keyring=/etc/apt/keyrings/adoptium.gpg
+  mkdir -p /etc/apt/keyrings
+  [ -f "$keyring" ] || curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor > "$keyring"
+  chmod go+r "$keyring"
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  echo "deb [signed-by=$keyring] https://packages.adoptium.net/artifactory/deb ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/adoptium.list
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends temurin-21-jdk maven >/dev/null
+}
+
+install_tool_dotnet() {
+  local keyring=/etc/apt/keyrings/microsoft.gpg
+  mkdir -p /etc/apt/keyrings
+  [ -f "$keyring" ] || curl -sLS https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor > "$keyring"
+  chmod go+r "$keyring"
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  echo "deb [arch=amd64 signed-by=$keyring] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/microsoft-prod.list
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends dotnet-sdk-8.0 >/dev/null
+}
+
+install_tool_group() {
+  local tmp
+  case "$1" in
+    esenciales)
+      ln -sf /usr/bin/fdfind /usr/local/bin/fd
+      fetch_verified "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" /usr/local/bin/yq "$YQ_SHA256"
+      chmod 0755 /usr/local/bin/yq ;;
+    busqueda)
+      command -v npm >/dev/null 2>&1 || die "ast-grep se instala con npm y npm no está en el PATH"
+      npm install -g --registry=https://registry.npmjs.org "@ast-grep/cli@$AST_GREP_VERSION" >/dev/null
+      npm cache clean --force >/dev/null 2>&1 || true ;;
+    shell) install_tool_shell ;;
+    python)
+      tmp="$(mktemp -d)"
+      fetch_verified "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" "$tmp/uv.tgz" "$UV_SHA256"
+      tar -xzf "$tmp/uv.tgz" -C "$tmp"
+      install -m 0755 "$tmp"/uv-x86_64-unknown-linux-gnu/uv "$tmp"/uv-x86_64-unknown-linux-gnu/uvx /usr/local/bin/
+      rm -rf "$tmp" ;;
+    go)
+      tmp="$(mktemp -d)"
+      fetch_verified "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" "$tmp/go.tgz" "$GO_SHA256"
+      rm -rf /usr/local/go && tar -xzf "$tmp/go.tgz" -C /usr/local
+      ln -sf /usr/local/go/bin/go /usr/local/bin/go
+      ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+      rm -rf "$tmp" ;;
+    rust) install_tool_rust ;;
+    java) install_tool_java ;;
+    dotnet) install_tool_dotnet ;;
+    js)
+      corepack enable >/dev/null
+      # pnpm y yarn bajados ya, en versiones fijadas: si no, corepack pregunta antes de
+      # descargarlos la primera vez y un agente se quedaría esperando esa respuesta.
+      as_runner env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack install -g "pnpm@$PNPM_VERSION" "yarn@$YARN_VERSION" >/dev/null
+      tmp="$(mktemp -d)"
+      fetch_verified "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" "$tmp/bun.zip" "$BUN_SHA256"
+      unzip -q "$tmp/bun.zip" -d "$tmp"
+      install -m 0755 "$tmp/bun-linux-x64/bun" /usr/local/bin/bun
+      ln -sf /usr/local/bin/bun /usr/local/bin/bunx
+      rm -rf "$tmp" ;;
+    db) ;;
+    cloud)
+      fetch_verified "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" /usr/local/bin/kubectl "$KUBECTL_SHA256"
+      chmod 0755 /usr/local/bin/kubectl
+      tmp="$(mktemp -d)"
+      fetch_verified "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" "$tmp/tf.zip" "$TERRAFORM_SHA256"
+      unzip -q "$tmp/tf.zip" -d "$tmp" && install -m 0755 "$tmp/terraform" /usr/local/bin/terraform
+      rm -rf "$tmp" ;;
+  esac
+}
+
+install_tools() {
+  [ "${#TOOLS_ordered[@]}" -gt 0 ] || [ "${#APT_EXTRA[@]}" -gt 0 ] || return 0
+  local pkgs=() t
+  for t in "${TOOLS_ordered[@]}"; do
+    # shellcheck disable=SC2207
+    pkgs+=($(tool_apt_packages "$t"))
+  done
+  pkgs+=("${APT_EXTRA[@]}")
+  if [ "$DRY_RUN" = "1" ]; then
+    for t in "${TOOLS_ordered[@]}"; do log "dry-run: instalaría el grupo $t ($(tool_apt_packages "$t"))"; done
+    [ "${#APT_EXTRA[@]}" -eq 0 ] || log "dry-run: instalaría de apt: ${APT_EXTRA[*]}"
+    return 0
+  fi
+  am_root || die "instalar herramientas requiere root"
+  if [ "${#pkgs[@]}" -gt 0 ]; then
+    apt-get update -qq
+    # shellcheck disable=SC2068
+    apt-get install -y -qq --no-install-recommends $(printf '%s\n' "${pkgs[@]}" | sort -u) >/dev/null \
+      || die "apt-get no pudo instalar: ${pkgs[*]}"
+  fi
+  for t in "${TOOLS_ordered[@]}"; do
+    install_tool_group "$t"
+    log "herramientas instaladas: $t"
+  done
+  rm -rf /var/lib/apt/lists/*
+}
+
 version_of() {
   local agent="$1" ver
   if [ "$DRY_RUN" = "1" ]; then pin_for "$agent"; return 0; fi
@@ -548,6 +775,8 @@ write_manifest() {
     if [ -n "${BOND_DONE:-}" ]; then
       printf 'pkg=bond version=%s config_sha256=none credentials=no\n' "$(bond --version 2>/dev/null || echo "$BOND_VERSION")"
     fi
+    for t in "${TOOLS_ordered[@]}"; do printf 'group=%s installed=yes\n' "$t"; done
+    [ "${#APT_EXTRA[@]}" -eq 0 ] || printf 'apt_extra=%s\n' "$(IFS=,; echo "${APT_EXTRA[*]}")"
     printf 'tool=gh installed=%s\n' "${GH_STATE:-yes}"
     printf 'tool=az installed=%s\n' "${AZ_STATE:-yes}"
   } > "$tmp"
@@ -561,6 +790,7 @@ log "agentes pedidos: ${AGENTS_ordered[*]} (config: ${CONFIG_DIR:-ninguna}; cred
 install_system_deps
 install_gh
 install_az
+install_tools
 install_agents
 install_supi
 install_bond

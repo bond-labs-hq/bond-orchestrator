@@ -15,6 +15,8 @@ import { Orchestrator } from '../../src/core/orchestrator.ts';
 import {
   buildSetupState,
   parseRunnerManifest,
+  parseRunnerManifestTools,
+  imageDrift,
   listProviderModels,
   normalizeProviderBase,
   sanitizeModelIds,
@@ -126,7 +128,7 @@ describe('buildSetupState: each gap makes complete false', () => {
     const s = buildSetupState(full);
     assert.strictEqual(s.complete, true);
     assert.strictEqual(s.github.login, 'jose');
-    assert.deepStrictEqual(s.image, { present: true, agents: ['pi'] });
+    assert.deepStrictEqual(s.image, { present: true, agents: ['pi'], stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false });
     assert.deepStrictEqual(s.agents_selected, ['pi']);
   });
 
@@ -177,13 +179,13 @@ describe('SettingsRepository setup store (app_settings)', () => {
   it('unset reads as no selection and setup_done false; only given fields change', () => {
     const db = initDatabase(':memory:');
     const repo = new SettingsRepository(db);
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [], suggestions_model: null, default_model: null, models: [] });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: [], suggestions_model: null, default_model: null, models: [], tools_selected: ['esenciales', 'busqueda', 'shell'], apt_extra: [] });
 
     repo.saveSetupSelection({ agents_selected: ['pi', 'agy'] });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null, models: [] });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: false, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null, models: [], tools_selected: ['esenciales', 'busqueda', 'shell'], apt_extra: [] });
 
     repo.saveSetupSelection({ setup_done: true });
-    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null, models: [] });
+    assert.deepStrictEqual(repo.getSetupSelection(), { setup_done: true, agents_selected: ['pi', 'agy'], suggestions_model: null, default_model: null, models: [], tools_selected: ['esenciales', 'busqueda', 'shell'], apt_extra: [] });
 
     repo.saveSetupSelection({ setup_done: false });
     assert.strictEqual(repo.getSetupSelection().setup_done, false);
@@ -663,6 +665,65 @@ describe('POST /system/restart («Reiniciar orquestador» en Ajustes)', () => {
       bare.server.close();
       fs.rmSync(withHook.tempDir, { recursive: true, force: true });
       fs.rmSync(bare.tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('herramientas de la imagen (plan bond-app-ajustes-imagen P2)', () => {
+  it('parseRunnerManifestTools lee los grupos y los paquetes extra; una imagen vieja no trae ninguno', () => {
+    const manifest = '# runner-agents\nagent=pi version=1 config_sha256=none credentials=no\ngroup=esenciales installed=yes\ngroup=shell installed=yes\napt_extra=graphviz,tmux\ntool=gh installed=yes\n';
+    assert.deepStrictEqual(parseRunnerManifestTools(manifest), { tools: ['esenciales', 'shell'], apt_extra: ['graphviz', 'tmux'] });
+    assert.deepStrictEqual(parseRunnerManifestTools('agent=pi version=1\n'), { tools: [], apt_extra: [] });
+  });
+
+  it('imageDrift: faltan agentes o grupos, sobran grupos o cambian los paquetes → desfasada', () => {
+    const sel = { agents_selected: ['pi', 'claude'], tools_selected: ['esenciales', 'shell'], apt_extra: ['tmux'] };
+    const same = imageDrift({ present: true, agents: ['pi', 'claude'], tools: ['esenciales', 'shell'], apt_extra: ['tmux'] }, sel);
+    assert.strictEqual(same.stale, false);
+    const d = imageDrift({ present: true, agents: ['pi'], tools: ['esenciales', 'go'], apt_extra: [] }, sel);
+    assert.deepStrictEqual(d, { stale: true, missing_agents: ['claude'], missing_tools: ['shell'], extra_tools: ['go'], apt_changed: true });
+    assert.strictEqual(imageDrift({ present: false }, sel).stale, false, 'sin imagen no hay desfase: hay que construirla');
+    // an image built before the catalog: every chosen group is missing
+    assert.deepStrictEqual(imageDrift({ present: true, agents: ['pi', 'claude'] }, { ...sel, apt_extra: [] }).missing_tools, ['esenciales', 'shell']);
+  });
+
+  it('GET/PUT /setup: catálogo, selección por defecto, validación y rebuild con la selección', async () => {
+    const h = makeHarness();
+    h.docker.image = { present: true, agents: ['pi'], tools: ['esenciales', 'busqueda', 'shell'], apt_extra: [] };
+    const builds: Array<Record<string, unknown> | undefined> = [];
+    (h.orchestrator as unknown as { rebuildImpl: (i: string, o?: Record<string, unknown>) => Promise<void> }).rebuildImpl =
+      async (_image, options) => { builds.push(options); };
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      const first = await req('/api/v1/setup');
+      assert.deepStrictEqual(first.body.tools_selected, ['esenciales', 'busqueda', 'shell'], 'por defecto, los del catálogo');
+      assert.deepStrictEqual(first.body.apt_extra, []);
+      assert.strictEqual(first.body.image.stale, false);
+      const ids = (first.body.catalog as Array<{ id: string; default: boolean; size_mb: number }>).map((g) => g.id);
+      assert.deepStrictEqual(ids.slice(0, 3), ['esenciales', 'busqueda', 'shell']);
+      assert.ok((first.body.catalog as Array<{ size_mb: number }>).every((g) => g.size_mb > 0));
+
+      const put = await req('/api/v1/setup', { method: 'PUT', body: { tools_selected: ['go', 'shell'], apt_extra: ['tmux'] } });
+      assert.strictEqual(put.status, 200);
+      assert.deepStrictEqual(put.body.tools_selected, ['shell', 'go'], 'en el orden del catálogo');
+      assert.deepStrictEqual(put.body.apt_extra, ['tmux']);
+      assert.strictEqual(put.body.image.stale, true);
+      assert.deepStrictEqual(put.body.image.missing_tools, ['go']);
+      assert.deepStrictEqual(put.body.image.extra_tools, ['esenciales', 'busqueda']);
+
+      assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { tools_selected: ['cobol'] } })).status, 400);
+      assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { apt_extra: ['--yes'] } })).status, 400);
+      assert.strictEqual((await req('/api/v1/setup', { method: 'PUT', body: { tools_selected: 'shell' } })).status, 400);
+
+      // «Reconstruir» sin lista: la selección guardada; con lista: la suya.
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: {} })).status, 200);
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: { tools: [], apt_extra: [] } })).status, 200);
+      assert.deepStrictEqual([builds[0]?.tools, builds[0]?.apt_extra], [['shell', 'go'], ['tmux']]);
+      assert.deepStrictEqual([builds[1]?.tools, builds[1]?.apt_extra], [[], []]);
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
     }
   });
 });

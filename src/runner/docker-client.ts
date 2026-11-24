@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RunnerImageInfo } from '../types.ts';
-import { parseRunnerManifest } from '../core/setup.ts';
+import { parseRunnerManifest, parseRunnerManifestTools } from '../core/setup.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -409,12 +409,19 @@ export class DockerClient {
    * An older image without the manifest reports present with no agents. Never logs the
    * manifest content; the manifest carries no secrets by design.
    */
+  /** The last manifest read, by image id: reading it costs a `docker run`, and Ajustes
+   *  asks for the setup state every few seconds (plan bond-app-ajustes-imagen P2). */
+  private manifestCache: { id: string; info: RunnerImageInfo } | null = null;
+
   async inspectRunnerImage(image: string): Promise<RunnerImageInfo> {
+    let id: string;
     try {
-      await execFileAsync('docker', ['image', 'inspect', image, '--format', '{{.Id}}'], { timeout: 20_000 });
+      const { stdout } = await execFileAsync('docker', ['image', 'inspect', image, '--format', '{{.Id}}'], { timeout: 20_000 });
+      id = String(stdout).trim();
     } catch {
       return { present: false };
     }
+    if (this.manifestCache && this.manifestCache.id === id) return { ...this.manifestCache.info };
     try {
       const { stdout } = await execFileAsync(
         'docker',
@@ -422,7 +429,10 @@ export class DockerClient {
         { timeout: 30_000, maxBuffer: 256 * 1024 }
       );
       const agents = parseRunnerManifest(stdout);
-      return agents.length > 0 ? { present: true, agents } : { present: true };
+      const { tools, apt_extra } = parseRunnerManifestTools(stdout);
+      const info: RunnerImageInfo = { present: true, ...(agents.length > 0 ? { agents } : {}), tools, apt_extra };
+      this.manifestCache = { id, info };
+      return { ...info };
     } catch {
       return { present: true };
     }

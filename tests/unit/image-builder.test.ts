@@ -60,7 +60,7 @@ describe('image-builder: rebuildRunnerImage (real function, fake execFile)', () 
     // every --build-arg is immediately followed by its KEY=value pair (AGENTS always comes too)
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--build-arg') {
-        assert.match(args[i + 1], /^(BOND_VERSION|HC_VERSION|HC_SHA256|PI_VERSION|AGENTS)=/);
+        assert.match(args[i + 1], /^(BOND_VERSION|HC_VERSION|HC_SHA256|PI_VERSION|AGENTS|TOOLS|APT_EXTRA)=/);
       }
     }
   });
@@ -243,5 +243,27 @@ describe('image-builder: agent list and staged config/credentials (image plan P2
     assert.match(versions, /^BOND_VERSION=1\.16\.\d+$/m, 'bond pinned >= 1.16.4 (first with tui)');
     assert.ok(!/pi-coding-agent/.test(docker), 'pi now comes from setup.sh, not the Dockerfile');
     assert.ok(docker.includes('build-config') && docker.includes('build-creds'), 'staged dirs COPYed');
+  });
+});
+
+describe('image-builder: tool groups (plan bond-app-ajustes-imagen P2)', () => {
+  it('TOOLS defaults to the catalog defaults; explicit lists go in catalog order', async () => {
+    const seen: string[][] = [];
+    const exec = async (_f: string, args: string[]) => { seen.push(args); return {}; };
+    await rebuildRunnerImage('img:1', {}, exec);
+    await rebuildRunnerImage('img:1', { tools: ['shell', 'go'], apt_extra: ['tmux', 'graphviz'] }, exec);
+    await rebuildRunnerImage('img:1', { tools: [] }, exec);
+    assert.ok(seen[0].includes('TOOLS=esenciales,busqueda,shell') && seen[0].includes('APT_EXTRA='));
+    assert.ok(seen[1].includes('TOOLS=shell,go') && seen[1].includes('APT_EXTRA=graphviz,tmux'));
+    assert.ok(seen[2].includes('TOOLS='));
+  });
+
+  it('rejects unknown groups and odd package names before docker runs', async () => {
+    let ran = false;
+    const exec = async () => { ran = true; return {}; };
+    await assert.rejects(() => rebuildRunnerImage('img:1', { tools: ['cobol'] }, exec), InvalidBuildOptionsError);
+    await assert.rejects(() => rebuildRunnerImage('img:1', { apt_extra: ['--yes'] }, exec), InvalidBuildOptionsError);
+    await assert.rejects(() => rebuildRunnerImage('img:1', { apt_extra: ['a b'] }, exec), InvalidBuildOptionsError);
+    assert.strictEqual(ran, false);
   });
 });

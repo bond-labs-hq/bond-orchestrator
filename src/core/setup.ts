@@ -5,6 +5,7 @@ import {
   type RunnerImageInfo,
   type SetupState,
 } from '../types.ts';
+import { TOOL_CATALOG } from '../runner/tool-catalog.ts';
 
 /**
  * W-P1 (wizard): the aggregate the orchestrator serves at GET/PUT /api/v1/setup.
@@ -28,6 +29,47 @@ export function parseRunnerManifest(manifest: string): string[] {
   return agents;
 }
 
+/**
+ * Plan bond-app-ajustes-imagen P2: the developer tool groups (`group=<id> installed=yes`)
+ * and extra apt packages (`apt_extra=a,b`) a manifest records. An image built before the
+ * catalog has neither: no tools.
+ */
+export function parseRunnerManifestTools(manifest: string): { tools: string[]; apt_extra: string[] } {
+  const tools: string[] = [];
+  let aptExtra: string[] = [];
+  for (const line of manifest.split('\n')) {
+    const trimmed = line.trim();
+    const group = trimmed.match(/^group=([A-Za-z0-9_.-]+)(\s|$)/);
+    if (group) tools.push(group[1]);
+    const apt = trimmed.match(/^apt_extra=(\S+)$/);
+    if (apt) aptExtra = apt[1].split(',').filter(Boolean);
+  }
+  return { tools, apt_extra: aptExtra };
+}
+
+/** What the image lacks against the selection (agents and tool groups) and what it has extra. */
+export function imageDrift(
+  image: RunnerImageInfo,
+  selection: { agents_selected: string[]; tools_selected: string[]; apt_extra: string[] }
+): { stale: boolean; missing_agents: string[]; missing_tools: string[]; extra_tools: string[]; apt_changed: boolean } {
+  if (!image.present) return { stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false };
+  const agents = image.agents ?? [];
+  const tools = image.tools ?? [];
+  const missing_agents = agents.length ? selection.agents_selected.filter((a) => !agents.includes(a)) : [];
+  const missing_tools = selection.tools_selected.filter((t) => !tools.includes(t));
+  const extra_tools = tools.filter((t) => !selection.tools_selected.includes(t));
+  const have = [...(image.apt_extra ?? [])].sort().join(',');
+  const want = [...selection.apt_extra].sort().join(',');
+  const apt_changed = have !== want;
+  return {
+    stale: missing_agents.length > 0 || missing_tools.length > 0 || extra_tools.length > 0 || apt_changed,
+    missing_agents,
+    missing_tools,
+    extra_tools,
+    apt_changed,
+  };
+}
+
 export interface SetupStateInputs {
   setup_done: boolean;
   agents_selected: string[];
@@ -41,6 +83,9 @@ export interface SetupStateInputs {
   default_model?: string | null;
   /** P3: full model ids configured for pi (provider/id). */
   models?: string[];
+  /** Plan bond-app-ajustes-imagen P2: chosen tool groups and extra apt packages. */
+  tools_selected?: string[];
+  apt_extra?: string[];
 }
 
 /**
@@ -66,7 +111,17 @@ export function buildSetupState(inputs: SetupStateInputs): SetupState {
       configured: githubConfigured,
       ...(inputs.github.login !== undefined ? { login: inputs.github.login } : {}),
     },
-    image: inputs.image,
+    image: {
+      ...inputs.image,
+      ...imageDrift(inputs.image, {
+        agents_selected: inputs.agents_selected,
+        tools_selected: inputs.tools_selected ?? [],
+        apt_extra: inputs.apt_extra ?? [],
+      }),
+    },
+    tools_selected: inputs.tools_selected ?? [],
+    apt_extra: inputs.apt_extra ?? [],
+    catalog: TOOL_CATALOG.map((g) => ({ ...g })),
     suggestions_model: inputs.suggestions_model ?? null,
     default_model: inputs.default_model ?? null,
     models: inputs.models ?? [],

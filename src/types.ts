@@ -343,6 +343,15 @@ export interface GitHubCredentialSummary {
 export interface RunnerImageInfo {
   present: boolean;
   agents?: string[];
+  /** Plan bond-app-ajustes-imagen P2: tool groups and extra apt packages it was built with. */
+  tools?: string[];
+  apt_extra?: string[];
+  /** Filled by the setup state: what it lacks against the selection (⟳ in Ajustes). */
+  stale?: boolean;
+  missing_agents?: string[];
+  missing_tools?: string[];
+  extra_tools?: string[];
+  apt_changed?: boolean;
 }
 
 /** W-P1: the aggregated setup state the wizard and the Ajustes panel read. */
@@ -360,6 +369,11 @@ export interface SetupState {
   default_model: string | null;
   /** P3: full model ids configured for pi (provider/id). */
   models: string[];
+  /** Plan bond-app-ajustes-imagen P2: tool groups and extra apt packages chosen for the image. */
+  tools_selected: string[];
+  apt_extra: string[];
+  /** The tool groups the image can carry (id, label, description, default, size_mb). */
+  catalog: Array<{ id: string; label: string; description: string; default: boolean; size_mb: number }>;
 }
 
 /** gh / GitHub tokens: gho_…, ghp_…, github_pat_… — one word, no whitespace. */

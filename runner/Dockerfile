@@ -32,6 +32,10 @@ ARG SKIP_AZ=1
 ARG SKIP_GH=0
 # Optional override of the pi pin in versions.env (empty = use the pin file).
 ARG PI_VERSION=
+# Plan bond-app-ajustes-imagen P2: developer tool groups (setup.sh --tools) and extra
+# Debian packages (--apt-extra), comma separated. Default: the catalog's default groups.
+ARG TOOLS=esenciales,busqueda,shell
+ARG APT_EXTRA=
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates procps curl \
@@ -75,7 +79,8 @@ RUN ln -sf /home/runner/.pi/agent/trust.json /home/runner/.pi/agent/trusted.json
 # variant of bond-delegate/bond-team; declared after it, the build saw no variable and
 # baked the classic Herdr skills. It is a flag, not a secret (D7).
 ENV BOND_TEAM_NO_TABLE=1 \
-    BOND_APP=1
+    BOND_APP=1 \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 COPY setup.sh versions.env credentials.example.env /opt/runner/
 COPY config.example /opt/runner/config.example
 COPY build-config /tmp/build-config
@@ -86,6 +91,8 @@ RUN chmod 0755 /opt/runner/setup.sh \
  && set -- --agents "${AGENTS}" --with-bond \
  && if [ "${SKIP_AZ}" = "1" ]; then set -- "$@" --skip-az; fi \
  && if [ "${SKIP_GH}" = "1" ]; then set -- "$@" --skip-gh; fi \
+ && if [ -n "${TOOLS}" ]; then set -- "$@" --tools "${TOOLS}"; fi \
+ && if [ -n "${APT_EXTRA}" ]; then set -- "$@" --apt-extra "${APT_EXTRA}"; fi \
  && { [ -f /tmp/build-config/.none ] || set -- "$@" --config /tmp/build-config; } \
  && { [ -f /tmp/build-creds/.none ] || set -- "$@" --credentials /tmp/build-creds/env; } \
  && /opt/runner/setup.sh "$@" \

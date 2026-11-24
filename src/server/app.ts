@@ -14,6 +14,7 @@ import {
 } from '../core/orchestrator.ts';
 import { InvalidBuildOptionsError, InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubApiError } from '../runner/github-client.ts';
+import { validateAptExtra, validateToolGroups } from '../runner/tool-catalog.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, isSetupAgent, SETUP_AGENTS, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
@@ -751,6 +752,8 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             suggestions_model?: string | null;
             default_model?: string | null;
             models?: string[];
+            tools_selected?: string[];
+            apt_extra?: string[];
           } = {};
           if (body.agents_selected !== undefined) {
             const sel: unknown = body.agents_selected;
@@ -798,6 +801,14 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             }
             const sanitized = (m as string[]).map((x) => x.trim()).filter(Boolean);
             selection.models = [...new Set(sanitized)];
+          }
+          // Plan bond-app-ajustes-imagen P2: tool groups of the catalog and extra Debian packages.
+          try {
+            if (body.tools_selected !== undefined) selection.tools_selected = validateToolGroups(body.tools_selected);
+            if (body.apt_extra !== undefined) selection.apt_extra = validateAptExtra(body.apt_extra);
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
+            return;
           }
           orchestrator.saveSetup(selection);
           sendJson(200, await orchestrator.getSetupState());
@@ -862,6 +873,8 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           agents?: string[];
           skip_az?: boolean;
           skip_gh?: boolean;
+          tools?: string[];
+          apt_extra?: string[];
           config_dir?: string;
           credentials_file?: string;
         } = {};
@@ -871,6 +884,20 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             return;
           }
           extras.agents = body.agents.map((a) => String(a));
+        }
+        if (body.tools !== undefined) {
+          if (!Array.isArray(body.tools)) {
+            sendJson(400, { error: "'tools' must be an array of tool group ids" });
+            return;
+          }
+          extras.tools = body.tools.map((t) => String(t));
+        }
+        if (body.apt_extra !== undefined) {
+          if (!Array.isArray(body.apt_extra)) {
+            sendJson(400, { error: "'apt_extra' must be an array of Debian package names" });
+            return;
+          }
+          extras.apt_extra = body.apt_extra.map((t) => String(t));
         }
         for (const key of ['skip_az', 'skip_gh'] as const) {
           const value = body[key];

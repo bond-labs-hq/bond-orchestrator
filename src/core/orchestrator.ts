@@ -3792,6 +3792,8 @@ fi
       agents?: string[];
       skip_az?: boolean;
       skip_gh?: boolean;
+      tools?: string[];
+      apt_extra?: string[];
       config_dir?: string;
       credentials_file?: string;
     } = {}
@@ -3804,10 +3806,17 @@ fi
       // Without an explicit list, the image keeps the agents chosen in the wizard: a bare
       // «Rebuild…» from Ajustes used to drop to the minimal image (pi), losing agy/claude.
       const agents = extras.agents ?? this.selectedImageAgents();
+      // Same for the developer tools (plan bond-app-ajustes-imagen P2): the chosen groups
+      // and extra packages unless the request names its own.
+      const sel = this.settingsRepo?.getSetupSelection?.();
+      const tools = extras.tools ?? sel?.tools_selected;
+      const aptExtra = extras.apt_extra ?? sel?.apt_extra;
       await this.rebuildImpl(this.config.runnerImage, {
         ...versions,
         ...extras,
         ...(agents ? { agents } : {}),
+        ...(tools ? { tools } : {}),
+        ...(aptExtra ? { apt_extra: aptExtra } : {}),
         data_dir: this.config.dataDir,
       });
       return {
@@ -3852,6 +3861,8 @@ fi
       suggestions_model: selection.suggestions_model,
       default_model: selection.default_model,
       models: selection.models,
+      tools_selected: selection.tools_selected,
+      apt_extra: selection.apt_extra,
     });
   }
 
@@ -3862,6 +3873,8 @@ fi
     suggestions_model?: string | null;
     default_model?: string | null;
     models?: string[];
+    tools_selected?: string[];
+    apt_extra?: string[];
   }): void {
     this.settingsRepo.saveSetupSelection(selection);
   }
