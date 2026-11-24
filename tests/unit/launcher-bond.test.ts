@@ -72,8 +72,22 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
 
   it('agente sin modelo y sin prompt: termina tras -- sin argumentos', async () => {
     const { orch } = makeOrchestrator();
-    const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'copilot', model: undefined, story: undefined, prompt: undefined }));
-    assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'copilot', '--']);
+    const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'pi', model: undefined, story: undefined, prompt: undefined }));
+    assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'pi', '--']);
+  });
+
+  it('codex y copilot arrancan sin preguntas (plan bond-app-codex-copilot)', async () => {
+    const { orch } = makeOrchestrator();
+    const bare = { model: undefined, story: undefined, prompt: undefined };
+    assert.deepStrictEqual(await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'codex', ...bare })),
+      ['bond', 'tui', '--agent', 'codex', '--', '--dangerously-bypass-approvals-and-sandbox']);
+    assert.deepStrictEqual(await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'copilot', ...bare })),
+      ['bond', 'tui', '--agent', 'copilot', '--', '--yolo'], 'sin primer mensaje, sin -i');
+    assert.deepStrictEqual(await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'copilot', ...bare, prompt: 'arregla el test' })),
+      ['bond', 'tui', '--agent', 'copilot', '--', '--yolo', '-i', 'arregla el test']);
+    assert.deepStrictEqual(orch.bareAgentCommand(ticket({ agent: 'codex', ...bare }), ['hola']),
+      ['codex', '--dangerously-bypass-approvals-and-sandbox', 'hola']);
+    assert.deepStrictEqual(orch.bareAgentCommand(ticket({ agent: 'copilot', ...bare }), ['hola']), ['copilot', '--yolo', '-i', 'hola']);
   });
 
   it('promptOverride viaja literal tras -- (nudge/steer)', async () => {

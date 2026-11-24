@@ -122,6 +122,25 @@ claude: haz «Login con Claude» en Ajustes», y si claude dice que no tiene ses
 el run, también. El token caduca al año (`expires_at` en las credenciales) y se revoca en
 claude.ai/settings/claude-code.
 
+**codex y copilot (plan bond-app-codex-copilot):** los dos tienen login propio desde la API de
+Ajustes (`/api/v1/settings/{codex,copilot}/login/*`, el mismo gestor que agy y claude, en un
+contenedor efímero de la imagen runner); la sesión se guarda como credencial y llega a cada
+run por stdin. **codex** usa tu cuenta de ChatGPT (sirve con las personales, Plus o Pro): el
+diálogo enseña la URL de OpenAI; al autorizar, el navegador acaba en
+`http://127.0.0.1:1455/auth/callback?code=…`, que no llega al contenedor; esa dirección se pega
+y bond-app la reenvía dentro con `curl` (solo se acepta esa forma exacta, nunca se publica el
+puerto). La sesión es `~/.codex/auth.json`; su refresh token rota al renovarse, pero el anterior
+sigue valiendo, así que la copia por run funciona. **copilot** usa `copilot login
+--device-code`: el diálogo enseña `github.com/login/device` y el código, y termina solo al
+autorizar; el token (`~/.copilot/config.json`) lleva el permiso `repo` de GitHub, y un agente
+del run puede leerlo (riesgo aceptado). La imagen hornea codex con confianza en `/workspace…`,
+sin comprobar actualizaciones ni avisar del acceso total, y copilot con el token en fichero
+(`storeTokenPlaintext`), carpetas de confianza, sin autoactualizar ni banner, y un envoltorio
+que lo arranca con `COPILOT_ALLOW_ALL=true` (si no, pregunta si confía en la carpeta). En los
+runs arrancan con `--dangerously-bypass-approvals-and-sandbox` (codex) y `--yolo [-i <tarea>]`
+(copilot); sin sesión, el run queda **Blocked** («sin sesión codex: haz «Login con ChatGPT»…»), y
+si su pantalla dice que no hay sesión durante el run, también.
+
 **Estado de configuración (W-P1, wizard):** `GET /api/v1/setup` responde el agregado
 `{ complete, setup_done, agents_selected, agents: [{agent, configured}], github:
 {configured, login}, image: {present, agents?}, suggestions_model }`: la selección de

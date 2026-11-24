@@ -327,6 +327,10 @@ export type AgyLoginStatus =
 export interface AgyLoginSessionState {
   status: AgyLoginStatus;
   url?: string;
+  /** Device flows (copilot): the code the person types at `url`; nothing to paste back. */
+  user_code?: string;
+  /** True when the login finishes by itself once authorized (no code to submit). */
+  device?: boolean;
   email?: string;
   error?: string;
 }

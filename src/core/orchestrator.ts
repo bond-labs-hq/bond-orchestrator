@@ -28,7 +28,7 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
-import { AgyLoginManager, CLAUDE_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
+import { AgyLoginManager, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
@@ -139,6 +139,8 @@ export interface TestStartRunOptions extends StartRunOptions {
 export const LOGIN_REQUIRED: Record<string, string> = {
   agy: 'sin sesion agy: haz Login OAuth en Ajustes',
   claude: 'sin sesión claude: haz «Login con Claude» en Ajustes',
+  codex: 'sin sesión codex: haz «Login con ChatGPT» en Ajustes → Agentes',
+  copilot: 'sin sesión copilot: haz «Login con Copilot» en Ajustes → Agentes',
 };
 
 /** The agent says it has no valid session (agy signed out; claude's token missing, expired
@@ -147,6 +149,13 @@ export function signedOutOn(agent: string, screen: string): boolean {
   if (agent === 'agy') return screen.includes('You are currently not signed in');
   if (agent === 'claude') {
     return /Not logged in|Please run \/login|Invalid API key|OAuth token (has expired|has been revoked|revoked)|authentication_error|Failed to authenticate/i.test(screen);
+  }
+  if (agent === 'codex') {
+    // Its welcome screen without a session, or a session it could not refresh.
+    return /Sign in with ChatGPT|Please (log|sign) in again|could not be refreshed|refresh token (was )?(already used|revoked|expired)|Not logged in/i.test(screen);
+  }
+  if (agent === 'copilot') {
+    return /Please (run|use) \/login|No authentication information found|not (logged|signed) in to GitHub|Bad credentials|authentication failed/i.test(screen);
   }
   return false;
 }
@@ -221,6 +230,8 @@ export class Orchestrator {
   public agyLoginManager: AgyLoginManager;
   /** Plan bond-app-claude-agente P2: `claude setup-token` in a throwaway container. */
   public claudeLoginManager: AgyLoginManager;
+  public codexLoginManager: AgyLoginManager;
+  public copilotLoginManager: AgyLoginManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -260,6 +271,24 @@ export class Orchestrator {
       // The one-year token is the credential: kept like any other, injected per run (D7).
       onToken: (token) => this.settingsRepo.setCredential('claude', token, 'setup-token'),
     });
+    // Plan bond-app-codex-copilot: the ChatGPT session and copilot's token, kept like any
+    // credential and injected per run by stdin (D7).
+    this.codexLoginManager = new AgyLoginManager({
+      runnerImage: config.runnerImage,
+      dataDir: config.dataDir,
+      driver: agyLoginDriver,
+      spec: CODEX_LOGIN_SPEC,
+      maxDurationMs: 15 * 60 * 1000,
+      onToken: (content) => this.settingsRepo.setCredential('codex', content, 'chatgpt'),
+    });
+    this.copilotLoginManager = new AgyLoginManager({
+      runnerImage: config.runnerImage,
+      dataDir: config.dataDir,
+      driver: agyLoginDriver,
+      spec: COPILOT_LOGIN_SPEC,
+      maxDurationMs: 15 * 60 * 1000,
+      onToken: (content) => this.settingsRepo.setCredential('copilot', content, 'copilot-login'),
+    });
     if (this.config.dataDir) {
       this.settingsRepo.setDataDir(this.config.dataDir);
     }
@@ -286,6 +315,8 @@ export class Orchestrator {
     }
     await this.agyLoginManager.cancel();
     await this.claudeLoginManager.cancel();
+    await this.codexLoginManager.cancel();
+    await this.copilotLoginManager.cancel();
     for (const [, s] of this.runServers.entries()) {
       try { s.server.close(); } catch {}
       try { fs.rmSync(s.socketDir, { recursive: true, force: true }); } catch {}
@@ -308,8 +339,10 @@ export class Orchestrator {
         // The `claude setup-token` token; the image's claude wrapper reads it (decision 2026-11-23).
         return '/home/runner/.claude/oauth-token';
       case 'codex':
-        return '/home/runner/.codex/config.json';
+        // The ChatGPT session of `codex login` (plan bond-app-codex-copilot).
+        return '/home/runner/.codex/auth.json';
       case 'copilot':
+        // `copilot login`'s token file (authTokens); its settings.json is baked, never overwritten.
         return '/home/runner/.copilot/config.json';
       case 'agy':
         return '/home/runner/.gemini/antigravity-cli/antigravity-oauth-token';
@@ -1015,7 +1048,7 @@ export class Orchestrator {
           // starts a new one; it must not bounce back to running here.
           if (t.state === 'finished') continue;
           if (t.state === 'live') {
-            if (ticket.agent === 'agy' || ticket.agent === 'claude') {
+            if (LOGIN_REQUIRED[ticket.agent]) {
               try {
                 const screen = await this.hcClient.readTerminal(r.hc_terminal);
                 if (signedOutOn(ticket.agent, screen)) {
@@ -3243,6 +3276,14 @@ fi
       // Unattended in the run's container, as agy (runs are `runner`, never root).
       return ['claude', '--dangerously-skip-permissions', ...promptArgv];
     }
+    if (ticket.agent === 'codex') {
+      // Interactive TUI with the ticket as its first message; the container is the sandbox.
+      return ['codex', '--dangerously-bypass-approvals-and-sandbox', ...promptArgv];
+    }
+    if (ticket.agent === 'copilot') {
+      // `-i` starts the interactive session with a first message (as agy, only with one).
+      return ['copilot', '--yolo', ...(promptArgv.length ? ['-i', ...promptArgv] : [])];
+    }
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     const head = ticket.agent === 'pi' && model ? [ticket.agent, '--model', model] : [ticket.agent];
@@ -3406,6 +3447,11 @@ fi
       if (promptArgv.length) argv.push('-i');
     }
     if (ticket.agent === 'claude') argv.push('--dangerously-skip-permissions');
+    if (ticket.agent === 'codex') argv.push('--dangerously-bypass-approvals-and-sandbox');
+    if (ticket.agent === 'copilot') {
+      argv.push('--yolo');
+      if (promptArgv.length) argv.push('-i');
+    }
     argv.push(...promptArgv);
     return argv;
   }

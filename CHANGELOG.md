@@ -53,6 +53,15 @@
 
 ### Novedades
 
+- **codex y copilot en los runs (backend):** login desde la API de Ajustes, como claude.
+  codex, con la cuenta de ChatGPT (también las personales): URL de OpenAI y «pega la dirección
+  a la que te llevó el navegador», que se reenvía dentro del contenedor sin abrir puertos.
+  copilot, con código de dispositivo de GitHub, sin nada que pegar. La sesión se custodia y se
+  inyecta por stdin (`~/.codex/auth.json`, `~/.copilot/config.json`); la imagen los hornea para
+  que arranquen sin preguntar (confianza, sin autoactualizar) y copilot va envuelto con
+  `COPILOT_ALLOW_ALL=true`. Arrancan con `--dangerously-bypass-approvals-and-sandbox` y
+  `--yolo`; sin sesión, el run queda bloqueado. Corrige la inyección de codex, que iba a un
+  `~/.codex/config.json` que codex no lee.
 - **Progreso del build de la imagen:** Ajustes → Imagen enseña una barra con «Paso N de M»,
   el tiempo y lo que está haciendo (lo que narra `setup.sh`: «agente instalado: claude…»),
   también si abres Ajustes con un build ya en marcha; si falla, lo dice. Nuevo

@@ -21,6 +21,34 @@ function withExpiry(summary: AgentCredentialSummary): AgentCredentialSummary {
   return { ...summary, expires_at: ends.toISOString() };
 }
 
+/**
+ * The account a login credential belongs to, for Ajustes (never the token): codex's ChatGPT
+ * email (from the id_token's claims) and copilot's GitHub login. Null when unreadable.
+ */
+export function credentialAccount(agent: string, config: string | null | undefined): string | undefined {
+  if (!config) return undefined;
+  try {
+    if (agent === 'codex') {
+      const doc = JSON.parse(config) as { tokens?: { id_token?: string } };
+      const payload = doc.tokens?.id_token?.split('.')[1];
+      if (!payload) return undefined;
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
+      const profile = claims['https://api.openai.com/profile'] as { email?: unknown } | undefined;
+      const email = typeof claims.email === 'string' ? claims.email : profile?.email;
+      return typeof email === 'string' ? email : undefined;
+    }
+    if (agent === 'copilot') {
+      // copilot's config.json starts with // comment lines: not strict JSON.
+      const doc = JSON.parse(config.replace(/^\s*\/\/.*$/gm, '')) as { lastLoggedInUser?: { login?: unknown } };
+      const login = doc.lastLoggedInUser?.login;
+      return typeof login === 'string' ? login : undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export class SettingsRepository {
   private db: DatabaseSync;
   private dataDir?: string;
@@ -128,24 +156,27 @@ export class SettingsRepository {
       if (agySummary) return agySummary;
     }
     const cred = this.getCredential(agent);
+    const account = credentialAccount(agent, cred?.config_json);
     return withExpiry({
       agent,
       provider: cred?.provider,
       configured: Boolean(cred),
       updated_at: cred?.updated_at,
+      ...(account ? { email: account } : {}),
     });
   }
 
   listSummaries(): AgentCredentialSummary[] {
     const agySummary = this.dataDir && this.dataDir !== ':memory:' ? this.getAgySummary() : null;
-    const stmt = this.db.prepare('SELECT agent, provider, updated_at FROM agent_credentials');
+    const stmt = this.db.prepare('SELECT agent, provider, config_json, updated_at FROM agent_credentials');
     const rows = stmt.all() as unknown as Array<Record<string, unknown>>;
-    const configuredMap = new Map<string, { provider?: string; updated_at: string }>();
+    const configuredMap = new Map<string, { provider?: string; updated_at: string; email?: string }>();
 
     for (const row of rows) {
       configuredMap.set(String(row.agent), {
         provider: row.provider ? String(row.provider) : undefined,
         updated_at: String(row.updated_at),
+        email: credentialAccount(String(row.agent), row.config_json ? String(row.config_json) : null),
       });
     }
 
@@ -159,6 +190,7 @@ export class SettingsRepository {
         provider: info?.provider,
         configured: Boolean(info),
         updated_at: info?.updated_at,
+        ...(info?.email ? { email: info.email } : {}),
       });
     });
   }

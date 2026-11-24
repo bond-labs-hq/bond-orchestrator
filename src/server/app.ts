@@ -655,11 +655,18 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         }
       }
 
-      // OAuth login per agent: agy (P1) and claude (`claude setup-token`, plan
-      // bond-app-claude-agente P2). The API never returns a token, only the session state.
-      const loginMatch = pathname.match(/^\/api\/v1\/settings\/(agy|claude)\/login(\/.*)?$/);
+      // OAuth login per agent: agy (P1), claude (`claude setup-token`, plan
+      // bond-app-claude-agente P2), codex (ChatGPT, browser callback replayed in the
+      // container) and copilot (device code), plan bond-app-codex-copilot P2. The API never
+      // returns a token, only the session state.
+      const loginMatch = pathname.match(/^\/api\/v1\/settings\/(agy|claude|codex|copilot)\/login(\/.*)?$/);
       if (loginMatch) {
-        const loginManager = loginMatch[1] === 'claude' ? orchestrator.claudeLoginManager : orchestrator.agyLoginManager;
+        const loginManager = {
+          agy: orchestrator.agyLoginManager,
+          claude: orchestrator.claudeLoginManager,
+          codex: orchestrator.codexLoginManager,
+          copilot: orchestrator.copilotLoginManager,
+        }[loginMatch[1] as 'agy' | 'claude' | 'codex' | 'copilot'];
         const sub = loginMatch[2] ?? '';
         if (sub === '' || sub === '/status') {
           if (method === 'GET') {

@@ -1,6 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -472,5 +472,46 @@ describe('setup.sh --tools / --apt-extra (plan bond-app-ajustes-imagen P2)', () 
     const dockerfile = fs.readFileSync(path.join(REPO, 'runner', 'Dockerfile'), 'utf8');
     assert.match(dockerfile, /--shell \/bin\/bash runner/);
     assert.match(dockerfile, /^ARG TOOLS=esenciales,busqueda,shell$/m);
+  });
+});
+
+describe('setup.sh: codex y copilot sin preguntas (plan bond-app-codex-copilot P2)', () => {
+  it('hornea codex (TOML válido, sin pisar el --config) y copilot (settings combinados)', async () => {
+    const s = sandbox('bake-cx-cp');
+    const fix = path.join(tmp, 'fix-bake-cx');
+    fs.mkdirSync(path.join(fix, 'codex'), { recursive: true });
+    fs.writeFileSync(path.join(fix, 'codex', 'config.toml'), 'model = "o4"\n\n[model_providers.lan]\nname = "LAN"\n');
+    const r = await runSetup(['--agents', 'codex,copilot', '--config', fix], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    const toml = fs.readFileSync(path.join(s.home, '.codex', 'config.toml'), 'utf8');
+    assert.match(toml, /^check_for_update_on_startup = false\nmodel = "o4"/, 'claves sueltas antes de las tablas');
+    assert.match(toml, /\[model_providers\.lan\]\nname = "LAN"/, 'conserva la del usuario');
+    assert.match(toml, /\[notice\]\nhide_full_access_warning = true/);
+    for (const dir of ['/workspace', '/workspace/repo', '/workspace/hub']) assert.ok(toml.includes(`[projects."${dir}"]\ntrust_level = "trusted"`), dir);
+    const parsed = execFileSync('python3', ['-c', 'import sys,tomllib,json; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))', path.join(s.home, '.codex', 'config.toml')], { encoding: 'utf8' });
+    const doc = JSON.parse(parsed);
+    assert.strictEqual(doc.check_for_update_on_startup, false);
+    assert.strictEqual(doc.projects['/workspace/repo'].trust_level, 'trusted');
+    const settings = JSON.parse(fs.readFileSync(path.join(s.home, '.copilot', 'settings.json'), 'utf8'));
+    assert.deepStrictEqual(settings, { storeTokenPlaintext: true, trustedFolders: ['/workspace', '/workspace/repo', '/workspace/hub'], autoUpdate: false, banner: 'never' });
+    assert.strictEqual(mode(path.join(s.home, '.copilot', 'settings.json')), '644');
+    // segunda pasada (otra build sobre la misma home): idempotente
+    const again = await runSetup(['--agents', 'codex,copilot'], { env: s.env });
+    assert.strictEqual(again.code, 0, again.out);
+    assert.strictEqual(fs.readFileSync(path.join(s.home, '.codex', 'config.toml'), 'utf8'), toml);
+  });
+
+  it('copilot va envuelto: confía en la carpeta del run y no se autoactualiza, solo en su proceso', () => {
+    const src = fs.readFileSync(SETUP, 'utf8');
+    assert.match(src, /copilot\) install_copilot ;;/);
+    assert.match(src, /: "\\\$\{COPILOT_ALLOW_ALL:=true\}"/);
+    assert.match(src, /: "\\\$\{COPILOT_AUTO_UPDATE:=false\}"/);
+  });
+
+  it('sin codex ni copilot no hornea nada suyo', async () => {
+    const s = sandbox('bake-none');
+    const r = await runSetup(['--agents', 'pi'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.ok(!fs.existsSync(path.join(s.home, '.codex')) && !fs.existsSync(path.join(s.home, '.copilot')));
   });
 });

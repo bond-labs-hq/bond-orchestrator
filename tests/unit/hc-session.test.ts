@@ -188,8 +188,8 @@ describe('Orchestrator hc session (P3 criteria 3 and 4, unit level)', () => {
     const hc = new FakeHcClient();
     const { orchestrator, ticketRepo, cleanup } = setup({ agentCommand: ['bash'] }, hc);
     try {
-      // codex: an agent without its own login (claude/agy would be blocked without one).
-      const ticket = ticketRepo.create({ title: 'stub', repo_url: 'https://github.com/org/repo.git', agent: 'codex' });
+      // pi: an agent without its own login (agy, claude, codex and copilot block without one).
+      const ticket = ticketRepo.create({ title: 'stub', repo_url: 'https://github.com/org/repo.git', agent: 'pi' });
       const run = orchestrator.createRun(ticket.id);
       await orchestrator.startRunForTest(run.id, { skipClone: true });
       assert.deepStrictEqual(hc.terminals[0].argv, ['bash']);

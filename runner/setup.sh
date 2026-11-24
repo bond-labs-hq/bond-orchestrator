@@ -347,7 +347,7 @@ install_agents() {
       pi) npm_install_agent pi '@earendil-works/pi-coding-agent' "$PI_VERSION" ;;
       claude) install_claude ;;
       codex) npm_install_agent codex '@openai/codex' "$CODEX_VERSION" ;;
-      copilot) npm_install_agent copilot '@github/copilot' "$COPILOT_VERSION" ;;
+      copilot) install_copilot ;;
       agy) install_agy ;;
     esac
   done
@@ -662,6 +662,73 @@ install_tools() {
   rm -rf /var/lib/apt/lists/*
 }
 
+# codex y copilot sin preguntas al arrancar (plan bond-app-codex-copilot). Se combinan con
+# la config que ya haya (la de --config, o la que deja «bond setup»), sin pisarla.
+bake_codex() {
+  agent_requested codex || return 0
+  install -d -m 0700 "$RUNNER_HOME/.codex"
+  chown_if_runner "$RUNNER_HOME/.codex"
+  CODEX_CONFIG="$RUNNER_HOME/.codex/config.toml" node -e '
+const fs = require("fs");
+const f = process.env.CODEX_CONFIG;
+let t = ""; try { t = fs.readFileSync(f, "utf8"); } catch {}
+// Las claves sueltas de TOML van antes de la primera tabla.
+if (!/^check_for_update_on_startup\s*=/m.test(t)) t = "check_for_update_on_startup = false\n" + t;
+if (!/^\[notice\]/m.test(t)) t += "\n[notice]\nhide_full_access_warning = true\n";
+for (const dir of ["/workspace", "/workspace/repo", "/workspace/hub"]) {
+  if (!t.includes(`[projects."${dir}"]`)) t += `\n[projects."${dir}"]\ntrust_level = "trusted"\n`;
+}
+fs.writeFileSync(f, t, { mode: 0o644 });
+' || die "no se pudo hornear la configuración de codex"
+  chmod 0644 "$RUNNER_HOME/.codex/config.toml"
+  chown_if_runner "$RUNNER_HOME/.codex/config.toml"
+  log "codex horneado: confianza en /workspace, sin comprobar actualizaciones ni aviso de acceso total"
+}
+
+bake_copilot() {
+  agent_requested copilot || return 0
+  install -d -m 0700 "$RUNNER_HOME/.copilot"
+  chown_if_runner "$RUNNER_HOME/.copilot"
+  COPILOT_SETTINGS="$RUNNER_HOME/.copilot/settings.json" node -e '
+const fs = require("fs");
+const f = process.env.COPILOT_SETTINGS;
+let s = {}; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch {}
+// Sin llavero en el contenedor: el token del login va a ~/.copilot/config.json sin preguntar.
+s.storeTokenPlaintext = true;
+s.trustedFolders = [...new Set([...(s.trustedFolders || []), "/workspace", "/workspace/repo", "/workspace/hub"])];
+s.autoUpdate = false;
+if (!s.banner) s.banner = "never";
+fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n", { mode: 0o644 });
+' || die "no se pudo hornear la configuración de copilot"
+  chmod 0644 "$RUNNER_HOME/.copilot/settings.json"
+  chown_if_runner "$RUNNER_HOME/.copilot/settings.json"
+  log "copilot horneado: token en fichero, carpetas de confianza, sin autoactualizar ni banner"
+}
+
+# copilot: la CLI por npm y un envoltorio en su sitio del PATH que la arranca confiando en
+# la carpeta del run (COPILOT_ALLOW_ALL=true exacto: su trustedFolders de settings.json no
+# basta, sigue preguntando) y sin autoactualizarse. Solo en su proceso; nada secreto.
+install_copilot() {
+  npm_install_agent copilot '@github/copilot' "$COPILOT_VERSION"
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: envolvería copilot (confianza en la carpeta, sin autoactualizar)"; return 0; fi
+  local entry real
+  entry="$(command -v copilot)" || die "copilot instalado pero no está en el PATH"
+  real="$(readlink -f "$entry")"
+  [ -n "$real" ] && [ "$real" != "$entry" ] || die "no encuentro el binario real de copilot tras $entry"
+  rm -f "$entry"
+  cat > "$entry" <<WRAP
+#!/bin/sh
+# bond-app (runner/setup.sh): copilot sin preguntar si confía en la carpeta del run y sin
+# autoactualizarse (la versión la fija la imagen). Solo en este proceso y sus hijos.
+: "\${COPILOT_ALLOW_ALL:=true}"
+: "\${COPILOT_AUTO_UPDATE:=false}"
+export COPILOT_ALLOW_ALL COPILOT_AUTO_UPDATE
+exec "$real" "\$@"
+WRAP
+  chmod 0755 "$entry"
+  log "copilot envuelto: $entry → $real"
+}
+
 version_of() {
   local agent="$1" ver
   if [ "$DRY_RUN" = "1" ]; then pin_for "$agent"; return 0; fi
@@ -796,6 +863,8 @@ install_supi
 install_bond
 install_config
 bake_claude
+bake_codex
+bake_copilot
 install_credentials
 write_manifest
 log "listo"

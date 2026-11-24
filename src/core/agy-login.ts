@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { AgyLoginSessionState, AgyLoginStatus } from '../types.ts';
+import { credentialAccount } from '../db/settings-repo.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -15,7 +16,10 @@ export interface AgyLoginDriver {
   captureTmuxPane(sessionName: string): Promise<string>;
   sendTmuxKeys(sessionName: string, keys: string, literal?: boolean): Promise<void>;
   killTmuxSession(sessionName: string): Promise<void>;
-  readContainerTokenFile(containerName: string): Promise<string | null>;
+  /** Reads a file in the login container (default: agy's token file); null when missing. */
+  readContainerTokenFile(containerName: string, filePath?: string): Promise<string | null>;
+  /** Runs argv in the login container as runner, no shell; never with secrets in argv. */
+  execInContainer?(containerName: string, argv: string[]): Promise<{ code: number; stdout: string }>;
 }
 
 export class DefaultAgyLoginDriver implements AgyLoginDriver {
@@ -98,24 +102,37 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
     }
   }
 
-  async readContainerTokenFile(containerName: string): Promise<string | null> {
+  async readContainerTokenFile(
+    containerName: string,
+    filePath = '/home/runner/.gemini/antigravity-cli/antigravity-oauth-token'
+  ): Promise<string | null> {
     try {
-      const { stdout } = await execFileAsync('docker', [
-        'exec',
-        containerName,
-        'cat',
-        '/home/runner/.gemini/antigravity-cli/antigravity-oauth-token',
-      ]);
+      const { stdout } = await execFileAsync('docker', ['exec', containerName, 'cat', filePath]);
       return stdout.trim() || null;
     } catch {
       return null;
     }
   }
+
+  async execInContainer(containerName: string, argv: string[]): Promise<{ code: number; stdout: string }> {
+    try {
+      const { stdout } = await execFileAsync('docker', ['exec', '-u', 'runner', containerName, ...argv], { timeout: 30_000 });
+      return { code: 0, stdout };
+    } catch (err) {
+      const e = err as { code?: number; stdout?: string };
+      return { code: typeof e.code === 'number' ? e.code : 1, stdout: e.stdout ?? '' };
+    }
+  }
 }
 
 /** What a login is, per agent: the same container + tmux pilot, different CLI and result. */
+/** What a spec may do in the login container besides reading its screen. */
+export interface LoginContext {
+  exec(argv: string[]): Promise<{ code: number; stdout: string }>;
+}
+
 export interface AgentLoginSpec {
-  agent: 'agy' | 'claude';
+  agent: 'agy' | 'claude' | 'codex' | 'copilot';
   /** What runs in the login container's tmux session. */
   command: string;
   /** Before the URL shows: answer the CLI's menus (agy picks «Google OAuth»); throws to fail. */
@@ -124,6 +141,17 @@ export interface AgentLoginSpec {
   collect(pane: string, readTokenFile: () => Promise<string | null>): Promise<{ content: string; email?: string } | null>;
   /** Ms between typing the code and Enter (claude's TUI takes a paste, then the key). */
   enterDelayMs?: number;
+  /** The file `collect`'s readTokenFile reads in the container (default: agy's token). */
+  tokenPath?: string;
+  /** Before the CLI starts (copilot: settings so it never asks where to store the token). */
+  prepare?(ctx: LoginContext): Promise<void>;
+  /** Finds what to show the person; default: an OAuth URL with state=. */
+  extract?(pane: string): { url: string; user_code?: string } | null;
+  /** Device flow: nothing to submit, the result arrives once the person authorizes. */
+  device?: boolean;
+  /** What submitting does instead of typing the code into the TUI (codex: replay the
+   *  browser's callback inside the container). Throws a message for the person. */
+  submit?(input: string, ctx: LoginContext): Promise<void>;
 }
 
 /** agy (P1): its TUI's «Google OAuth», then the token file it writes. */
@@ -185,6 +213,92 @@ export const CLAUDE_LOGIN_SPEC: AgentLoginSpec = {
     }
     const token = extractClaudeToken(pane);
     return token ? { content: token } : null;
+  },
+};
+
+/** The address the browser ends on after codex's OAuth: codex's own callback server in the
+ *  login container (never published). Only 127.0.0.1/localhost:1455/auth/callback with a
+ *  plain query string passes; the result always targets 127.0.0.1. Null otherwise. */
+export function codexCallbackUrl(input: string): string | null {
+  const m = /^http:\/\/(?:127\.0\.0\.1|localhost):1455\/auth\/callback\?([A-Za-z0-9._~%&=+-]{1,4096})$/.exec(String(input ?? '').trim());
+  if (!m) return null;
+  const q = new URLSearchParams(m[1]);
+  if (!q.get('code') || !q.get('state')) return null;
+  return `http://127.0.0.1:1455/auth/callback?${m[1]}`;
+}
+
+/** codex (plan bond-app-codex-copilot): `codex login` with the browser flow, which works with
+ *  personal ChatGPT accounts (the device flow needs a ChatGPT setting they may not have).
+ *  The browser ends on 127.0.0.1:1455, unreachable from the host: the person pastes that
+ *  address and it is replayed inside the container. The session is ~/.codex/auth.json. */
+export const CODEX_LOGIN_SPEC: AgentLoginSpec = {
+  agent: 'codex',
+  command: 'env BROWSER=true codex login',
+  tokenPath: '/home/runner/.codex/auth.json',
+  async onPane(pane) {
+    if (/codex: (command )?not found|executable file not found/i.test(pane)) {
+      throw new Error('codex no está en la imagen del runner: añádelo en Ajustes → Agentes y reconstruye la imagen');
+    }
+  },
+  async submit(input, ctx) {
+    const url = codexCallbackUrl(input);
+    if (!url) {
+      throw new Error('Pega la dirección completa a la que te llevó el navegador: empieza por http://127.0.0.1:1455/auth/callback?code=');
+    }
+    const res = await ctx.exec(['curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '20', url]);
+    const status = Number(res.stdout.trim());
+    if (res.code !== 0 || !(status >= 200 && status < 400)) {
+      throw new Error('codex no aceptó esa dirección: puede haber caducado o ser de otro intento; vuelve a empezar el login');
+    }
+  },
+  async collect(pane, readTokenFile) {
+    if (/Error logging in|Login failed|state mismatch/i.test(pane.replace(ANSI, ''))) {
+      throw new Error('codex no pudo completar el login: vuelve a empezar');
+    }
+    const content = await readTokenFile();
+    if (!content) return null;
+    let doc: { tokens?: { refresh_token?: string } };
+    try {
+      doc = JSON.parse(content);
+    } catch {
+      return null;
+    }
+    if (!doc.tokens?.refresh_token) return null;
+    return { content, email: credentialAccount('codex', content) ?? 'ChatGPT' };
+  },
+};
+
+/** copilot (plan bond-app-codex-copilot): `copilot login --device-code`; the person types the
+ *  code at github.com/login/device and the token lands in ~/.copilot/config.json (no keyring
+ *  in the container, hence storeTokenPlaintext). The token carries the repo scope: accepted
+ *  by the user (decision 2026-11-24), Ajustes says so. */
+export const COPILOT_LOGIN_SPEC: AgentLoginSpec = {
+  agent: 'copilot',
+  command: 'copilot login --device-code',
+  tokenPath: '/home/runner/.copilot/config.json',
+  device: true,
+  async prepare(ctx) {
+    await ctx.exec(['sh', '-c', 'mkdir -p "$HOME/.copilot" && { [ -f "$HOME/.copilot/settings.json" ] || printf \'{"storeTokenPlaintext": true}\\n\' > "$HOME/.copilot/settings.json"; }']);
+  },
+  async onPane(pane) {
+    if (/copilot: (command )?not found|executable file not found/i.test(pane)) {
+      throw new Error('copilot no está en la imagen del runner: añádelo en Ajustes → Agentes y reconstruye la imagen');
+    }
+  },
+  extract(pane) {
+    const text = pane.replace(ANSI, '').replace(/\]52;[^\n]*?(?=Failed|To authenticate|$)/g, '');
+    const m = /(https:\/\/github\.com\/login\/device)\S*\s+and enter (?:the )?code ([A-Z0-9]{4}-[A-Z0-9]{4})/i.exec(text);
+    return m ? { url: m[1], user_code: m[2] } : null;
+  },
+  async collect(pane, readTokenFile) {
+    const text = pane.replace(ANSI, '');
+    if (/expired|access[_ ]denied|authorization (was )?denied|Error:/i.test(text) && !/Signed in successfully/i.test(text)) {
+      throw new Error('GitHub no autorizó el login de copilot (código caducado o denegado): vuelve a empezar');
+    }
+    if (!/Signed in successfully/i.test(text)) return null;
+    const content = await readTokenFile();
+    if (!content || !/"authTokens"/.test(content)) return null;
+    return { content, email: credentialAccount('copilot', content) ?? 'GitHub' };
   },
 };
 
@@ -284,6 +398,7 @@ export class AgyLoginManager {
 
     try {
       await this.driver.spawnContainer(containerName, this.runnerImage);
+      if (this.spec.prepare) await this.spec.prepare(this.context(containerName));
       await this.driver.startTmuxSession(sessionName, containerName, this.spec.command);
       await this.startPaneWatcher(sessionName, containerName);
     } catch (err: unknown) {
@@ -291,6 +406,15 @@ export class AgyLoginManager {
     }
 
     return this.getStatus();
+  }
+
+  private context(containerName: string): LoginContext {
+    return {
+      exec: (argv) => {
+        if (!this.driver.execInContainer) throw new Error('this login driver cannot run commands in the container');
+        return this.driver.execInContainer(containerName, argv);
+      },
+    };
   }
 
   private async startPaneWatcher(sessionName: string, containerName: string): Promise<void> {
@@ -313,16 +437,23 @@ export class AgyLoginManager {
         }
         if (!pane) return;
 
-        const url = this.extractOAuthUrl(pane);
-        if (url) {
+        const found: { url: string; user_code?: string } | null = this.spec.extract ? this.spec.extract(pane) : (() => {
+          const url = this.extractOAuthUrl(pane);
+          return url ? { url } : null;
+        })();
+        if (found) {
           if (this.pollInterval) {
             clearInterval(this.pollInterval);
             this.pollInterval = null;
           }
           this.state = {
             status: 'waiting_code',
-            url,
+            url: found.url,
+            ...(found.user_code ? { user_code: found.user_code } : {}),
+            ...(this.spec.device ? { device: true } : {}),
           };
+          // Device flow: nothing to paste back; watch for the result right away.
+          if (this.spec.device) await this.startTokenFileWatcher(containerName, sessionName);
           return;
         }
 
@@ -342,6 +473,9 @@ export class AgyLoginManager {
     if (this.state.status !== 'waiting_code' || !this.activeSessionName || !this.activeContainerName) {
       throw new Error(`No active ${this.spec.agent} login session waiting for code`);
     }
+    if (this.spec.device) {
+      throw new Error(`${this.spec.agent} no necesita código: autoriza en el enlace y espera`);
+    }
 
     if (!code || typeof code !== 'string' || !code.trim()) {
       throw new Error('Invalid authorization code');
@@ -356,9 +490,13 @@ export class AgyLoginManager {
     const containerName = this.activeContainerName;
 
     try {
-      await this.driver.sendTmuxKeys(sessionName, code.trim(), true);
-      if (this.spec.enterDelayMs) await new Promise((r) => setTimeout(r, this.spec.enterDelayMs));
-      await this.driver.sendTmuxKeys(sessionName, 'Enter');
+      if (this.spec.submit) {
+        await this.spec.submit(code.trim(), this.context(containerName));
+      } else {
+        await this.driver.sendTmuxKeys(sessionName, code.trim(), true);
+        if (this.spec.enterDelayMs) await new Promise((r) => setTimeout(r, this.spec.enterDelayMs));
+        await this.driver.sendTmuxKeys(sessionName, 'Enter');
+      }
       await this.startTokenFileWatcher(containerName, sessionName);
     } catch (err: unknown) {
       await this.handleError((err as Error).message);
@@ -369,7 +507,8 @@ export class AgyLoginManager {
 
   private async startTokenFileWatcher(containerName: string, sessionName: string): Promise<void> {
     let attempts = 0;
-    const maxAttempts = 60;
+    // A device flow waits for the person (the overall timeout bounds it); a code is quick.
+    const maxAttempts = this.spec.device ? Number.POSITIVE_INFINITY : 60;
 
     if (this.pollInterval) {
       clearInterval(this.pollInterval);
@@ -377,6 +516,7 @@ export class AgyLoginManager {
     }
 
     const checkToken = async () => {
+      if (this.state.status !== 'authenticating' && this.state.status !== 'waiting_code') return;
       attempts++;
       if (attempts > maxAttempts) {
         await this.handleError(`Timeout waiting for ${this.spec.agent} authentication to complete`);
@@ -387,7 +527,7 @@ export class AgyLoginManager {
         const pane = this.spec.agent === 'agy' ? '' : await this.driver.captureTmuxPane(sessionName);
         let result: { content: string; email?: string } | null;
         try {
-          result = await this.spec.collect(pane, () => this.driver.readContainerTokenFile(containerName));
+          result = await this.spec.collect(pane, () => this.driver.readContainerTokenFile(containerName, this.spec.tokenPath));
         } catch (err: unknown) {
           await this.handleError((err as Error).message);
           return;
@@ -423,7 +563,7 @@ export class AgyLoginManager {
     };
 
     await checkToken();
-    if (this.state.status === 'authenticating') {
+    if (this.state.status === 'authenticating' || (this.spec.device && this.state.status === 'waiting_code')) {
       this.pollInterval = setInterval(checkToken, 500);
     }
   }
