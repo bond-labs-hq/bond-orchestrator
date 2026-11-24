@@ -2,6 +2,21 @@
 
 ## Sin publicar
 
+### Novedades
+
+- **Jira Cloud como historia y credenciales para los agentes (plan bond-app-azure-jira P2):**
+  los tickets pueden vincular issues de Jira Cloud (`https://<sitio>.atlassian.net/browse/KEY-123`)
+  como historia de usuario del run, con rama `feat/jira-<key>`.
+  Ajustes añade la sección «Jira» (entre GitHub e Imagen) para configurar el sitio, email y API
+  token (verificado mediante `/rest/api/3/myself`), con interruptor «Disponible para los agentes»
+  activado por defecto.
+  El alta de ticket en `bond-board` permite listar issues asignadas abiertas y buscar en Jira por texto
+  o clave, rellenando la URL, el título y la historia (resumen + descripción en texto plano convertida
+  desde Atlassian Document Format).
+  Con «Disponible para los agentes» activado, las variables `JIRA_URL`, `JIRA_USERNAME` y `JIRA_API_TOKEN`
+  se inyectan a los agentes del run por stdin en ficheros 0600 (`agent-env.d/jira.env`), sin pasar por
+  `docker -e` ni argumentos.
+
 ### Arreglos
 
 - **Reconfigurar pi ya no borra su clave:** Ajustes no enseña la clave guardada, y guardar

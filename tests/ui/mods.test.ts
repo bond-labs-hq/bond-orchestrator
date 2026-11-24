@@ -791,11 +791,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const withCreds = (json: string): [string, string] => ['    this.creds = [];', `    this.creds = ${json};`];
     const withConn = (state: string): [string, string] => ['this.conn = null;', `this.conn = { state: "${state}", detail: "x" };`];
 
-    // 1. Ajustes: cabecera, las cinco secciones y la sección pedida.
+    // 1. Ajustes: cabecera, las secciones y la sección pedida.
     const agents = settings('dlg-agents', { view: 'settings', section: 'agents' }, [withSetup(SETUP()), withCreds(CREDS_PI), withConn('ok')]);
     assert.match(agents, /check passed/);
     assert.ok(agents.includes('"Ajustes"') && agents.includes('bond-settings-dialog'));
-    for (const id of ['orchestrator', 'agents', 'github', 'image', 'advanced']) assert.ok(agents.includes(`nav-${id}`), `sección ${id}`);
+    for (const id of ['orchestrator', 'agents', 'github', 'jira', 'image', 'advanced']) assert.ok(agents.includes(`nav-${id}`), `sección ${id}`);
     assert.ok(!/W-P\d|\(D\d+\)/.test(agents), 'sin códigos internos en pantalla');
     // Agentes: solo los elegidos, con estado y una acción; el resto para añadir.
     assert.ok(agents.includes('agent-row-pi') && agents.includes('agent-row-claude') && !agents.includes('agent-row-codex'));
@@ -803,9 +803,9 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(agents.includes('"Configurar"') && agents.includes('"Conectar"'));
     for (const a of ['codex', 'copilot', 'agy']) assert.ok(agents.includes(`agent-add-${a}`), `añadir ${a}`);
     assert.ok(agents.includes('modelo local / OpenAI-compatible'), 'pi ofrece el formulario');
-    // Marcas: Agentes (claude sin credencial), GitHub e Imagen pendientes; Orquestador bien.
+    // Marcas: Agentes (claude sin credencial), GitHub e Imagen pendientes; Orquestador bien; Jira opcional sin marca.
     assert.ok(agents.includes('nav-mark-agents') && agents.includes('nav-mark-github') && agents.includes('nav-mark-image'));
-    assert.ok(!agents.includes('nav-mark-orchestrator'));
+    assert.ok(!agents.includes('nav-mark-orchestrator') && !agents.includes('nav-mark-jira'));
 
     // 2. Imagen desfasada: faltan agentes elegidos y grupos → ⟳ en la navegación, aviso en la
     //    fila y en la sección; los grupos como casillas, los SDK aparte y desmarcados (P3).
@@ -865,6 +865,29 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],
       ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" };']]);
     assert.ok(ghOk.includes('Conectado como octo-cat') && ghOk.includes('"Quitar"') && !ghOk.includes('Usar la sesión de gh'), 'sin estados contradictorios');
+
+    // 3b. Jira: estado, campos, interruptor para agentes y sin enseñar el token
+    const jiraUnconfigured = settings('dlg-jira-unconfigured', { view: 'settings', section: 'jira' }, [withSetup(SETUP()), withConn('ok')]);
+    assert.match(jiraUnconfigured, /check passed/);
+    assert.ok(jiraUnconfigured.includes('"Sin conectar"') && jiraUnconfigured.includes('jira-save'));
+    assert.ok(!jiraUnconfigured.includes('nav-mark-jira'), 'Jira es opcional: sin marca si no está configurado');
+
+    const jiraConfigured = settings('dlg-jira-configured', { view: 'settings', section: 'jira' }, [
+      withSetup(SETUP()), withConn('ok'),
+      ['this.jira = null;', 'this.jira = { configured: true, site: "https://my-team.atlassian.net", email: "user@example.com", account_name: "Jane Doe", agents_enabled: true };']
+    ]);
+    assert.match(jiraConfigured, /check passed/);
+    assert.ok(jiraConfigured.includes('Conectado como Jane Doe en https://my-team.atlassian.net'));
+    assert.ok(jiraConfigured.includes('"Quitar"') && jiraConfigured.includes('"Guardar"'));
+    assert.ok(jiraConfigured.includes('Disponible para los agentes'));
+    assert.ok(jiraConfigured.includes('Aviso de riesgo'));
+    assert.ok(!jiraConfigured.includes('nav-mark-jira'), 'sin marca cuando está configurado correctamente');
+
+    const jiraInvalid = settings('dlg-jira-invalid', { view: 'settings', section: 'jira' }, [
+      withSetup(SETUP()), withConn('ok'),
+      ['this.jira = null;', 'this.jira = { configured: true, site: "https://my-team.atlassian.net", email: "user@example.com", invalid: true };']
+    ]);
+    assert.ok(jiraInvalid.includes('nav-mark-jira'), 'marca ⚠ solo con credencial inválida');
 
     // 4. Orquestador caído: marca, «Arrancar» y el diagnóstico.
     const down = settings('dlg-orch', { view: 'settings', section: 'orchestrator' }, [withSetup(SETUP()), withConn('down')]);
@@ -1050,6 +1073,27 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(!off.includes('va privilegiado'), 'el aviso solo con la casilla marcada');
     const on = spec(['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']);
     assert.ok(on.includes('va privilegiado') && on.includes('ticket-docker-devcontainer') && on.includes('el repo trae devcontainer'));
+  });
+
+  it('Jira en el alta P2: opción Jira, búsqueda y panel de issues (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const dir = path.join(scratch, 'bond-board-create-jira-spec');
+    fs.cpSync(path.join(modsDir, 'bond-board'), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
+    const main = path.join(dir, 'main.js');
+    let src = fs.readFileSync(main, 'utf8');
+    src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'create', overlay: 'o1' })}; }\n`;
+    const spec = (patch: [string, string] | null) => {
+      fs.writeFileSync(main, patch ? src.replace(patch[0], patch[1]) : src);
+      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+    };
+    const defaultDialog = spec(null);
+    assert.match(defaultDialog, /check passed/);
+    assert.ok(defaultDialog.includes('iss-provider-jira') && defaultDialog.includes('"Jira"'));
+    assert.ok(!defaultDialog.includes('Jira (después)'), 'el hueco Jira pasa a funcionar');
+
+    const jiraChosen = spec(['this.assignedPool = null;', 'this.assignedPool = [{ key: "PROJ-101", summary: "Support Jira Cloud", url: "https://corp.atlassian.net/browse/PROJ-101", description: "Details here" }]; this.issuePanel = "jira"; this.issueProvider = "jira";']);
+    assert.match(jiraChosen, /check passed/);
+    assert.ok(jiraChosen.includes('iss-jira-panel') && jiraChosen.includes('iss-row-PROJ-101'));
+    assert.ok(jiraChosen.includes('Support Jira Cloud'));
   });
 
   it('codex y copilot P3: diálogos de login (dirección de vuelta de ChatGPT y código de dispositivo de GitHub) (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {

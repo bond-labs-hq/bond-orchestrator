@@ -26,7 +26,7 @@ import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
-  cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, needsWizard,
+  cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, needsWizard,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay } from "./brand.js";
 
@@ -152,6 +152,10 @@ export default class BondBoard extends View {
       this.issuesError = null;
       this.issueQuery = InputState.new({ placeholder: "filtrar por título…" });
       this.issueQuery.on("change", (_e, cx) => cx.notify());
+      this.jiraQuery = InputState.new({ placeholder: "buscar por texto o clave en Jira (KEY-123)…" });
+      this.jiraQuery.on("change", (_e, cx) => cx.notify());
+      this.jiraResults = null;
+      this.jiraSearching = false;
       this.issueRepo = null;
       this.repoQuery = InputState.new({ placeholder: "buscar repo…" });
       this.repoQuery.on("change", (_e, cx) => cx.notify());
@@ -1153,6 +1157,15 @@ export default class BondBoard extends View {
   // Paso 2: issues abiertas del repo elegido (ready primero, luego las tuyas).
   ghErrorText(e) {
     const msg = String(e?.message ?? e);
+    if (this.issueProvider === "jira") {
+      return msg === "jira_not_configured"
+        ? "No hay credencial de Jira: conéctala en Ajustes (sección Jira) y reintenta."
+        : msg === "jira_authentication_failed"
+          ? "Credencial de Jira inválida: revísala en Ajustes (sección Jira)."
+          : msg === "jira_api_error" || msg.startsWith("HTTP")
+            ? "Jira Cloud no responde ahora mismo; reintenta."
+            : msg;
+    }
     return msg === "github_not_configured"
       ? "No hay sesión de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y reintenta."
       : msg === "github_api_error" || msg.startsWith("HTTP")
@@ -1161,6 +1174,13 @@ export default class BondBoard extends View {
   }
 
   searchIssues(cx) {
+    if (this.issueProvider === "jira") {
+      this.issuePanel = "jira";
+      this.loadPool(cx);
+      if (String(this.jiraQuery.value() ?? "").trim()) this.searchJiraOn(cx);
+      else cx.notify();
+      return;
+    }
     this.issuePanel = "repos";
     this.loadPool(cx);
     if (String(this.repoQuery.value() ?? "").trim()) this.searchReposOn(cx);
@@ -1170,6 +1190,7 @@ export default class BondBoard extends View {
   loadPool(cx) {
     if (this.assignedPool || this.poolLoading) { cx.notify(); return; }
     this.poolLoading = true;
+    this.reposError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -1179,6 +1200,25 @@ export default class BondBoard extends View {
         this.reposError = this.ghErrorText(e);
       } finally {
         this.poolLoading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  searchJiraOn(cx) {
+    const term = String(this.jiraQuery.value() ?? "").trim();
+    if (!term || this.jiraSearching) return;
+    this.jiraSearching = true;
+    this.reposError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const data = await searchJiraIssues(api, { q: term });
+        this.jiraResults = Array.isArray(data?.issues) ? data.issues : [];
+      } catch (e) {
+        this.reposError = this.ghErrorText(e);
+      } finally {
+        this.jiraSearching = false;
         cx.notify();
       }
     });
@@ -1328,7 +1368,12 @@ export default class BondBoard extends View {
     this.pickedIssue = it;
     this.issuePanel = null;
     this.fields.issue.set_value(it.url ?? "");
-    if (it.title) this.fields.title.set_value(it.title); // D4: automático y editable
+    const title = it.title || it.summary || "";
+    if (title) this.fields.title.set_value(title); // D4: automático y editable
+    const desc = it.description || it.body || "";
+    if (it.key) {
+      this.pickedIssue.body = title + (desc ? `\n\n${desc}` : "");
+    }
     if (this.mode === "repo" && it.owner && it.repo) {
       this.fields.repo.set_value(`https://github.com/${it.owner}/${it.repo}`);
     }
@@ -1388,13 +1433,15 @@ export default class BondBoard extends View {
 
   issueRow(it) {
     const t = theme();
-    return h_flex().id(`iss-row-${it.owner}-${it.repo}-${it.number}`).h(26).px(8).gap(6).items_center()
+    const id = it.key ? `iss-row-${it.key}` : `iss-row-${it.owner}-${it.repo}-${it.number}`;
+    const label = it.key ?? `#${it.number}`;
+    return h_flex().id(id).h(26).px(8).gap(6).items_center()
       .rounded(UI.radius).text_size(12).font_family("JetBrains Mono").cursor_pointer()
       .text_color(t.foreground).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { this.pickIssue(it); cx.notify(); })
-      .child(div().w(12).text_center().text_color(it.ready ? t.accent : t.dim).child(it.ready ? "✓" : "#"))
-      .child(div().w(46).text_color(t.dim).child(`#${it.number}`))
-      .child(div().flex_1().truncate().child(String(it.title ?? "")))
+      .child(div().w(12).text_center().text_color(it.ready ? t.accent : t.dim).child(it.ready ? "✓" : (it.key ? "●" : "#")))
+      .child(div().w(it.key ? 75 : 46).text_color(t.dim).child(label))
+      .child(div().flex_1().truncate().child(String(it.title ?? it.summary ?? "")))
       .when(Boolean(it.ready), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child("ready")));
   }
 
@@ -1443,7 +1490,7 @@ export default class BondBoard extends View {
       .when(Boolean(loading), (x) => x.child(div().px(6).py(2).text_size(UI.text.small).text_color(t.dim).child(String(loadingText))))
       .when(Boolean(error), (x) => x.child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(String(error)))
-        .when(String(error).includes("Ajustes"), (y) => y.child(this.button(`iss-open-settings-${tag}`, "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: "agents" })))))));
+        .when(String(error).includes("Ajustes"), (y) => y.child(this.button(`iss-open-settings-${tag}`, "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: this.issueProvider === "jira" ? "jira" : "agents" })))))));
     const urlRow = h_flex().gap(6).items_center()
       .child(div().flex_1().child(Input.new(this.fields.issue).h(26).px(8).rounded(UI.radius).border_1()
         .border_color(e.issue ? t.blocked : t.input).bg(t.background).text_size(11)))
@@ -1475,6 +1522,21 @@ export default class BondBoard extends View {
           .children(shown.map((it) => this.issueRow(it))))
         .child(urlRow),
         this.issuesLoading, this.issuesError, "Buscando issues del repo…", "issues");
+    } else if (this.issuePanel === "jira") {
+      const jq = lq(this.jiraQuery.value()).split(/\s+/).filter(Boolean);
+      const jiraIssues = this.jiraResults ?? this.assignedPool ?? [];
+      const shownJira = jiraIssues.filter((it) => has(`${it.key} ${it.title || it.summary}`, jq));
+      panel = withStatus(v_flex().id("iss-jira-panel").gap(6).p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().child(Input.new(this.jiraQuery).h(26).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .child(this.button("iss-jira-go", this.jiraSearching ? "Buscando…" : "Buscar", "plain", (cx) => this.searchJiraOn(cx))))
+        .child(v_flex().max_h(170).overflow_y_scrollbar().gap(1)
+          .when(!this.jiraSearching && !this.poolLoading && !this.reposError && shownJira.length === 0, (el) => el.child(
+            div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(jq.length ? "Ninguna issue de Jira coincide" : "No tienes issues asignadas abiertas en Jira")))
+          .children(shownJira.map((it) => this.issueRow(it))))
+        .child(urlRow),
+        this.jiraSearching || this.poolLoading, this.reposError,
+        this.jiraSearching ? "Buscando issues en Jira Cloud…" : "Buscando tus issues asignadas en Jira…", "jira");
     }
     const badge = this.pickedIssue ? (() => {
       const id = issueTicketId(this.pickedIssue);
@@ -1489,9 +1551,25 @@ export default class BondBoard extends View {
     const body = [
       this.field("Título", input("title"), e.title),
       this.field("Historia de usuario (issue)", h_flex().gap(6).flex_wrap().items_center()
-        .child(this.choice("iss-provider-github", "GitHub", this.issueProvider === "github", () => { this.issueProvider = "github"; }))
-        .child(this.choice("iss-provider-jira", "Jira (después)", false, () => { this.errors = { ...this.errors, issue: "Jira llega en su fase del plan" }; }))
-        .child(this.button("iss-search", this.issuesLoading ? "Buscando…" : "Buscar", "plain", (cx) => this.searchIssues(cx)))
+        .child(this.choice("iss-provider-github", "GitHub", this.issueProvider === "github", () => {
+          if (this.issueProvider !== "github") {
+            this.issueProvider = "github";
+            this.assignedPool = null;
+            this.issuePanel = null;
+            this.issues = null;
+            this.reposError = null;
+          }
+        }))
+        .child(this.choice("iss-provider-jira", "Jira", this.issueProvider === "jira", () => {
+          if (this.issueProvider !== "jira") {
+            this.issueProvider = "jira";
+            this.assignedPool = null;
+            this.issuePanel = null;
+            this.issues = null;
+            this.reposError = null;
+          }
+        }))
+        .child(this.button("iss-search", (this.issuesLoading || this.jiraSearching || this.poolLoading) ? "Buscando…" : "Buscar", "plain", (cx) => this.searchIssues(cx)))
         .when(Boolean(this.pickedIssue), (el) => el.child(this.button("iss-clear", "quitar", "plain", () => this.clearIssue()))), e.issue),
     ];
     if (badge) body.push(badge);

@@ -13,6 +13,7 @@ import { HcClient, HcError, machineNameForRun, type HcMachineInfo, type HcTermin
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, runnerRecipeHash, type RunnerBuildOptions, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
+import { JiraClient } from '../runner/jira-client.ts';
 import {
   assertHubPushTarget,
   assertPushTarget,
@@ -35,6 +36,8 @@ import {
   validateGitHubUrl,
   validateGitHubIssueUrl,
   parseGitHubIssueUrl,
+  validateJiraIssueUrl,
+  parseJiraIssueUrl,
   isValidAgent,
   type HubAnalysis,
   type HubFix,
@@ -261,6 +264,7 @@ export class Orchestrator {
   public claudeLoginManager: AgyLoginManager;
   public codexLoginManager: AgyLoginManager;
   public copilotLoginManager: AgyLoginManager;
+  public jira: JiraClient;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -273,9 +277,11 @@ export class Orchestrator {
     rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void> = rebuildRunnerImageImpl,
     hcClient: HcClient = new HcClient(),
     github: GitHubClient = new GitHubClient(),
-    agyLoginDriver?: AgyLoginDriver
+    agyLoginDriver?: AgyLoginDriver,
+    jira: JiraClient = new JiraClient()
   ) {
     this.github = github;
+    this.jira = jira;
     this.rebuildImpl = rebuildImpl;
     this.hcClient = hcClient;
     this.ticketRepo = ticketRepo;
@@ -398,7 +404,19 @@ export class Orchestrator {
    * through `docker -e`, arguments or the image (D7).
    */
   agentEnvSources(): Array<{ name: string; vars: Record<string, string> }> {
-    return [];
+    const sources: Array<{ name: string; vars: Record<string, string> }> = [];
+    const jiraCred = this.settingsRepo.getJiraCredential();
+    if (jiraCred && jiraCred.agents_enabled && jiraCred.site && jiraCred.email && jiraCred.token) {
+      sources.push({
+        name: 'jira',
+        vars: {
+          JIRA_URL: jiraCred.site,
+          JIRA_USERNAME: jiraCred.email,
+          JIRA_API_TOKEN: jiraCred.token,
+        },
+      });
+    }
+    return sources;
   }
 
   async prepareAgentEnv(containerName: string, home = '/home/runner', withSources = true): Promise<string[]> {
@@ -2898,32 +2916,59 @@ export class Orchestrator {
 
     this.startingRuns.add(runId);
 
-    // P7: Registration with linked GitHub issue URL (read on host with gh session, never in container)
+    // P7 / P2: Registration with linked GitHub or Jira issue URL (read on host with session/credential, never in container)
     if (ticket.issue_url) {
-      if (!validateGitHubIssueUrl(ticket.issue_url)) {
+      const isGh = validateGitHubIssueUrl(ticket.issue_url);
+      const isJira = validateJiraIssueUrl(ticket.issue_url);
+      if (!isGh && !isJira) {
         this.setState(run.id, 'queued', 'blocked', 'invalid_issue_url');
         this.startingRuns.delete(runId);
         return this.runRepo.get(run.id)!;
       }
-      const { owner, repo, issueNumber } = parseGitHubIssueUrl(ticket.issue_url);
-      // La historia solo se inyecta si el ticket no trae ya una (check del alta
-      // <<Llevar el cuerpo de la issue>>): desmarcado = story vacía = sin re-fetch.
-      // Solo re-fetch si no hay historia alguna (ticket antiguo o URL manual: null). Un ""
-      // explícito significa «cuerpo desmarcado a propósito»: no se fetchea ni se inyecta.
-      if (ticket.story === null || ticket.story === undefined) {
-        const token = githubToken || this.settingsRepo.getGitHubToken() || '';
-        try {
-          const issue = await this.github.getIssue(token, owner, repo, issueNumber);
-          const updated = this.ticketRepo.update(ticket.id, {
-            story: issue.title + (issue.body ? '\n\n' + issue.body : ''),
-            title: ticket.title || issue.title,
-          });
-          if (updated) ticket = updated;
-        } catch (err) {
-          const msg = String((err as Error).message || err);
-          this.setState(run.id, 'queued', 'blocked', `issue_inaccessible: ${msg}`);
-          this.startingRuns.delete(runId);
-          return this.runRepo.get(run.id)!;
+      if (isGh) {
+        const { owner, repo, issueNumber } = parseGitHubIssueUrl(ticket.issue_url);
+        // La historia solo se inyecta si el ticket no trae ya una (check del alta
+        // <<Llevar el cuerpo de la issue>>): desmarcado = story vacía = sin re-fetch.
+        // Solo re-fetch si no hay historia alguna (ticket antiguo o URL manual: null). Un ""
+        // explícito significa «cuerpo desmarcado a propósito»: no se fetchea ni se inyecta.
+        if (ticket.story === null || ticket.story === undefined) {
+          const token = githubToken || this.settingsRepo.getGitHubToken() || '';
+          try {
+            const issue = await this.github.getIssue(token, owner, repo, issueNumber);
+            const updated = this.ticketRepo.update(ticket.id, {
+              story: issue.title + (issue.body ? '\n\n' + issue.body : ''),
+              title: ticket.title || issue.title,
+            });
+            if (updated) ticket = updated;
+          } catch (err) {
+            const msg = String((err as Error).message || err);
+            this.setState(run.id, 'queued', 'blocked', `issue_inaccessible: ${msg}`);
+            this.startingRuns.delete(runId);
+            return this.runRepo.get(run.id)!;
+          }
+        }
+      } else if (isJira) {
+        if (ticket.story === null || ticket.story === undefined) {
+          const cred = this.settingsRepo.getJiraCredential();
+          if (!cred) {
+            this.setState(run.id, 'queued', 'blocked', 'issue_inaccessible: jira_not_configured');
+            this.startingRuns.delete(runId);
+            return this.runRepo.get(run.id)!;
+          }
+          const { site, issueKey } = parseJiraIssueUrl(ticket.issue_url);
+          try {
+            const issue = await this.jira.getIssue(site, cred.email, cred.token, issueKey);
+            const updated = this.ticketRepo.update(ticket.id, {
+              story: issue.summary + (issue.description ? '\n\n' + issue.description : ''),
+              title: ticket.title || issue.summary,
+            });
+            if (updated) ticket = updated;
+          } catch (err) {
+            const msg = String((err as Error).message || err);
+            this.setState(run.id, 'queued', 'blocked', `issue_inaccessible: ${msg}`);
+            this.startingRuns.delete(runId);
+            return this.runRepo.get(run.id)!;
+          }
         }
       }
     }

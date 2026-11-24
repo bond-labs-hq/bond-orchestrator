@@ -105,6 +105,17 @@ export function initDatabase(dbPath: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    -- Plan bond-app-azure-jira (P2): Jira Cloud credential (email + API token)
+    CREATE TABLE IF NOT EXISTS jira_credential (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      site TEXT NOT NULL,
+      email TEXT NOT NULL,
+      token TEXT NOT NULL,
+      agents_enabled INTEGER NOT NULL DEFAULT 1,
+      account_name TEXT,
+      updated_at TEXT NOT NULL
+    );
+
     -- W-P1 (wizard): key/value store for the orchestrator's own setup state
     -- (agents_selected, setup_done). Small strings only; never credentials.
     CREATE TABLE IF NOT EXISTS app_settings (
@@ -185,6 +196,19 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!ticketCols.some((c) => c.name === 'docker')) {
     db.exec('ALTER TABLE tickets ADD COLUMN docker INTEGER NOT NULL DEFAULT 0;');
   }
+
+  // Plan bond-app-azure-jira P2: Jira Cloud credential table for pre-existing databases
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS jira_credential (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      site TEXT NOT NULL,
+      email TEXT NOT NULL,
+      token TEXT NOT NULL,
+      agents_enabled INTEGER NOT NULL DEFAULT 1,
+      account_name TEXT,
+      updated_at TEXT NOT NULL
+    );
+  `);
 
   return db;
 }
