@@ -291,6 +291,117 @@ describe('JiraClient & adfToPlainText', () => {
       assert.strictEqual(issues[0].url, 'https://test-site.atlassian.net/browse/API-42');
     });
 
+    it('call: refuses to send credentials to a non-atlassian.net host (review F1, defense in depth)', async () => {
+      let anyFetch = false;
+      const client = new JiraClient(async () => {
+        anyFetch = true;
+        return { ok: true, status: 200, text: async () => '{}' };
+      });
+
+      for (const bad of ['https://evil.test', 'https://corp.atlassian.net.evil.com', 'http://corp.atlassian.net']) {
+        await assert.rejects(
+          () => client.myself(bad, 'u@x.com', 'tok'),
+          (err: Error) => err instanceof JiraApiError && /atlassian\.net/.test(err.message)
+        );
+      }
+      assert.strictEqual(anyFetch, false, 'no request must leave for a non-Jira-Cloud host');
+    });
+
+    it('call: redirect: manual and 3xx answers as a clear error, never followed (review F2)', async () => {
+      let redirectMode = '';
+      const client = new JiraClient(async (_url, init) => {
+        redirectMode = init.redirect ?? '';
+        return { ok: false, status: 302, text: async () => '' };
+      });
+
+      await assert.rejects(
+        () => client.myself('https://team.atlassian.net', 'u@x.com', 'tok'),
+        (err: Error) => err instanceof JiraApiError && /redirect/i.test(err.message) && err.status === 302
+      );
+      assert.strictEqual(redirectMode, 'manual', 'fetch must be told not to follow redirects (Authorization would travel)');
+    });
+
+    it('search: a query shaped like an issue key also searches by key (review F3)', async () => {
+      const jbqls: string[] = [];
+      const fakeFetch: FetchLike = async (_url, init) => {
+        jbqls.push(String(JSON.parse(init.body || '{}').jql));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ issues: [], isLast: true }) };
+      };
+      const client = new JiraClient(fakeFetch);
+
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'PROJ-101' });
+      assert.strictEqual(jbqls[0], '(key = PROJ-101 OR text ~ "PROJ-101") ORDER BY updated DESC');
+
+      // Plain text queries keep the text ~ clause untouched.
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'fix login bug' });
+      assert.strictEqual(jbqls[1], 'text ~ "fix login bug" ORDER BY updated DESC');
+
+      // Lowercase or malformed keys are not treated as keys.
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'proj-101' });
+      assert.strictEqual(jbqls[2], 'text ~ "proj-101" ORDER BY updated DESC');
+    });
+
+    it('search: follows nextPageToken/isLast up to the 200-issue cap (review F4)', async () => {
+      const bodies: Array<Record<string, unknown>> = [];
+      const fakeFetch: FetchLike = async (_url, init) => {
+        const body = JSON.parse(init.body || '{}') as Record<string, unknown>;
+        bodies.push(body);
+        const page = String(body.nextPageToken ?? 'p1');
+        if (page === 'p1') {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                issues: [{ key: 'A-1', fields: {} }, { key: 'A-2', fields: {} }],
+                isLast: false,
+                nextPageToken: 'p2',
+              }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ issues: [{ key: 'B-1', fields: {} }], isLast: true }),
+        };
+      };
+
+      const issues = await new JiraClient(fakeFetch).search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'x' });
+      assert.strictEqual(bodies.length, 2, 'both pages requested');
+      assert.strictEqual(bodies[0].maxResults, 50, 'explicit page size');
+      assert.strictEqual(bodies[1].nextPageToken, 'p2', 'second page follows nextPageToken');
+      assert.deepStrictEqual(issues.map((i) => i.key), ['A-1', 'A-2', 'B-1']);
+
+      // Cap: an endless pagination stops at 200 issues (4 pages of 50).
+      const many: string[] = [];
+      const endless: FetchLike = async (_url, init) => {
+        const body = JSON.parse(init.body || '{}') as Record<string, unknown>;
+        many.push(String(body.nextPageToken ?? 'p1'));
+        const issues50 = Array.from({ length: 50 }, (_, n) => ({ key: `X-${n}`, fields: {} }));
+        return { ok: true, status: 200, text: async () => JSON.stringify({ issues: issues50, isLast: false, nextPageToken: 'p' + many.length }) };
+      };
+      const capped = await new JiraClient(endless).search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'y' });
+      assert.strictEqual(capped.length, 200, 'cap of 200 issues');
+      assert.strictEqual(many.length, 4, 'no further pages after the cap');
+    });
+
+    it('search: escapes backslashes before quotes in JQL string literals (review F5)', async () => {
+      let jbql = '';
+      const fakeFetch: FetchLike = async (_url, init) => {
+        jbql = String(JSON.parse(init.body || '{}').jql);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ issues: [], isLast: true }) };
+      };
+      const client = new JiraClient(fakeFetch);
+
+      // A trailing backslash would otherwise escape the closing quote and eat the ORDER BY.
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'ends with \\' });
+      assert.strictEqual(jbql, 'text ~ "ends with \\\\" ORDER BY updated DESC');
+
+      // Backslash first, then quote: `x\y"z` must become `x\\y\"z` inside the literal.
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'x\\y"z' });
+      assert.strictEqual(jbql, 'text ~ "x\\\\y\\"z" ORDER BY updated DESC');
+    });
+
     it('getIssue: returns key, summary, description as plain text, and browse URL', async () => {
       let requestedUrl = '';
 

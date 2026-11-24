@@ -23,6 +23,8 @@ import {
   parseJiraIssueUrl,
 } from '../../src/types.ts';
 import { JiraClient, type FetchLike } from '../../src/runner/jira-client.ts';
+// @ts-expect-error plain JS mod
+import { resetIssueProviderState } from '../../app/mods/bond-board/model.js';
 
 describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
   describe('Types and URL validation', () => {
@@ -64,11 +66,19 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
       assert.throws(() => parseJiraIssueUrl('https://github.com/org/repo/issues/123'), /Not a Jira issue URL/);
     });
 
-    it('issueTicketId generates jira-key-123 and preserves GitHub gh-owner-repo-123', () => {
-      assert.strictEqual(issueTicketId('https://corp.atlassian.net/browse/KEY-123'), 'jira-key-123');
-      assert.strictEqual(issueTicketId('https://corp.atlassian.net/browse/BOND-99#issuecomment'), 'jira-bond-99');
+    it('issueTicketId generates jira-<site>-<key> and preserves GitHub gh-owner-repo-123', () => {
+      assert.strictEqual(issueTicketId('https://corp.atlassian.net/browse/KEY-123'), 'jira-corp-key-123');
+      assert.strictEqual(issueTicketId('https://corp.atlassian.net/browse/BOND-99#issuecomment'), 'jira-corp-bond-99');
       assert.strictEqual(issueTicketId('https://github.com/org/repo/issues/255'), 'gh-org-repo-255');
       assert.strictEqual(issueTicketId('https://jira.other-domain.test/browse/X-1'), null);
+    });
+
+    it('issueTicketId keeps the site in the id: same key on two sites, two tickets (review F6)', () => {
+      const a = issueTicketId('https://corp.atlassian.net/browse/CORE-1');
+      const b = issueTicketId('https://cliente.atlassian.net/browse/CORE-1');
+      assert.strictEqual(a, 'jira-corp-core-1');
+      assert.strictEqual(b, 'jira-cliente-core-1');
+      assert.notStrictEqual(a, b);
     });
   });
 
@@ -303,6 +313,48 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
       assert.strictEqual(getRes.data.token, undefined);
     });
 
+    it('PUT /api/v1/settings/jira: empty token with a stored credential keeps the stored token (review F8)', async () => {
+      // A credential is already stored from the previous test ('valid-secret-token').
+      const res = await callApi('/api/v1/settings/jira', {
+        method: 'PUT',
+        body: {
+          site: 'https://team.atlassian.net',
+          email: 'new-email@test.com',
+          token: '',
+          agents_enabled: false,
+        },
+      });
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(res.data.configured, true);
+      assert.strictEqual(res.data.email, 'new-email@test.com');
+      assert.strictEqual(res.data.agents_enabled, false);
+      assert.strictEqual(res.data.token, undefined);
+
+      // The stored token is the original one, untouched; the myself check ran with it.
+      const cred = orchestrator.settingsRepo.getJiraCredential();
+      assert.strictEqual(cred?.token, 'valid-secret-token');
+      assert.strictEqual(cred?.email, 'new-email@test.com');
+      assert.strictEqual(cred?.agents_enabled, false);
+    });
+
+    it('PUT /api/v1/settings/jira: empty token without any stored credential is rejected', async () => {
+      // Remove first, then try an anonymous-ish PUT: there is nothing to keep.
+      await callApi('/api/v1/settings/jira', { method: 'DELETE' });
+      const res = await callApi('/api/v1/settings/jira', {
+        method: 'PUT',
+        body: { site: 'https://team.atlassian.net', email: 'user@test.com', token: '' },
+      });
+      assert.strictEqual(res.status, 400);
+      assert.match(String(res.data?.error), /token/);
+
+      // Restore the credential for the endpoints tests that follow.
+      const restore = await callApi('/api/v1/settings/jira', {
+        method: 'PUT',
+        body: { site: 'https://team.atlassian.net', email: 'user@test.com', token: 'valid-secret-token', agents_enabled: true },
+      });
+      assert.strictEqual(restore.status, 200);
+    });
+
     it('GET /api/v1/issues/assigned?provider=jira: lists assigned Jira issues', async () => {
       const res = await callApi('/api/v1/issues/assigned?provider=jira');
       assert.strictEqual(res.status, 200);
@@ -350,8 +402,8 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
         issue_url: 'https://my-site.atlassian.net/browse/CORE-456',
       });
 
-      assert.strictEqual(ticket.id, 'jira-core-456');
-      assert.strictEqual(ticket.target_branch, 'feat/jira-core-456');
+      assert.strictEqual(ticket.id, 'jira-my-site-core-456');
+      assert.strictEqual(ticket.target_branch, 'feat/jira-my-site-core-456');
       assert.strictEqual(ticket.issue_url, 'https://my-site.atlassian.net/browse/CORE-456');
     });
 
@@ -529,6 +581,68 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
       const blockedRun = runRepo.get(run.id);
       assert.strictEqual(blockedRun?.state, 'blocked');
       assert.match(String(blockedRun?.failure_reason), /issue_inaccessible: jira_not_configured/);
+    });
+
+    it('internalStartRun: blocks with jira_site_mismatch and never sends the token to another site (review F1)', async () => {
+      const db = initDatabase(':memory:');
+      const ticketRepo = new TicketRepository(db);
+      const runRepo = new RunRepository(db);
+      const settingsRepo = new SettingsRepository(db);
+      const eventBus = new EventBus(new EventRepository(db));
+      const config = loadConfig({ dbPath: ':memory:' });
+
+      settingsRepo.setGitHubCredential('github_pat_12345678901234567890', 'octocat');
+      settingsRepo.setJiraCredential('https://team.atlassian.net', 'dev@team.com', 'tok-secret');
+
+      let anyFetch = false;
+      const fakeFetch: FetchLike = async () => {
+        anyFetch = true;
+        return { ok: true, status: 200, text: async () => '{}' };
+      };
+
+      const orch = new Orchestrator(
+        ticketRepo,
+        runRepo,
+        settingsRepo,
+        eventBus,
+        new DockerClient(),
+        config,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        new JiraClient(fakeFetch)
+      );
+
+      // Same tenant shape, different site: the linked issue is on another Atlassian site.
+      const ticket = ticketRepo.create({
+        title: 'Wrong-site ticket',
+        repo_url: 'https://github.com/my-org/my-repo',
+        issue_url: 'https://otro-sito.atlassian.net/browse/X-1',
+      });
+      const run = orch.createRun(ticket.id);
+
+      await orch.startRunForTest(run.id, { skipClone: true });
+      const blockedRun = runRepo.get(run.id);
+      assert.strictEqual(blockedRun?.state, 'blocked');
+      assert.match(String(blockedRun?.failure_reason), /issue_inaccessible: jira_site_mismatch/);
+      assert.strictEqual(anyFetch, false, 'the API token must never travel to a non-configured site');
+    });
+
+    it('bond-board resetIssueProviderState clears stale Jira results on provider switch (review F7)', () => {
+      const board = {
+        assignedPool: [{ key: 'X-1' }],
+        issuePanel: 'jira',
+        issues: [1, 2],
+        reposError: 'x',
+        jiraResults: [{ key: 'STALE-1' }],
+      };
+      resetIssueProviderState(board);
+      assert.strictEqual(board.assignedPool, null);
+      assert.strictEqual(board.issuePanel, null);
+      assert.strictEqual(board.issues, null);
+      assert.strictEqual(board.reposError, null);
+      assert.strictEqual(board.jiraResults, null, 'search results must not survive a provider switch');
     });
   });
 });

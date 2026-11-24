@@ -840,7 +840,6 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const body = await readJson();
           const site = typeof body.site === 'string' ? body.site.trim() : '';
           const email = typeof body.email === 'string' ? body.email.trim() : '';
-          const token = typeof body.token === 'string' ? body.token.trim() : '';
           const agentsEnabled = body.agents_enabled !== false;
 
           if (!validateJiraSite(site)) {
@@ -851,9 +850,17 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             sendJson(400, { error: "'email' is required and must be a valid email" });
             return;
           }
+          let token = typeof body.token === 'string' ? body.token.trim() : '';
           if (!validateJiraToken(token)) {
-            sendJson(400, { error: "'token' is required" });
-            return;
+            // Empty token with a credential already stored: keep the stored one, so the
+            // site, the email or the «Disponible para los agentes» switch can be
+            // changed without retyping the token (the API never shows it).
+            const existing = orchestrator.settingsRepo.getJiraCredential();
+            if (!existing) {
+              sendJson(400, { error: "'token' is required" });
+              return;
+            }
+            token = existing.token;
           }
 
           let accountName: string | undefined;

@@ -928,7 +928,7 @@ export default class BondSettings extends View {
         .child(v_flex().gap(3)
           .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("API token de Jira Cloud"))
           .child(Input.new(this.jiraToken).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))
-          .child(div().text_size(UI.text.tiny).text_color(t.dim).child("El token nunca se muestra tras guardarse y viaja a los agentes solo por stdin.")))
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).child("El token nunca se muestra tras guardarse y viaja a los agentes solo por stdin. Déjalo vacío para conservar el token guardado.")))
         .child(v_flex().gap(2)
           .child(h_flex().id("jira-agents-enabled").gap(7).items_center().px(2).py(3).cursor_pointer()
             .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)

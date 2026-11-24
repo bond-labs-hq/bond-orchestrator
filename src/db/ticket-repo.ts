@@ -51,7 +51,9 @@ export function issueTicketId(issueUrl?: string | null): string | null {
   const j = /^https:\/\/([a-zA-Z0-9_-]+)\.atlassian\.net\/browse\/([a-zA-Z0-9_-]+)(?:[#?].*)?$/.exec(url);
   if (j) {
     const slug = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '-').replace(/^[-.]+|[-.]+$/g, '');
-    const id = `jira-${slug(j[2].toLowerCase())}`.replace(/\.{2,}/g, '-');
+    // The tenant is part of the id: two sites can share project keys (CORE-1 on two
+    // sites are different issues).
+    const id = `jira-${slug(j[1].toLowerCase())}-${slug(j[2].toLowerCase())}`.replace(/\.{2,}/g, '-');
     return id.length <= 80 ? id : null;
   }
   return null;

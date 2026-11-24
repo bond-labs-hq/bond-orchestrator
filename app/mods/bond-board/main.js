@@ -26,7 +26,7 @@ import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
-  cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, needsWizard,
+  cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay } from "./brand.js";
 
@@ -1177,8 +1177,10 @@ export default class BondBoard extends View {
     if (this.issueProvider === "jira") {
       this.issuePanel = "jira";
       this.loadPool(cx);
+      // Sin consulta se muestran las asignadas: los resultados de una búsqueda anterior
+      // taparían el refresco de assignedPool (la panel prioriza jiraResults).
       if (String(this.jiraQuery.value() ?? "").trim()) this.searchJiraOn(cx);
-      else cx.notify();
+      else { this.jiraResults = null; cx.notify(); }
       return;
     }
     this.issuePanel = "repos";
@@ -1554,19 +1556,13 @@ export default class BondBoard extends View {
         .child(this.choice("iss-provider-github", "GitHub", this.issueProvider === "github", () => {
           if (this.issueProvider !== "github") {
             this.issueProvider = "github";
-            this.assignedPool = null;
-            this.issuePanel = null;
-            this.issues = null;
-            this.reposError = null;
+            resetIssueProviderState(this);
           }
         }))
         .child(this.choice("iss-provider-jira", "Jira", this.issueProvider === "jira", () => {
           if (this.issueProvider !== "jira") {
             this.issueProvider = "jira";
-            this.assignedPool = null;
-            this.issuePanel = null;
-            this.issues = null;
-            this.reposError = null;
+            resetIssueProviderState(this);
           }
         }))
         .child(this.button("iss-search", (this.issuesLoading || this.jiraSearching || this.poolLoading) ? "Buscando…" : "Buscar", "plain", (cx) => this.searchIssues(cx)))

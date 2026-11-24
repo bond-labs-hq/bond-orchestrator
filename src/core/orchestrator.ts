@@ -38,6 +38,7 @@ import {
   parseGitHubIssueUrl,
   validateJiraIssueUrl,
   parseJiraIssueUrl,
+  normalizeJiraSite,
   isValidAgent,
   type HubAnalysis,
   type HubFix,
@@ -2948,14 +2949,22 @@ export class Orchestrator {
           }
         }
       } else if (isJira) {
+        const { site, issueKey } = parseJiraIssueUrl(ticket.issue_url);
+        const cred = this.settingsRepo.getJiraCredential();
+        // P2 review: the stored token never travels to a site other than the configured
+        // one (both normalized). A mismatch means the linked issue belongs to another
+        // Jira Cloud site: block instead of sending credentials there.
+        if (cred && normalizeJiraSite(cred.site) !== normalizeJiraSite(site)) {
+          this.setState(run.id, 'queued', 'blocked', 'issue_inaccessible: jira_site_mismatch');
+          this.startingRuns.delete(runId);
+          return this.runRepo.get(run.id)!;
+        }
         if (ticket.story === null || ticket.story === undefined) {
-          const cred = this.settingsRepo.getJiraCredential();
           if (!cred) {
             this.setState(run.id, 'queued', 'blocked', 'issue_inaccessible: jira_not_configured');
             this.startingRuns.delete(runId);
             return this.runRepo.get(run.id)!;
           }
-          const { site, issueKey } = parseJiraIssueUrl(ticket.issue_url);
           try {
             const issue = await this.jira.getIssue(site, cred.email, cred.token, issueKey);
             const updated = this.ticketRepo.update(ticket.id, {

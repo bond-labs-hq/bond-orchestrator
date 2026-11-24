@@ -881,6 +881,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(jiraConfigured.includes('"Quitar"') && jiraConfigured.includes('"Guardar"'));
     assert.ok(jiraConfigured.includes('Disponible para los agentes'));
     assert.ok(jiraConfigured.includes('Aviso de riesgo'));
+    assert.ok(jiraConfigured.includes('vacío para conservar'), 'token vacío = conservar el guardado (F8)');
     assert.ok(!jiraConfigured.includes('nav-mark-jira'), 'sin marca cuando está configurado correctamente');
 
     const jiraInvalid = settings('dlg-jira-invalid', { view: 'settings', section: 'jira' }, [

@@ -1,9 +1,12 @@
-import { normalizeJiraSite } from '../types.ts';
+import { normalizeJiraSite, validateJiraSite } from '../types.ts';
 
 export type FetchLike = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string }
+  init: { method: string; headers: Record<string, string>; body?: string; redirect?: string }
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+
+/** Ceiling for search pagination (see JiraClient.searchJql). */
+const SEARCH_PAGE_LIMIT = 200;
 
 export class JiraApiError extends Error {
   status: number;
@@ -12,6 +15,14 @@ export class JiraApiError extends Error {
     this.name = 'JiraApiError';
     this.status = status;
   }
+}
+
+/**
+ * Escapes a JQL string literal: backslash FIRST, then the double quote (a trailing
+ * backslash would otherwise escape the closing quote and swallow the rest of the JQL).
+ */
+export function jqlStringLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 export interface JiraIssueItem {
@@ -145,6 +156,14 @@ export class JiraClient {
     body?: unknown
   ): Promise<{ status: number; data: unknown }> {
     const normSite = normalizeJiraSite(site);
+    // Defense in depth (P2 review): Basic auth never leaves for a non-Jira-Cloud host,
+    // whatever path produced this call.
+    if (!validateJiraSite(normSite)) {
+      throw new JiraApiError(
+        `Refusing to send Jira credentials to '${normSite}' (only https://<site>.atlassian.net is allowed)`,
+        0
+      );
+    }
     const auth = Buffer.from(`${email}:${token}`).toString('base64');
     const headers: Record<string, string> = {
       Accept: 'application/json',
@@ -159,7 +178,17 @@ export class JiraClient {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      // Never follow redirects: fetch would forward the Authorization header to the
+      // redirect target (Jira Cloud answers 30x on site moves), leaking the token elsewhere.
+      redirect: 'manual',
     });
+
+    if (res.status >= 300 && res.status < 400) {
+      throw new JiraApiError(
+        `Jira API returned an unexpected redirect (HTTP ${res.status}); not following it`,
+        res.status
+      );
+    }
 
     const text = await res.text();
     let data: unknown = null;
@@ -203,48 +232,71 @@ export class JiraClient {
   }
 
   /**
+   * One page of POST /rest/api/3/search/jql followed to its end. v3 answers page by
+   * page (maxResults, nextPageToken, isLast); we ask for 50 and follow pages up to
+   * SEARCH_PAGE_LIMIT (200 issues): more than that is noise for a picker, and the cap
+   * keeps the number of requests and the response size bounded.
+   */
+  private async searchJql(
+    site: string,
+    email: string,
+    token: string,
+    jql: string,
+    fields: string[]
+  ): Promise<Array<Record<string, unknown>>> {
+    const issues: Array<Record<string, unknown>> = [];
+    const body: Record<string, unknown> = { jql, fields, maxResults: 50 };
+    for (;;) {
+      const { data } = await this.call(site, email, token, 'POST', '/rest/api/3/search/jql', body);
+      const page = (data ?? {}) as { issues?: unknown; isLast?: boolean; nextPageToken?: string };
+      if (Array.isArray(page.issues)) issues.push(...(page.issues as Array<Record<string, unknown>>));
+      if (issues.length >= SEARCH_PAGE_LIMIT) return issues.slice(0, SEARCH_PAGE_LIMIT);
+      if (!page.nextPageToken || page.isLast) return issues;
+      body.nextPageToken = page.nextPageToken;
+    }
+  }
+
+  private toIssueItem(normSite: string, raw: Record<string, unknown>): JiraIssueItem {
+    const key = String(raw.key ?? '');
+    const fields = (raw.fields as Record<string, unknown>) ?? {};
+    const summary = String(fields.summary ?? '');
+    const description = adfToPlainText(fields.description);
+    const statusObj = fields.status as { name?: string; statusCategory?: { name?: string; key?: string } } | undefined;
+    const projectObj = fields.project as { key?: string; name?: string } | undefined;
+    const labels = Array.isArray(fields.labels) ? fields.labels.map(String) : [];
+    const statusName = statusObj?.name ? String(statusObj.name) : undefined;
+    const ready = labels.includes('ready') || statusName?.toLowerCase() === 'ready';
+
+    return {
+      key,
+      summary,
+      description,
+      url: `${normSite}/browse/${key}`,
+      project: projectObj?.key,
+      project_name: projectObj?.name,
+      status: statusName,
+      updated_at: fields.updated ? String(fields.updated) : undefined,
+      labels,
+      ready,
+    };
+  }
+
+  /**
    * List open assigned issues via POST /rest/api/3/search/jql
    * with JQL «assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC»
    */
   async listAssigned(site: string, email: string, token: string): Promise<JiraIssueItem[]> {
     const normSite = normalizeJiraSite(site);
     const jql = 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC';
-    const { data } = await this.call(site, email, token, 'POST', '/rest/api/3/search/jql', {
-      jql,
-      fields: ['summary', 'description', 'status', 'updated', 'labels', 'project'],
-    });
-
-    const resp = data as { issues?: Array<Record<string, unknown>> } | null;
-    const issues = Array.isArray(resp?.issues) ? resp!.issues : [];
-
-    return issues.map((raw) => {
-      const key = String(raw.key ?? '');
-      const fields = (raw.fields as Record<string, unknown>) ?? {};
-      const summary = String(fields.summary ?? '');
-      const description = adfToPlainText(fields.description);
-      const statusObj = fields.status as { name?: string; statusCategory?: { name?: string; key?: string } } | undefined;
-      const projectObj = fields.project as { key?: string; name?: string } | undefined;
-      const labels = Array.isArray(fields.labels) ? fields.labels.map(String) : [];
-      const statusName = statusObj?.name ? String(statusObj.name) : undefined;
-      const ready = labels.includes('ready') || statusName?.toLowerCase() === 'ready';
-
-      return {
-        key,
-        summary,
-        description,
-        url: `${normSite}/browse/${key}`,
-        project: projectObj?.key,
-        project_name: projectObj?.name,
-        status: statusName,
-        updated_at: fields.updated ? String(fields.updated) : undefined,
-        labels,
-        ready,
-      };
-    });
+    const issues = await this.searchJql(site, email, token, jql, [
+      'summary', 'description', 'status', 'updated', 'labels', 'project',
+    ]);
+    return issues.map((raw) => this.toIssueItem(normSite, raw));
   }
 
   /**
-   * Search Jira issues by text query and/or project key.
+   * Search Jira issues by text query and/or project key. A query shaped like an issue
+   * key (PROJ-123) also searches keys: text ~ never matches the key itself.
    */
   async search(
     site: string,
@@ -256,47 +308,23 @@ export class JiraClient {
     const clauses: string[] = [];
 
     if (opts.project?.trim()) {
-      clauses.push(`project = "${opts.project.trim().replace(/"/g, '\\"')}"`);
+      clauses.push(`project = "${jqlStringLiteral(opts.project.trim())}"`);
     }
     if (opts.q?.trim()) {
-      clauses.push(`text ~ "${opts.q.trim().replace(/"/g, '\\"')}"`);
+      const q = opts.q.trim();
+      clauses.push(/^[A-Z][A-Z0-9]+-\d+$/.test(q)
+        ? `(key = ${q} OR text ~ "${jqlStringLiteral(q)}")`
+        : `text ~ "${jqlStringLiteral(q)}"`);
     }
 
     const where = clauses.length > 0 ? clauses.join(' AND ') : 'statusCategory != Done';
     const jql = `${where} ORDER BY updated DESC`;
 
-    const { data } = await this.call(site, email, token, 'POST', '/rest/api/3/search/jql', {
-      jql,
-      fields: ['summary', 'description', 'status', 'updated', 'labels', 'project'],
-    });
+    const issues = await this.searchJql(site, email, token, jql, [
+      'summary', 'description', 'status', 'updated', 'labels', 'project',
+    ]);
 
-    const resp = data as { issues?: Array<Record<string, unknown>> } | null;
-    const issues = Array.isArray(resp?.issues) ? resp!.issues : [];
-
-    return issues.map((raw) => {
-      const key = String(raw.key ?? '');
-      const fields = (raw.fields as Record<string, unknown>) ?? {};
-      const summary = String(fields.summary ?? '');
-      const description = adfToPlainText(fields.description);
-      const statusObj = fields.status as { name?: string } | undefined;
-      const projectObj = fields.project as { key?: string; name?: string } | undefined;
-      const labels = Array.isArray(fields.labels) ? fields.labels.map(String) : [];
-      const statusName = statusObj?.name ? String(statusObj.name) : undefined;
-      const ready = labels.includes('ready') || statusName?.toLowerCase() === 'ready';
-
-      return {
-        key,
-        summary,
-        description,
-        url: `${normSite}/browse/${key}`,
-        project: projectObj?.key,
-        project_name: projectObj?.name,
-        status: statusName,
-        updated_at: fields.updated ? String(fields.updated) : undefined,
-        labels,
-        ready,
-      };
-    });
+    return issues.map((raw) => this.toIssueItem(normSite, raw));
   }
 
   /**
