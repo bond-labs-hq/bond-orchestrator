@@ -71,6 +71,30 @@ const LOGIN_TEXT = {
     success: () => `✓ Token guardado · caduca el ${new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10)}`,
     successSub: "El token no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para revocarlo: claude.ai/settings/claude-code.",
   },
+  codex: {
+    button: "Login con ChatGPT…",
+    title: "Login con ChatGPT (codex)",
+    intro: "codex usa tu cuenta de ChatGPT (también las personales, Plus o Pro). El login corre en un contenedor efímero; la sesión se guarda en el orquestador (0600) y llega a cada run por stdin.",
+    starting: "Iniciando contenedor y codex…",
+    startingSub: "Generando la URL de autorización de OpenAI…",
+    placeholder: "http://127.0.0.1:1455/auth/callback?code=…",
+    step2: "2. Al autorizar, el navegador acaba en una página que no carga (127.0.0.1:1455). Es lo esperado: copia la dirección completa de la barra y pégala aquí:",
+    authenticating: "Entregando la autorización a codex…",
+    success: (email) => `✓ Sesión de ChatGPT guardada${email ? `: ${email}` : ""}`,
+    successSub: "La sesión no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para cerrarla: ChatGPT → Ajustes → Seguridad → cerrar sesión en todos los dispositivos.",
+  },
+  copilot: {
+    button: "Login con Copilot…",
+    title: "Login con Copilot",
+    intro: "copilot inicia sesión con tu cuenta de GitHub (necesita Copilot). Ojo: su token lleva permiso «repo» y un agente del run puede leerlo. Se guarda en el orquestador (0600) y llega a cada run por stdin.",
+    starting: "Iniciando contenedor y copilot…",
+    startingSub: "Pidiendo un código de dispositivo a GitHub…",
+    placeholder: "",
+    step2: "2. Escribe este código en esa página y autoriza:",
+    authenticating: "Esperando a que autorices en GitHub…",
+    success: (email) => `✓ Sesión de copilot guardada${email ? `: ${email}` : ""}`,
+    successSub: "El token no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para revocarlo: github.com/settings/applications (GitHub Copilot CLI).",
+  },
 };
 
 /** « · caduca el AAAA-MM-DD» for credentials with a known expiry (claude's setup-token). */
@@ -208,7 +232,11 @@ export default class BondSettings extends View {
       return;
     }
     if (this.view === "agy-login") {
-      this.loginAgent = p.agent === "claude" ? "claude" : "agy";
+      this.loginAgent = LOGIN_TEXT[p.agent] ? p.agent : "agy";
+      this.agyUserCode = null;
+      this.agyDevice = false;
+      this.agyAuto = false; // codex: the orchestrator catches the browser's return
+      this.agyShowPaste = false; // the paste fallback, opened on demand
       this.agyStatus = "starting";
       this.agyUrl = null;
       this.agyEmail = null;
@@ -1180,6 +1208,9 @@ export default class BondSettings extends View {
         const res = await api(`/settings/${this.loginAgent ?? "agy"}/login/start`, { method: "POST" });
         if (res?.status) this.agyStatus = res.status;
         if (res?.url) this.agyUrl = res.url;
+        this.agyUserCode = res?.user_code ?? null;
+        this.agyDevice = Boolean(res?.device);
+        this.agyAuto = Boolean(res?.auto);
         if (res?.email) this.agyEmail = res.email;
         if (res?.error) this.agyError = res.error;
       } catch (e) {
@@ -1206,6 +1237,12 @@ export default class BondSettings extends View {
           this.agyUrl = res.url;
           changed = true;
         }
+        if ((res.user_code ?? null) !== this.agyUserCode || Boolean(res.device) !== this.agyDevice || Boolean(res.auto) !== this.agyAuto) {
+          this.agyUserCode = res.user_code ?? null;
+          this.agyDevice = Boolean(res.device);
+          this.agyAuto = Boolean(res.auto);
+          changed = true;
+        }
         if (res.email && res.email !== this.agyEmail) {
           this.agyEmail = res.email;
           changed = true;
@@ -1215,7 +1252,7 @@ export default class BondSettings extends View {
           changed = true;
         }
         if (changed) {
-          if (this.agyStatus === "waiting_code") {
+          if (this.agyStatus === "waiting_code" && !this.agyDevice) {
             this.agyCode.focus();
           }
           cx.notify();
@@ -1327,10 +1364,26 @@ export default class BondSettings extends View {
                 )
               )
           )
-          .child(div().text_size(12).font_semibold().text_color(t.foreground).pt(4).child(L.step2))
-          .child(
+          .when(!this.agyAuto, (el) => el.child(div().text_size(12).font_semibold().text_color(t.foreground).pt(4).child(L.step2)))
+          // codex with the return caught by the orchestrator: nothing to paste unless it fails.
+          .when(this.agyAuto, (el) => el
+            .child(div().id("login-auto").text_size(12).font_semibold().text_color(t.foreground).pt(4)
+              .child("2. Autoriza en el navegador: bond-app recoge la vuelta solo y este diálogo se cierra al terminar."))
+            .when(!this.agyShowPaste, (x) => x.child(div().id("login-show-paste").text_size(11).text_color(t.dim).cursor_pointer()
+              .hover((st) => st.text_color(t.foreground))
+              .on_click((_e, cx) => { this.agyShowPaste = true; cx.notify(); this.agyCode.focus(); })
+              .child("¿El navegador se queda en una página que no carga? Pega aquí su dirección")))
+            .when(this.agyShowPaste, (x) => x.child(div().text_size(11.5).text_color(t.dim).child(L.step2))))
+          .when(!this.agyDevice && (!this.agyAuto || this.agyShowPaste), (el) => el.child(
             Input.new(this.agyCode).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5)
-          )
+          ))
+          // Device flow (copilot): the code to type at the link; it finishes by itself.
+          .when(this.agyDevice && Boolean(this.agyUserCode), (el) => el
+            .child(h_flex().gap(8).items_center()
+              .child(div().id("login-user-code").px(14).py(8).rounded(UI.radius).border_1().border_color(t.accent).bg(t.background)
+                .text_size(20).font_semibold().text_color(t.foreground).child(this.agyUserCode))
+              .child(this.button("login-copy-code", "Copiar código", false, (cx) => this.copyToClipboard(this.agyUserCode, cx))))
+            .child(div().text_size(11.5).text_color(t.dim).child("Esperando a que autorices… se cierra solo al terminar.")))
       );
     } else if (this.agyStatus === "authenticating") {
       children.push(
@@ -1357,7 +1410,9 @@ export default class BondSettings extends View {
       actions.push(this.button("agy-finish", "Listo", true, (cx) => this.finishAgyLogin(cx)));
     } else if (this.agyStatus === "waiting_code") {
       actions.push(this.button("agy-cancel", "Cancelar", false, (cx) => this.cancelAgyLogin(cx)));
-      actions.push(this.button("agy-submit", this.agyBusy ? "Enviando…" : "Enviar código", true, (cx) => this.submitAgyCode(cx)));
+      if (!this.agyDevice && (!this.agyAuto || this.agyShowPaste)) {
+        actions.push(this.button("agy-submit", this.agyBusy ? "Enviando…" : (this.loginAgent === "codex" ? "Enviar dirección" : "Enviar código"), true, (cx) => this.submitAgyCode(cx)));
+      }
     } else if (this.agyStatus === "error") {
       actions.push(this.button("agy-cancel", "Cerrar", false, (cx) => this.cancelAgyLogin(cx)));
       actions.push(this.button("agy-retry", "Reintentar", true, (cx) => this.startAgyLogin(cx)));
@@ -1411,7 +1466,7 @@ export default class BondSettings extends View {
       div().text_size(11).text_color(t.dim).child("Si no le pones ruta, se añade /v1 (donde suelen servir estos servidores)."),
       label("API KEY (OPCIONAL)"),
       input(this.piKey),
-      div().text_size(11).text_color(t.dim).child("pi exige que el provider lleve una clave aunque el servidor no la compruebe: si la tuya no pide, escribe «none». Con una URL vacía, rellénala siempre."),
+      div().text_size(11).text_color(t.dim).child("Vacía conserva la clave que ya tenía este provider (por seguridad no se muestra); si nunca tuvo, se guarda «none», que pi acepta con servidores que no la comprueban."),
       // W-P5: no «Cargar» button and no duplicated MODELOS field: the list loads on the
       // URL blur (tiny animated line while waiting) and the checkboxes are the only UI.
       ...(this.piListBusy

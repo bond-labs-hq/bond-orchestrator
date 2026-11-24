@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import type { AgyLoginSessionState, AgyLoginStatus } from '../types.ts';
 import { credentialAccount } from '../db/settings-repo.ts';
 
@@ -152,6 +153,10 @@ export interface AgentLoginSpec {
   /** What submitting does instead of typing the code into the TUI (codex: replay the
    *  browser's callback inside the container). Throws a message for the person. */
   submit?(input: string, ctx: LoginContext): Promise<void>;
+  /** The browser comes back to this loopback port and path on this machine (codex's
+   *  registered redirect): while waiting, the orchestrator listens there and hands the
+   *  return to `submit` itself, so nothing has to be pasted. Paste stays as the fallback. */
+  callback?: { port: number; path: string };
 }
 
 /** agy (P1): its TUI's «Google OAuth», then the token file it writes. */
@@ -235,6 +240,7 @@ export const CODEX_LOGIN_SPEC: AgentLoginSpec = {
   agent: 'codex',
   command: 'env BROWSER=true codex login',
   tokenPath: '/home/runner/.codex/auth.json',
+  callback: { port: 1455, path: '/auth/callback' },
   async onPane(pane) {
     if (/codex: (command )?not found|executable file not found/i.test(pane)) {
       throw new Error('codex no está en la imagen del runner: añádelo en Ajustes → Agentes y reconstruye la imagen');
@@ -295,7 +301,8 @@ export const COPILOT_LOGIN_SPEC: AgentLoginSpec = {
     if (/expired|access[_ ]denied|authorization (was )?denied|Error:/i.test(text) && !/Signed in successfully/i.test(text)) {
       throw new Error('GitHub no autorizó el login de copilot (código caducado o denegado): vuelve a empezar');
     }
-    if (!/Signed in successfully/i.test(text)) return null;
+    // The token file is the proof: `copilot login` exits once signed in, and its tmux
+    // session (the pane) goes with it, so «Signed in successfully» may never be read.
     const content = await readTokenFile();
     if (!content || !/"authTokens"/.test(content)) return null;
     return { content, email: credentialAccount('copilot', content) ?? 'GitHub' };
@@ -311,6 +318,8 @@ export interface AgyLoginManagerOptions {
   spec?: AgentLoginSpec;
   /** Keeps the result for agents other than agy (agy writes its token file in dataDir). */
   onToken?: (content: string) => void;
+  /** Overrides spec.callback.port (tests). */
+  callbackPort?: number;
 }
 
 export class AgyLoginManager {
@@ -325,6 +334,9 @@ export class AgyLoginManager {
   private maxDurationMs: number;
   private spec: AgentLoginSpec;
   private onToken?: (content: string) => void;
+  private callbackServer: http.Server | null = null;
+  /** Port the callback listener uses (tests pick a free one). */
+  private callbackPort?: number;
   public inMemoryToken: string | null = null;
 
   constructor(options: AgyLoginManagerOptions) {
@@ -334,6 +346,7 @@ export class AgyLoginManager {
     this.maxDurationMs = options.maxDurationMs ?? 300000; // 5 min default
     this.spec = options.spec ?? AGY_LOGIN_SPEC;
     this.onToken = options.onToken;
+    this.callbackPort = options.callbackPort;
   }
 
   getStatus(): AgyLoginSessionState {
@@ -454,6 +467,11 @@ export class AgyLoginManager {
           };
           // Device flow: nothing to paste back; watch for the result right away.
           if (this.spec.device) await this.startTokenFileWatcher(containerName, sessionName);
+          // Loopback return (codex): catch it here so nothing has to be pasted.
+          if (this.spec.callback && !this.spec.device) {
+            const listening = await this.listenForCallback(found.url);
+            if (listening && this.state.status === 'waiting_code') this.state = { ...this.state, auto: true };
+          }
           return;
         }
 
@@ -466,6 +484,56 @@ export class AgyLoginManager {
     await checkPane();
     if (this.state.status === 'starting') {
       this.pollInterval = setInterval(checkPane, 500);
+    }
+  }
+
+  /**
+   * Listens on 127.0.0.1:<callback port> for the browser's return (only the expected path
+   * and the `state` of our own authorize URL), answers the browser with a short page and
+   * submits it as if pasted. False when the port is taken: the person pastes instead.
+   */
+  private async listenForCallback(authorizeUrl: string): Promise<boolean> {
+    const cb = this.spec.callback!;
+    let expectedState: string | null = null;
+    try {
+      expectedState = new URL(authorizeUrl).searchParams.get('state');
+    } catch {}
+    if (!expectedState) return false;
+    const page = (title: string, body: string) =>
+      `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui;margin:15vh auto;max-width:32rem;text-align:center"><h2>${title}</h2><p>${body}</p></body>`;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', `http://127.0.0.1:${cb.port}`);
+      if (req.method !== 'GET' || url.pathname !== cb.path || url.searchParams.get('state') !== expectedState) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end('not found');
+        return;
+      }
+      const full = `http://127.0.0.1:${cb.port}${url.pathname}${url.search}`;
+      this.submitCode(full).then((st) => {
+        const ok = st.status !== 'error';
+        res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' }).end(ok
+          ? page('Listo', 'bond-app ha recibido la autorización. Puedes cerrar esta pestaña y volver a bond-app.')
+          : page('No se pudo completar', `Vuelve a bond-app y empieza el login otra vez. (${st.error ?? 'error'})`));
+      }, (err: unknown) => {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' }).end(page('No se pudo completar', String((err as Error).message)));
+      });
+    });
+    const port = this.callbackPort ?? cb.port;
+    const ok = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (!ok) return false;
+    this.callbackServer = server;
+    return true;
+  }
+
+  private stopCallbackServer(): void {
+    const s = this.callbackServer;
+    this.callbackServer = null;
+    if (s) {
+      // Stop accepting; the browser's request in flight still gets its «Listo» page.
+      s.close();
+      s.closeIdleConnections?.();
     }
   }
 
@@ -569,6 +637,7 @@ export class AgyLoginManager {
   }
 
   private async cleanupResources(): Promise<void> {
+    this.stopCallbackServer();
     if (this.pollInterval) {
       clearInterval(this.pollInterval);
       this.pollInterval = null;

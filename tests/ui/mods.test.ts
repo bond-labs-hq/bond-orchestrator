@@ -1026,6 +1026,37 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(!dialog.includes('Google'), 'sin textos de agy');
   });
 
+  it('codex y copilot P3: diálogos de login (dirección de vuelta de ChatGPT y código de dispositivo de GitHub) (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const dialog = (name: string, agent: string, replacements: Array<[string, string]>) => {
+      const dir = path.join(scratch, `bond-settings-${name}`);
+      fs.cpSync(path.join(modsDir, 'bond-settings'), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
+      const main = path.join(dir, 'main.js');
+      let src = fs.readFileSync(main, 'utf8');
+      src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'agy-login', overlay: 'o1', agent })}; }\n`;
+      for (const [find, replace] of replacements) {
+        assert.ok(src.includes(find), `${name}: '${find}' found`);
+        src = src.replace(find, replace);
+      }
+      fs.writeFileSync(main, src);
+      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+    };
+    const codex = dialog('codex-login', 'codex', [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://auth.openai.com/oauth/authorize?state=x";\n      cx.timer']]);
+    assert.match(codex, /check passed/);
+    assert.ok(codex.includes('Login con ChatGPT (codex)') && codex.includes('también las personales'));
+    assert.ok(codex.includes('127.0.0.1:1455') && codex.includes('"Enviar dirección"'), 'pide la dirección de vuelta');
+    assert.ok(!codex.includes('login-user-code'));
+    // Con la vuelta recogida por el orquestador: nada que pegar salvo que se pida.
+    const auto = dialog('codex-login-auto', 'codex', [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://auth.openai.com/oauth/authorize?state=x"; this.agyAuto = true;\n      cx.timer']]);
+    assert.match(auto, /check passed/);
+    assert.ok(auto.includes('login-auto') && auto.includes('bond-app recoge la vuelta solo'));
+    assert.ok(auto.includes('login-show-paste') && !auto.includes('agy-submit'), 'pegar queda como alternativa');
+    const copilot = dialog('copilot-login', 'copilot', [['this.startAgyLogin(cx);\n      cx.timer', 'this.agyStatus = "waiting_code"; this.agyUrl = "https://github.com/login/device"; this.agyUserCode = "A10B-9346"; this.agyDevice = true;\n      cx.timer']]);
+    assert.match(copilot, /check passed/);
+    assert.ok(copilot.includes('Login con Copilot') && copilot.includes('permiso «repo»'), 'avisa del alcance del token');
+    assert.ok(copilot.includes('login-user-code') && copilot.includes('"A10B-9346"') && copilot.includes('"Copiar código"'));
+    assert.ok(copilot.includes('se cierra solo al terminar') && !copilot.includes('agy-submit'), 'nada que enviar');
+  });
+
   it('wizard W-P4: multiselector de modelos cargado del provider y modelo de sugerencias (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync('herdr-app', ['check', dir, '--print-spec'], {

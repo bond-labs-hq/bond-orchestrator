@@ -15,6 +15,7 @@ import {
 import { InvalidBuildOptionsError, InvalidVersionError, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubApiError } from '../runner/github-client.ts';
 import { validateAptExtra, validateToolGroups } from '../runner/tool-catalog.ts';
+import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isValidAgent, isSetupAgent, SETUP_AGENTS, validateGitHubLogin, validateGitHubToken, type CreateTicketInput, type RunState } from '../types.ts';
@@ -642,7 +643,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             sendJson(400, { error: "'config_json' is required" });
             return;
           }
-          orchestrator.settingsRepo.setCredential(agent, configJson, provider);
+          // pi: a provider saved without a key keeps the stored one (Ajustes never shows it).
+          const toStore = agent === 'pi' ? keepPiKeys(orchestrator.settingsRepo.getCredential('pi')?.config_json, configJson) : configJson;
+          orchestrator.settingsRepo.setCredential(agent, toStore, provider);
           const summary = orchestrator.settingsRepo.getSummary(agent);
           sendJson(200, summary);
           return;

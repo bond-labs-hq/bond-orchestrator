@@ -80,13 +80,13 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
     const { orch } = makeOrchestrator();
     const bare = { model: undefined, story: undefined, prompt: undefined };
     assert.deepStrictEqual(await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'codex', ...bare })),
-      ['bond', 'tui', '--agent', 'codex', '--', '--dangerously-bypass-approvals-and-sandbox']);
+      ['bond', 'tui', '--agent', 'codex', '--', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust']);
     assert.deepStrictEqual(await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'copilot', ...bare })),
       ['bond', 'tui', '--agent', 'copilot', '--', '--yolo'], 'sin primer mensaje, sin -i');
     assert.deepStrictEqual(await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'copilot', ...bare, prompt: 'arregla el test' })),
       ['bond', 'tui', '--agent', 'copilot', '--', '--yolo', '-i', 'arregla el test']);
     assert.deepStrictEqual(orch.bareAgentCommand(ticket({ agent: 'codex', ...bare }), ['hola']),
-      ['codex', '--dangerously-bypass-approvals-and-sandbox', 'hola']);
+      ['codex', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust', 'hola']);
     assert.deepStrictEqual(orch.bareAgentCommand(ticket({ agent: 'copilot', ...bare }), ['hola']), ['copilot', '--yolo', '-i', 'hola']);
   });
 

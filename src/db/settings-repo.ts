@@ -49,6 +49,34 @@ export function credentialAccount(agent: string, config: string | null | undefin
   return undefined;
 }
 
+/**
+ * pi's models.json with every provider keyed: Ajustes never shows the saved key, so a provider
+ * saved without one keeps the key it already had (same provider name), and one that never had
+ * any gets "none" (pi refuses a provider without apiKey even when the server does not check).
+ * Anything that is not a pi models document is returned untouched.
+ */
+export function keepPiKeys(previous: string | null | undefined, next: string): string {
+  let doc: { providers?: Record<string, Record<string, unknown>> };
+  try {
+    doc = JSON.parse(next);
+  } catch {
+    return next;
+  }
+  if (!doc?.providers || typeof doc.providers !== 'object') return next;
+  let old: Record<string, Record<string, unknown>> = {};
+  try {
+    old = (JSON.parse(previous ?? '{}') as { providers?: Record<string, Record<string, unknown>> }).providers ?? {};
+  } catch {}
+  let changed = false;
+  for (const [name, entry] of Object.entries(doc.providers)) {
+    if (!entry || typeof entry !== 'object' || (typeof entry.apiKey === 'string' && entry.apiKey.trim())) continue;
+    const kept = old[name]?.apiKey;
+    entry.apiKey = typeof kept === 'string' && kept.trim() ? kept : 'none';
+    changed = true;
+  }
+  return changed ? JSON.stringify(doc, null, 2) : next;
+}
+
 export class SettingsRepository {
   private db: DatabaseSync;
   private dataDir?: string;

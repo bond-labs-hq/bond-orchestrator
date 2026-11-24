@@ -4,6 +4,19 @@
 
 ### Arreglos
 
+- **Reconfigurar pi ya no borra su clave:** Ajustes no enseña la clave guardada, y guardar
+  el formulario con el campo vacío dejaba el provider sin `apiKey` (pi no arranca: «No API key
+  found»). Ahora un provider guardado sin clave conserva la que tenía, y si nunca tuvo se guarda
+  `none`, que pi acepta con servidores que no la comprueban.
+- **codex no se para en «Hooks need review»:** arranca con `--dangerously-bypass-hook-trust`
+  (el hook de estado de bond lo frenaba).
+- **Los delegados también trabajan sin preguntar:** `bond-delegate` arranca codex y claude sin
+  argumentos, así que pedían permiso para cada comando. Ahora la imagen envuelve `codex` (en
+  modo interactivo añade `--dangerously-bypass-hook-trust` y
+  `--dangerously-bypass-approvals-and-sandbox`, si no vienen ya) y hornea claude con
+  `permissions.defaultMode: "bypassPermissions"`. copilot ya lo tenía con su envoltorio.
+- **Login de copilot que no terminaba:** `copilot login` se cierra al autorizar y su pantalla
+  desaparece; ahora basta con que aparezca el fichero del token.
 - **Runs de agy sin historia:** con un ticket sin historia ni prompt, agy se lanzaba con `-i`
   sin argumento, salía con código 2 y el run moría al arrancar como `container_error`. Ahora
   `-i` solo va cuando hay primer mensaje.
@@ -53,6 +66,15 @@
 
 ### Novedades
 
+- **El login de codex ya no pide pegar nada:** mientras dura, el orquestador escucha en
+  `127.0.0.1:1455` (la vuelta que admite OpenAI, en tu propio equipo), recoge el regreso del
+  navegador (solo la ruta esperada y el `state` de su propia URL), lo reenvía al contenedor y el
+  navegador enseña «Listo». Si el puerto está ocupado, el diálogo pide pegar la dirección como
+  antes.
+- **«Login con ChatGPT…» y «Login con Copilot…» en Ajustes → Agentes:** el de codex enseña la
+  URL de OpenAI y pide la dirección `127.0.0.1:1455/…` en la que acaba el navegador; el de
+  copilot enseña el enlace de GitHub y el código en grande, con «Copiar código», y se cierra
+  solo al autorizar. El de copilot avisa de que su token lleva permiso `repo`.
 - **codex y copilot en los runs (backend):** login desde la API de Ajustes, como claude.
   codex, con la cuenta de ChatGPT (también las personales): URL de OpenAI y «pega la dirección
   a la que te llevó el navegador», que se reenvía dentro del contenedor sin abrir puertos.

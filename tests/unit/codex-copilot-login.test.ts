@@ -169,6 +169,56 @@ describe('codex y copilot: login y runs (plan bond-app-codex-copilot P2)', () =>
     assert.ok(!summary.raw.includes('SECRET'), 'las credenciales nunca salen por la API');
   });
 
+  it('codex: el orquestador recoge la vuelta del navegador en 127.0.0.1 (sin pegar nada); solo con nuestro state', async () => {
+    const { AgyLoginManager, CODEX_LOGIN_SPEC } = await import('../../src/core/agy-login.ts');
+    const net = await import('node:net');
+    const freePort = await new Promise<number>((r) => { const srv = net.createServer().listen(0, '127.0.0.1', () => { const p = (srv.address() as { port: number }).port; srv.close(() => r(p)); }); });
+    const d = new FakeDriver();
+    d.pane = CODEX_URL_PANE;
+    let saved: string | null = null;
+    const m = new AgyLoginManager({ driver: d, runnerImage: 'x', dataDir: ':memory:', spec: CODEX_LOGIN_SPEC, callbackPort: freePort, onToken: (c) => { saved = c; } });
+    try {
+      await m.start();
+      await waitFor(async () => m.getStatus().auto === true);
+      assert.strictEqual(m.getStatus().status, 'waiting_code');
+      const get = (q: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+        http.get(`http://127.0.0.1:${freePort}${q}`, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ status: res.statusCode || 0, body: b })); }).on('error', reject);
+      });
+      assert.strictEqual((await get('/auth/callback?code=ac.1.x&state=OTRO')).status, 404, 'otro state no pasa');
+      assert.strictEqual((await get('/otra?code=a&state=st4te')).status, 404, 'otra ruta no pasa');
+      assert.strictEqual(d.execs.length, 0);
+      d.files['/home/runner/.codex/auth.json'] = CODEX_AUTH;
+      const ok = await get('/auth/callback?code=ac.1.x&scope=openid&state=st4te');
+      assert.strictEqual(ok.status, 200);
+      assert.match(ok.body, /Listo/);
+      assert.deepStrictEqual(d.execs.at(-1)?.at(-1), 'http://127.0.0.1:1455/auth/callback?code=ac.1.x&scope=openid&state=st4te', 'se reenvía al 1455 del contenedor');
+      await waitFor(async () => m.getStatus().status === 'success');
+      assert.strictEqual(saved, CODEX_AUTH);
+      await assert.rejects(() => get('/auth/callback?code=a&state=st4te'), 'el puerto se cierra al terminar');
+    } finally {
+      await m.cancel();
+    }
+  });
+
+  it('codex: con el puerto ocupado no hay recogida automática y se pega la dirección', async () => {
+    const { AgyLoginManager, CODEX_LOGIN_SPEC } = await import('../../src/core/agy-login.ts');
+    const net = await import('node:net');
+    const busy = net.createServer();
+    const port = await new Promise<number>((r) => busy.listen(0, '127.0.0.1', () => r((busy.address() as { port: number }).port)));
+    const d = new FakeDriver();
+    d.pane = CODEX_URL_PANE;
+    const m = new AgyLoginManager({ driver: d, runnerImage: 'x', dataDir: ':memory:', spec: CODEX_LOGIN_SPEC, callbackPort: port });
+    try {
+      await m.start();
+      await waitFor(async () => m.getStatus().status === 'waiting_code');
+      await new Promise((r) => setTimeout(r, 100));
+      assert.ok(!m.getStatus().auto, 'sin auto: el diálogo pide pegar');
+    } finally {
+      await m.cancel();
+      busy.close();
+    }
+  });
+
   it('codex: si codex no acepta la vuelta (caducada, de otro intento), error claro', async () => {
     driver.pane = CODEX_URL_PANE;
     driver.execStatus = '400';
@@ -191,7 +241,8 @@ describe('codex y copilot: login y runs (plan bond-app-codex-copilot P2)', () =>
     assert.strictEqual((await request('/api/v1/settings/copilot/login/code', 'POST', { code: 'x' })).status, 400, 'no hay código que enviar');
 
     driver.files['/home/runner/.copilot/config.json'] = COPILOT_CONFIG;
-    driver.pane = COPILOT_PANE + '\nSigned in successfully as octo-cat.';
+    // copilot login exits when done and its tmux session goes with it: an empty pane.
+    driver.pane = '';
     await waitFor(async () => (await request('/api/v1/settings/copilot/login/status')).body.status === 'success');
     const done = await request('/api/v1/settings/copilot/login/status');
     assert.strictEqual(done.body.email, 'octo-cat');

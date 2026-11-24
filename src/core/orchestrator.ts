@@ -3278,7 +3278,8 @@ fi
     }
     if (ticket.agent === 'codex') {
       // Interactive TUI with the ticket as its first message; the container is the sandbox.
-      return ['codex', '--dangerously-bypass-approvals-and-sandbox', ...promptArgv];
+      // --dangerously-bypass-hook-trust: bond's agent-state hook would stop it at «Hooks need review».
+      return ['codex', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust', ...promptArgv];
     }
     if (ticket.agent === 'copilot') {
       // `-i` starts the interactive session with a first message (as agy, only with one).
@@ -3447,7 +3448,7 @@ fi
       if (promptArgv.length) argv.push('-i');
     }
     if (ticket.agent === 'claude') argv.push('--dangerously-skip-permissions');
-    if (ticket.agent === 'codex') argv.push('--dangerously-bypass-approvals-and-sandbox');
+    if (ticket.agent === 'codex') argv.push('--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust');
     if (ticket.agent === 'copilot') {
       argv.push('--yolo');
       if (promptArgv.length) argv.push('-i');

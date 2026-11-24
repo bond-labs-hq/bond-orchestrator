@@ -331,6 +331,8 @@ export interface AgyLoginSessionState {
   user_code?: string;
   /** True when the login finishes by itself once authorized (no code to submit). */
   device?: boolean;
+  /** The orchestrator catches the browser's return itself (codex); pasting is the fallback. */
+  auto?: boolean;
   email?: string;
   error?: string;
 }

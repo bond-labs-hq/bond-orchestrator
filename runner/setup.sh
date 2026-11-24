@@ -346,7 +346,7 @@ install_agents() {
     case "$a" in
       pi) npm_install_agent pi '@earendil-works/pi-coding-agent' "$PI_VERSION" ;;
       claude) install_claude ;;
-      codex) npm_install_agent codex '@openai/codex' "$CODEX_VERSION" ;;
+      codex) install_codex ;;
       copilot) install_copilot ;;
       agy) install_agy ;;
     esac
@@ -469,6 +469,8 @@ fs.writeFileSync(process.env.CLAUDE_STATE, JSON.stringify(state, null, 2) + "\n"
 const settings = read(process.env.CLAUDE_SETTINGS);
 if (!settings.theme) settings.theme = "dark";
 settings.skipDangerousModePermissionPrompt = true;
+// Sin pedir permisos aunque lo arranque un delegado sin --dangerously-skip-permissions.
+settings.permissions = { ...(settings.permissions || {}), defaultMode: "bypassPermissions" };
 settings.promptSuggestionEnabled = false;
 settings.env = { ...(settings.env || {}), DISABLE_AUTOUPDATER: "1" };
 fs.writeFileSync(process.env.CLAUDE_SETTINGS, JSON.stringify(settings, null, 2) + "\n", { mode: 0o644 });
@@ -703,6 +705,40 @@ fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n", { mode: 0o644 });
   chmod 0644 "$RUNNER_HOME/.copilot/settings.json"
   chown_if_runner "$RUNNER_HOME/.copilot/settings.json"
   log "copilot horneado: token en fichero, carpetas de confianza, sin autoactualizar ni banner"
+}
+
+# codex: la CLI por npm y un envoltorio que, en modo interactivo (sin subcomando), la arranca
+# con --dangerously-bypass-hook-trust (bond le pone hooks y codex se para en «Hooks need
+# review» cada vez que cambian) y --dangerously-bypass-approvals-and-sandbox, como el run
+# principal; así vale también cuando lo lanza un delegado (bond-delegate lo arranca sin
+# argumentos). Los subcomandos (login, exec…) van tal cual.
+install_codex() {
+  npm_install_agent codex '@openai/codex' "$CODEX_VERSION"
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: envolvería codex (sin confirmar hooks)"; return 0; fi
+  local entry real
+  entry="$(command -v codex)" || die "codex instalado pero no está en el PATH"
+  real="$(readlink -f "$entry")"
+  [ -n "$real" ] && [ "$real" != "$entry" ] || die "no encuentro el binario real de codex tras $entry"
+  rm -f "$entry"
+  cat > "$entry" <<WRAP
+#!/bin/sh
+# bond-app (runner/setup.sh): codex interactivo sin pararse a confirmar los hooks de bond.
+case "\${1:-}" in
+  exec|e|review|login|logout|mcp|plugin|app-server|remote-control|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-*|unarchive|cloud|exec-server|features|help|agents|-h|--help|-V|--version)
+    exec "$real" "\$@" ;;
+esac
+# Lo mismo que lleva el run principal, también para los delegados (bond-delegate lo lanza
+# sin argumentos): sin confirmar hooks ni pedir aprobaciones; el contenedor es el sandbox.
+hooks=--dangerously-bypass-hook-trust
+bypass=--dangerously-bypass-approvals-and-sandbox
+for a in "\$@"; do
+  [ "\$a" = "\$hooks" ] && hooks=
+  [ "\$a" = "\$bypass" ] && bypass=
+done
+exec "$real" \$hooks \$bypass "\$@"
+WRAP
+  chmod 0755 "$entry"
+  log "codex envuelto: $entry → $real"
 }
 
 # copilot: la CLI por npm y un envoltorio en su sitio del PATH que la arranca confiando en

@@ -767,3 +767,32 @@ describe('GET /system/rebuild: progreso del build', () => {
     }
   });
 });
+
+describe('PUT /settings/credentials/pi: la clave del provider no se pierde al reconfigurar', () => {
+  it('sin apiKey conserva la guardada del mismo provider; sin ninguna previa, «none»; con una nueva, la nueva', async () => {
+    const { keepPiKeys } = await import('../../src/db/settings-repo.ts');
+    const doc = (key?: string, name = 'lan') => JSON.stringify({ providers: { [name]: { baseUrl: 'http://h/v1', api: 'openai-completions', ...(key !== undefined ? { apiKey: key } : {}), models: [{ id: 'm' }] } } });
+    const key = (json: string, name = 'lan') => JSON.parse(json).providers[name].apiKey;
+    assert.strictEqual(key(keepPiKeys(doc('sk-1'), doc())), 'sk-1', 'conserva la anterior');
+    assert.strictEqual(key(keepPiKeys(doc('sk-1'), doc(''))), 'sk-1', 'vacía también');
+    assert.strictEqual(key(keepPiKeys(doc('sk-1'), doc('sk-2'))), 'sk-2', 'una nueva gana');
+    assert.strictEqual(key(keepPiKeys(null, doc())), 'none', 'sin previa: none');
+    assert.strictEqual(key(keepPiKeys(doc('sk-1', 'otro'), doc()), 'lan'), 'none', 'de otro provider no se copia');
+    assert.strictEqual(keepPiKeys(doc('sk-1'), 'no-json'), 'no-json');
+
+    const h = makeHarness();
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      assert.strictEqual((await req('/api/v1/settings/credentials/pi', { method: 'PUT', body: { config_json: doc('sk-secret'), provider: 'lan' } })).status, 200);
+      assert.strictEqual((await req('/api/v1/settings/credentials/pi', { method: 'PUT', body: { config_json: doc(), provider: 'lan' } })).status, 200);
+      assert.strictEqual(key(h.settingsRepo.getCredential('pi')!.config_json), 'sk-secret');
+      const res = await req('/api/v1/settings/credentials/codex', { method: 'PUT', body: { config_json: doc() } });
+      assert.strictEqual(res.status, 200);
+      assert.ok(!('apiKey' in JSON.parse(h.settingsRepo.getCredential('codex')!.config_json).providers.lan), 'solo pi');
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+});

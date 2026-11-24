@@ -127,16 +127,21 @@ Ajustes (`/api/v1/settings/{codex,copilot}/login/*`, el mismo gestor que agy y c
 contenedor efímero de la imagen runner); la sesión se guarda como credencial y llega a cada
 run por stdin. **codex** usa tu cuenta de ChatGPT (sirve con las personales, Plus o Pro): el
 diálogo enseña la URL de OpenAI; al autorizar, el navegador acaba en
-`http://127.0.0.1:1455/auth/callback?code=…`, que no llega al contenedor; esa dirección se pega
-y bond-app la reenvía dentro con `curl` (solo se acepta esa forma exacta, nunca se publica el
-puerto). La sesión es `~/.codex/auth.json`; su refresh token rota al renovarse, pero el anterior
+`http://127.0.0.1:1455/auth/callback?code=…`, que es tu propio equipo: mientras dura el login,
+el orquestador escucha ahí (solo esa ruta y el `state` de su URL), reenvía la vuelta al
+contenedor con `curl` y el navegador enseña «Listo»; no se pega nada y no se publica ningún
+puerto del contenedor. Si el 1455 está ocupado, el diálogo pide pegar esa dirección. La sesión es `~/.codex/auth.json`; su refresh token rota al renovarse, pero el anterior
 sigue valiendo, así que la copia por run funciona. **copilot** usa `copilot login
 --device-code`: el diálogo enseña `github.com/login/device` y el código, y termina solo al
 autorizar; el token (`~/.copilot/config.json`) lleva el permiso `repo` de GitHub, y un agente
 del run puede leerlo (riesgo aceptado). La imagen hornea codex con confianza en `/workspace…`,
 sin comprobar actualizaciones ni avisar del acceso total, y copilot con el token en fichero
 (`storeTokenPlaintext`), carpetas de confianza, sin autoactualizar ni banner, y un envoltorio
-que lo arranca con `COPILOT_ALLOW_ALL=true` (si no, pregunta si confía en la carpeta). En los
+que lo arranca con `COPILOT_ALLOW_ALL=true` (si no, pregunta si confía en la carpeta);
+`codex` también va envuelto: en modo interactivo añade `--dangerously-bypass-hook-trust` y
+`--dangerously-bypass-approvals-and-sandbox` si no vienen, para que los delegados (que
+`bond-delegate` arranca sin argumentos) trabajen igual que el run principal; claude lo consigue
+con `permissions.defaultMode: "bypassPermissions"` en su `settings.json` horneado. En los
 runs arrancan con `--dangerously-bypass-approvals-and-sandbox` (codex) y `--yolo [-i <tarea>]`
 (copilot); sin sesión, el run queda **Blocked** («sin sesión codex: haz «Login con ChatGPT»…»), y
 si su pantalla dice que no hay sesión durante el run, también.

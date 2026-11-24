@@ -233,6 +233,7 @@ describe('setup.sh: --config (criterio 2)', () => {
     const settingsFile = path.join(s.home, '.claude', 'settings.json');
     const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
     assert.strictEqual(settings.skipDangerousModePermissionPrompt, true);
+    assert.strictEqual(settings.permissions.defaultMode, 'bypassPermissions', 'también los delegados');
     assert.strictEqual(settings.promptSuggestionEnabled, false, 'sin texto fantasma en la caja de entrada');
     assert.strictEqual(settings.env.DISABLE_AUTOUPDATER, '1');
     assert.strictEqual(settings.theme, 'light', 'no pisa el tema del usuario');
@@ -506,6 +507,14 @@ describe('setup.sh: codex y copilot sin preguntas (plan bond-app-codex-copilot P
     assert.match(src, /copilot\) install_copilot ;;/);
     assert.match(src, /: "\\\$\{COPILOT_ALLOW_ALL:=true\}"/);
     assert.match(src, /: "\\\$\{COPILOT_AUTO_UPDATE:=false\}"/);
+  });
+
+  it('codex va envuelto: interactivo sin confirmar hooks; los subcomandos, tal cual', () => {
+    const src = fs.readFileSync(SETUP, 'utf8');
+    assert.match(src, /codex\) install_codex ;;/);
+    assert.match(src, /exec\|e\|review\|login\|logout\|/);
+    assert.match(src, /hooks=--dangerously-bypass-hook-trust\nbypass=--dangerously-bypass-approvals-and-sandbox/);
+    assert.match(src, /exec "\$real" \\\$hooks \\\$bypass "\\\$@"/);
   });
 
   it('sin codex ni copilot no hornea nada suyo', async () => {
