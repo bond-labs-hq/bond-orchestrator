@@ -835,6 +835,16 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       image: { present: true, agents: ['pi'], tools: ['esenciales'], stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false },
     })), withConn('ok')]);
     assert.ok(fresh.includes('"Al día"') && !fresh.includes('image-stale') && !fresh.includes('nav-mark-image'));
+    // Build en marcha: barra con paso, total y lo que hace; el botón no relanza.
+    const building = settings('dlg-image-building', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok'),
+      ['this.rbStatus = null;', 'this.rbStatus = { running: true, step: 12, total: 27, detail: "agente instalado: claude@2.1.328", started_at: "2026-11-24T09:00:00Z" };']]);
+    assert.match(building, /check passed/);
+    assert.ok(building.includes('image-progress') && building.includes('"Paso 12 de 27"') && building.includes('agente instalado: claude@2.1.328'));
+    assert.ok(building.includes('.w[Str("44%")]'), 'barra al 44 %');
+    assert.ok(building.includes('"Reconstruyendo…"') && building.includes('puedes cerrar Ajustes, el build sigue'));
+    const failed = settings('dlg-image-failed', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok'),
+      ['this.rbStatus = null;', 'this.rbStatus = { running: false, ok: false, error: "Runner image build failed for bond-app-runner:p7" };']]);
+    assert.ok(failed.includes('image-build-error') && failed.includes('El último build falló: Runner image build failed'));
     const staleRow = settings('dlg-agents-stale', { view: 'settings', section: 'agents' }, [withSetup(stale), withConn('ok')]);
     assert.ok(staleRow.includes('agent-noimage-codex') && !staleRow.includes('agent-noimage-pi'));
 

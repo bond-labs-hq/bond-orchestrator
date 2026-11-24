@@ -859,6 +859,12 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // Progress of the image build in flight, or how the last one ended (Ajustes → Imagen).
+      if (pathname === '/api/v1/system/rebuild' && method === 'GET') {
+        sendJson(200, orchestrator.getRebuildStatus());
+        return;
+      }
+
       if (pathname === '/api/v1/system/rebuild' && method === 'POST') {
         let body: Record<string, unknown> = {};
         // Optional JSON body; readJson resolves {} on an empty body, and this keeps

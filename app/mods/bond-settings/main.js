@@ -225,6 +225,7 @@ export default class BondSettings extends View {
 
     this.creds = [];
     this.toolSelection = null; // the tool groups while their PUT /setup is in flight
+    this.rbStatus = null; // GET /system/rebuild: { running, step, total, detail, ok, error }
     this.aptInput = InputState.new({ placeholder: "p. ej. graphviz tmux (separados por espacios o comas)" });
     this.aptLoaded = null; // what the field was filled with, so polling never overwrites typing
     this.loadError = null;
@@ -245,6 +246,7 @@ export default class BondSettings extends View {
     this.seenReload = shared(RELOAD_KEY) ?? null;
     this.load(cx);
     cx.timer.every(1000, (cx) => {
+      if (this.rbBusy || this.rbStatus?.running) this.loadRebuildStatus(cx);
       const marker = shared(RELOAD_KEY) ?? null;
       if (marker !== this.seenReload) {
         this.seenReload = marker;
@@ -272,6 +274,9 @@ export default class BondSettings extends View {
         this.loadError = String(e?.message ?? e);
       }
       this.ghLocal = await this.ghSession();
+      try {
+        this.rbStatus = (await api("/system/rebuild")) ?? null;
+      } catch {}
       if (!this.section) {
         const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds });
         this.section = ["orchestrator", "agents", "github", "image"].find((id) => marks[id]) ?? "agents";
@@ -643,6 +648,7 @@ export default class BondSettings extends View {
     if (this.rbBusy) return;
     const agents = this.selectedAgents();
     this.rbBusy = true;
+    this.rbStatus = { running: true, step: 0, total: 0, detail: "Preparando el build…", started_at: new Date().toISOString() };
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -655,9 +661,37 @@ export default class BondSettings extends View {
       this.rbBusy = false;
       try {
         this.setup = (await api("/setup")) ?? this.setup;
+        this.rbStatus = (await api("/system/rebuild")) ?? this.rbStatus;
       } catch {}
       cx.notify();
     });
+  }
+
+  /** Where the image build is (GET /system/rebuild): step, total and what it is doing. */
+  loadRebuildStatus(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        this.rbStatus = (await api("/system/rebuild")) ?? null;
+        cx.notify();
+      } catch {}
+    });
+  }
+
+  /** The progress bar of a build in flight: «Paso 12 de 27 · instalando…». */
+  rebuildProgress() {
+    const t = theme();
+    const st = this.rbStatus ?? {};
+    const pct = st.total ? Math.max(2, Math.min(100, Math.round((st.step / st.total) * 100))) : 2;
+    const since = st.started_at ? Math.max(0, Math.round((Date.now() - Date.parse(st.started_at)) / 1000)) : 0;
+    const clock = `${Math.floor(since / 60)}:${String(since % 60).padStart(2, "0")}`;
+    return v_flex().id("image-progress").gap(6).p(10).rounded(UI.radius).border_1().border_color(t.border).bg(t.background)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.foreground)
+          .child(st.total ? `Paso ${st.step} de ${st.total}` : "Empezando…"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child(clock)))
+      .child(div().w_full().h(6).rounded(3).bg(t.raised).overflow_hidden()
+        .child(div().h_full().rounded(3).bg(t.accent).w(`${pct}%`)))
+      .child(div().id("image-progress-detail").text_size(UI.text.small).text_color(t.muted).truncate().child(st.detail || "…"));
   }
 
   /** Opens the credential or login dialog of an agent on top of this one. */
@@ -921,6 +955,7 @@ export default class BondSettings extends View {
     if (img.extra_tools?.length) changes.push(`quitar ${img.extra_tools.join(", ")}`);
     if (img.apt_changed) changes.push("paquetes apt");
     const label = (text) => div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
+    const building = this.rbBusy || Boolean(this.rbStatus?.running);
     return v_flex().gap(12)
       .child(this.sectionTitle("Imagen del runner", "La imagen Docker en la que corre cada run: agentes y herramientas."))
       .child(v_flex().gap(6)
@@ -943,9 +978,12 @@ export default class BondSettings extends View {
           .child(div().flex_1().child(Input.new(this.aptInput).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
           .child(this.button("apt-save", "Guardar", false, (cx) => this.saveAptExtra(cx))))
         .child(this.note(`Herramientas elegidas: ~${(total / 1000).toFixed(1)} GB sobre la imagen base.`)))
+      .when(building, (el) => el.child(this.rebuildProgress()))
+      .when(!building && this.rbStatus?.ok === false, (el) => el.child(div().id("image-build-error").text_size(UI.text.small).text_color(t.blocked)
+        .child(`El último build falló${this.rbStatus.error ? `: ${String(this.rbStatus.error).slice(0, 160)}` : ""}. El detalle está en el log del orquestador.`)))
       .child(h_flex().gap(6).items_center()
-        .child(this.button("image-rebuild", this.rbBusy ? "Reconstruyendo…" : (img.present ? "Reconstruir" : "Construir"), needs && !this.rbBusy, (cx) => this.rebuildImage(cx)))
-        .when(this.rbBusy, (el) => el.child(this.note("Puede tardar varios minutos."))))
+        .child(this.button("image-rebuild", building ? "Reconstruyendo…" : (img.present ? "Reconstruir" : "Construir"), needs && !building, (cx) => { if (!building) this.rebuildImage(cx); }))
+        .when(building, (el) => el.child(this.note("Puede tardar varios minutos; puedes cerrar Ajustes, el build sigue."))))
       .child(this.note("Reconstruir trae las versiones fijadas de bond, hc, los agentes y las herramientas. No toca las credenciales."));
   }
 

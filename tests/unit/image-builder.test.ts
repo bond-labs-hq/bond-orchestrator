@@ -267,3 +267,32 @@ describe('image-builder: tool groups (plan bond-app-ajustes-imagen P2)', () => {
     assert.strictEqual(ran, false);
   });
 });
+
+describe('image-builder: build progress (Ajustes → Imagen)', () => {
+  it('parseBuildLine moves the step on «Step N/M» and narrates with setup.sh lines', async () => {
+    const { parseBuildLine } = await import('../../src/runner/image-builder.ts');
+    let p = { step: 0, total: 0, detail: '' };
+    p = parseBuildLine('Step 12/27 : RUN chmod 0755 /opt/runner/setup.sh  && set -- --agents "${AGENTS}"', p);
+    assert.strictEqual(p.step, 12);
+    assert.strictEqual(p.total, 27);
+    assert.match(p.detail, /^RUN chmod 0755/);
+    p = parseBuildLine('\x1b[0msetup.sh: agente instalado: claude@2.1.328', p);
+    assert.deepStrictEqual(p, { step: 12, total: 27, detail: 'agente instalado: claude@2.1.328' });
+    const same = parseBuildLine(' ---> Running in 3f2a', p);
+    assert.strictEqual(same, p, 'other lines leave it as it was');
+    assert.strictEqual(parseBuildLine('setup.sh: ERROR: x', p), p, 'errors are not progress');
+  });
+
+  it('hands each line to the progress callback while the build runs', async () => {
+    const seen: string[] = [];
+    const exec: DockerExec = async (_f, _a, options) => {
+      const onLine = options.onLine as (l: string) => void;
+      onLine('Step 1/3 : FROM node');
+      onLine('setup.sh: herramientas instaladas: shell');
+      onLine('Step 3/3 : ENTRYPOINT x');
+      return {};
+    };
+    await rebuildRunnerImage('img:1', {}, exec, (p) => seen.push(`${p.step}/${p.total} ${p.detail}`));
+    assert.deepStrictEqual(seen, ['0/0 Preparando el build…', '1/3 FROM node', '1/3 herramientas instaladas: shell', '3/3 ENTRYPOINT x']);
+  });
+});

@@ -727,3 +727,43 @@ describe('herramientas de la imagen (plan bond-app-ajustes-imagen P2)', () => {
     }
   });
 });
+
+describe('GET /system/rebuild: progreso del build', () => {
+  it('idle al empezar; mientras corre, paso y detalle; al acabar, ok o el error', async () => {
+    const h = makeHarness();
+    let release: () => void = () => {};
+    let fail = false;
+    (h.orchestrator as unknown as { rebuildImpl: (i: string, o?: { on_progress?: (p: { step: number; total: number; detail: string }) => void }) => Promise<void> }).rebuildImpl =
+      async (_image, options) => {
+        options?.on_progress?.({ step: 7, total: 27, detail: 'agente instalado: pi@1.5.1' });
+        await new Promise<void>((r) => { release = r; });
+        if (fail) throw new Error('boom');
+      };
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      const idle = await req('/api/v1/system/rebuild');
+      assert.strictEqual(idle.status, 200);
+      assert.strictEqual(idle.body.running, false);
+      const pending = req('/api/v1/system/rebuild', { method: 'POST', body: {} });
+      await new Promise((r) => setTimeout(r, 30));
+      const mid = await req('/api/v1/system/rebuild');
+      assert.deepStrictEqual([mid.body.running, mid.body.step, mid.body.total, mid.body.detail], [true, 7, 27, 'agente instalado: pi@1.5.1']);
+      assert.ok(mid.body.started_at);
+      release();
+      assert.strictEqual((await pending).status, 200);
+      const done = await req('/api/v1/system/rebuild');
+      assert.deepStrictEqual([done.body.running, done.body.ok, done.body.error], [false, true, null]);
+      fail = true;
+      const failing = req('/api/v1/system/rebuild', { method: 'POST', body: {} });
+      await new Promise((r) => setTimeout(r, 30));
+      release();
+      assert.notStrictEqual((await failing).status, 200);
+      const bad = await req('/api/v1/system/rebuild');
+      assert.deepStrictEqual([bad.body.running, bad.body.ok, bad.body.error], [false, false, 'boom']);
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+});

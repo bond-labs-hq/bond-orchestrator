@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_TOOLS, validateAptExtra, validateToolGroups } from './tool-catalog.ts';
 
-const execFileAsync = promisify(execFile);
 
 // The runner image build context (Dockerfile with pinned bond/hc/agent versions).
 const runnerBuildContext = path.resolve(
@@ -50,6 +48,8 @@ export interface RunnerBuildOptions extends RunnerVersions {
   credentials_file?: string;
   /** Root the staged paths must resolve inside of (the orchestrator injects its data dir). */
   data_dir?: string;
+  /** Called as the build advances (steps and setup.sh's narration). */
+  on_progress?: (progress: BuildProgress) => void;
 }
 
 /** The agent list runner/setup.sh accepts (kept in sync; setup.sh is still the judge). */
@@ -90,6 +90,62 @@ export type DockerExec = (
   args: string[],
   options: Record<string, unknown>
 ) => Promise<unknown>;
+
+/** Progress of a running build, parsed from docker's output (plan bond-app-ajustes-imagen). */
+export interface BuildProgress {
+  /** «Step N/M» of the classic builder; 0 until the first step. */
+  step: number;
+  total: number;
+  /** What it is doing, in words: the last setup.sh line or the step's instruction. */
+  detail: string;
+}
+
+/**
+ * Reads one line of `docker build` output into the progress: «Step 12/27 : RUN …» moves the
+ * step, a «setup.sh: …» line (the installer narrating) becomes the detail. Other lines leave
+ * it as it was. Never returns secrets: setup.sh masks credential values itself.
+ */
+export function parseBuildLine(line: string, prev: BuildProgress): BuildProgress {
+  const clean = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
+  const step = clean.match(/^Step (\d+)\/(\d+) : (.*)$/);
+  if (step) {
+    const instr = step[3].replace(/\s+/g, ' ');
+    return { step: Number(step[1]), total: Number(step[2]), detail: instr.length > 90 ? `${instr.slice(0, 89)}…` : instr };
+  }
+  const setup = clean.match(/^setup\.sh: (?!ERROR)(.*)$/);
+  if (setup) return { ...prev, detail: setup[1].slice(0, 120) };
+  return prev;
+}
+
+/**
+ * The default runner of `docker build`: like execFile (rejects on a non-zero exit or the
+ * timeout), but hands every output line to `options.onLine` as it arrives.
+ */
+const spawnDocker: DockerExec = (file, args, options) =>
+  new Promise((resolve, reject) => {
+    const onLine = options.onLine as ((line: string) => void) | undefined;
+    const child = spawn(file, args, { env: options.env as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    let tail = '';
+    let buf = '';
+    const feed = (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      tail = (tail + text).slice(-8000);
+      buf += text;
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? '';
+      for (const l of lines) onLine?.(l);
+    };
+    child.stdout.on('data', feed);
+    child.stderr.on('data', feed);
+    const timer = setTimeout(() => child.kill('SIGTERM'), Number(options.timeout) || BUILD_TIMEOUT_MS);
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      if (buf) onLine?.(buf);
+      if (code === 0) resolve({ stdout: tail });
+      else reject(new Error(`docker build exited with ${code ?? signal}: ${tail.slice(-2000)}`));
+    });
+  });
 
 /** Validate the agent list: non-empty array of known names, no duplicates. */
 export function validateRunnerAgents(agents: unknown): string[] {
@@ -197,9 +253,11 @@ export function stageBuildContext(
 export async function rebuildRunnerImage(
   image: string,
   options: RunnerBuildOptions = {},
-  exec: DockerExec = execFileAsync as unknown as DockerExec
+  exec: DockerExec = spawnDocker,
+  onProgress?: (progress: BuildProgress) => void
 ): Promise<void> {
-  const { agents, skip_az, skip_gh, tools, apt_extra, config_dir, credentials_file, data_dir, ...versions } = options;
+  const { agents, skip_az, skip_gh, tools, apt_extra, config_dir, credentials_file, data_dir, on_progress, ...versions } = options;
+  onProgress = onProgress ?? on_progress;
   const args: string[] = ['build', '--pull'];
   if ((versions.hc === undefined) !== (versions.hc_sha256 === undefined)) {
     throw new InvalidVersionError("'hc' and 'hc_sha256' go together: a new hc version needs its checksum");
@@ -254,10 +312,19 @@ export async function rebuildRunnerImage(
 
   const cleanup = stageBuildContext(runnerBuildContext, { config_dir, credentials_file, data_dir });
   try {
+    let progress: BuildProgress = { step: 0, total: 0, detail: 'Preparando el build…' };
+    onProgress?.(progress);
     await exec('docker', [...args, '-t', image, runnerBuildContext], {
       env: { ...process.env, DOCKER_BUILDKIT: '0' },
       timeout: BUILD_TIMEOUT_MS,
       maxBuffer: 32 * 1024 * 1024,
+      onLine: (line: string) => {
+        const next = parseBuildLine(line, progress);
+        if (next !== progress) {
+          progress = next;
+          onProgress?.(progress);
+        }
+      },
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);

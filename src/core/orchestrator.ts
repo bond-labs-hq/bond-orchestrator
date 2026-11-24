@@ -191,6 +191,17 @@ export class Orchestrator {
   private missingContainerStrikes = new Map<string, number>();
   // P2 criterion 7: guard against concurrent image rebuilds.
   private rebuildInFlight = false;
+  /** The current or last image build, for Ajustes' progress bar (GET /system/rebuild). */
+  private rebuildStatus: {
+    running: boolean;
+    started_at: string | null;
+    finished_at: string | null;
+    step: number;
+    total: number;
+    detail: string;
+    ok: boolean | null;
+    error: string | null;
+  } = { running: false, started_at: null, finished_at: null, step: 0, total: 0, detail: '', ok: null, error: null };
   private rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void>;
   // P4: deliveries in progress (verify, commit, push, PR), one per run.
   private deliveries = new Map<string, Promise<Run>>();
@@ -3802,6 +3813,7 @@ fi
       throw new RebuildInProgressError('A rebuild is already in progress');
     }
     this.rebuildInFlight = true;
+    this.rebuildStatus = { running: true, started_at: new Date().toISOString(), finished_at: null, step: 0, total: 0, detail: 'Preparando el build…', ok: null, error: null };
     try {
       // Without an explicit list, the image keeps the agents chosen in the wizard: a bare
       // «Rebuild…» from Ajustes used to drop to the minimal image (pi), losing agy/claude.
@@ -3818,15 +3830,27 @@ fi
         ...(tools ? { tools } : {}),
         ...(aptExtra ? { apt_extra: aptExtra } : {}),
         data_dir: this.config.dataDir,
+        on_progress: (p) => {
+          this.rebuildStatus = { ...this.rebuildStatus, step: p.step, total: p.total, detail: p.detail };
+        },
       });
+      this.rebuildStatus = { ...this.rebuildStatus, running: false, finished_at: new Date().toISOString(), ok: true, detail: 'Imagen lista' };
       return {
         image: this.config.runnerImage,
         rebuilt_at: new Date().toISOString(),
         credentials_touched: extras.credentials_file !== undefined,
       };
+    } catch (err) {
+      this.rebuildStatus = { ...this.rebuildStatus, running: false, finished_at: new Date().toISOString(), ok: false, error: (err as Error).message };
+      throw err;
     } finally {
       this.rebuildInFlight = false;
     }
+  }
+
+  /** Where the image build is (or how the last one ended), for Ajustes' progress bar. */
+  getRebuildStatus(): typeof this.rebuildStatus {
+    return { ...this.rebuildStatus };
   }
 
   /** The wizard's agent selection, or undefined when nothing was chosen (setup.sh's default). */

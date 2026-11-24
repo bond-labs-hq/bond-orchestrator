@@ -157,7 +157,9 @@ registra lo construido (`group=…`, `apt_extra=…`). `GET /api/v1/setup` devue
 desfasada hasta reconstruirla. El manifiesto se lee una vez por imagen (caché por id). En Ajustes → Imagen cada grupo es una casilla con su tamaño aproximado y su estado en
 la imagen («en la imagen», «falta», «sobra»): los tres base arriba y los SDK aparte,
 desmarcados (si los repos traen devcontainer no hacen falta); debajo, el campo de paquetes
-de Debian y «Reconstruir», que aplica la selección. El botón **Shell** del tablero abre zsh
+de Debian y «Reconstruir», que aplica la selección. Mientras construye, una barra enseña el
+paso de `docker build` («Paso N de M»), el tiempo y la última línea de `setup.sh`
+(`GET /api/v1/system/rebuild` da `{running, step, total, detail, started_at, ok, error}`). El botón **Shell** del tablero abre zsh
 (con oh-my-zsh) si el contenedor lo tiene y bash si no.
 
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
