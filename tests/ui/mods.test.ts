@@ -805,14 +805,36 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(agents.includes('nav-mark-agents') && agents.includes('nav-mark-github') && agents.includes('nav-mark-image'));
     assert.ok(!agents.includes('nav-mark-orchestrator'));
 
-    // 2. Imagen desfasada: faltan agentes elegidos → ⟳ en la navegación, aviso en la fila y en la sección.
-    const stale = SETUP({ agents_selected: ['pi', 'codex'], image: { present: true, agents: ['pi', 'claude'] } });
+    // 2. Imagen desfasada: faltan agentes elegidos y grupos → ⟳ en la navegación, aviso en la
+    //    fila y en la sección; los grupos como casillas, los SDK aparte y desmarcados (P3).
+    const CATALOG = [
+      { id: 'esenciales', label: 'Esenciales para agentes', description: 'ripgrep, jq', default: true, size_mb: 480 },
+      { id: 'busqueda', label: 'Búsqueda de código', description: 'ast-grep', default: true, size_mb: 60 },
+      { id: 'shell', label: 'Shell para humanos', description: 'zsh', default: true, size_mb: 80 },
+      { id: 'go', label: 'Go', description: 'toolchain', default: false, size_mb: 250 },
+      { id: 'cloud', label: 'Cloud', description: 'az', default: false, size_mb: 1200 },
+    ];
+    const stale = SETUP({
+      agents_selected: ['pi', 'codex'], tools_selected: ['esenciales', 'shell'], apt_extra: ['tmux'], catalog: CATALOG,
+      image: { present: true, agents: ['pi', 'claude'], tools: ['esenciales', 'busqueda'], stale: true, missing_agents: ['codex'], missing_tools: ['shell'], extra_tools: ['busqueda'], apt_changed: true },
+    });
     const img = settings('dlg-image', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok')]);
     assert.match(img, /check passed/);
-    assert.ok(img.includes('"Construida"') && img.includes('image-agent-pi') && img.includes('image-agent-claude'));
-    assert.ok(img.includes('⟳ Faltan codex: reconstruye para poder usarlos.'));
+    assert.ok(img.includes('"Desfasada"') && img.includes('image-agent-pi') && img.includes('image-agent-claude'));
+    assert.ok(img.includes('⟳ Cambios sin aplicar: añadir codex · instalar shell · quitar busqueda · paquetes apt. Reconstruye para aplicarlos.'));
     assert.ok(img.includes('También lleva claude, que no tienes elegidos.'));
     assert.ok(img.includes('"⟳"') && img.includes('"Reconstruir"'));
+    for (const id of ['esenciales', 'busqueda', 'shell', 'go', 'cloud']) assert.ok(img.includes(`tool-${id}`), `grupo ${id}`);
+    assert.ok(img.includes('SDK y extras (opcionales'), 'los SDK aparte');
+    assert.ok(img.includes('tool-state-shell') && img.includes('"falta"') && img.includes('"sobra"') && img.includes('"en la imagen"'));
+    assert.ok(img.includes('"~1.2 GB"') && img.includes('"~480 MB"'), 'tamaño por grupo');
+    assert.ok(img.includes('Herramientas elegidas: ~0.6 GB'), 'total de lo elegido');
+    assert.ok(img.includes('Paquetes de Debian adicionales') && img.includes('apt-save'));
+    const fresh = settings('dlg-image-ok', { view: 'settings', section: 'image' }, [withSetup(SETUP({
+      agents_selected: ['pi'], tools_selected: ['esenciales'], catalog: CATALOG,
+      image: { present: true, agents: ['pi'], tools: ['esenciales'], stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false },
+    })), withConn('ok')]);
+    assert.ok(fresh.includes('"Al día"') && !fresh.includes('image-stale') && !fresh.includes('nav-mark-image'));
     const staleRow = settings('dlg-agents-stale', { view: 'settings', section: 'agents' }, [withSetup(stale), withConn('ok')]);
     assert.ok(staleRow.includes('agent-noimage-codex') && !staleRow.includes('agent-noimage-pi'));
 
@@ -849,6 +871,9 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(src, /if \(e\.key === "escape"\) \{\n\s*closeOverlay\(props\(\)\.overlay\);/);
     assert.ok(src.includes('Añade al menos un agente para continuar.') && src.includes('Conecta al menos un agente'));
     assert.ok(src.includes('body: agents.length ? { agents } : {}'), 'el rebuild lleva los agentes elegidos');
+    assert.ok(src.includes('body: { tools_selected: sel }'), 'cada casilla de herramientas se guarda');
+    assert.match(fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8'),
+      /const SHELL_ARGV = \["sh", "-c", "if command -v zsh >\/dev\/null 2>&1; then exec zsh -l; else exec bash -l; fi"\]/, 'Shell abre zsh si está');
 
     // 7. Quién lo abre: la barra de título, la de estado y el aviso del tablero, como diálogo;
     //    y el tablero ofrece el asistente una vez por sesión.

@@ -53,6 +53,10 @@
 
 ### Novedades
 
+- **Ajustes → Imagen con herramientas:** casillas por grupo (los tres base arriba y los SDK
+  aparte, desmarcados), con tamaño aproximado y si cada uno está en la imagen, «falta» o
+  «sobra»; campo de paquetes de Debian; «⟳ Cambios sin aplicar» con lo que cambiaría y
+  «Reconstruir» para aplicarlo. El botón Shell abre zsh si el contenedor lo trae.
 - **Herramientas de developer en la imagen del runner:** `setup.sh --tools` instala grupos
   de un catálogo. Por defecto van esenciales (ripgrep, fd, jq, yq, build-essential, python3…),
   búsqueda (ast-grep, shellcheck) y shell (zsh con oh-my-zsh, fzf, bat, delta, starship);

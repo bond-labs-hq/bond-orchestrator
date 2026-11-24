@@ -98,6 +98,9 @@ function agentIcon(agent) {
   return Object.prototype.hasOwnProperty.call(AGENT_ICONS, name) ? { icon: `icons/${name}.svg`, tint: AGENT_ICONS[name] } : null;
 }
 
+/** Debian package names, as the orchestrator and setup.sh accept them. */
+const APT_RE = /^[a-z0-9][a-z0-9+.-]{1,62}$/;
+
 /** Selected agents the image does not carry (the image needs a rebuild to run them). */
 export function missingInImage(setup) {
   const img = setup?.image;
@@ -120,7 +123,7 @@ export function sectionMarks({ conn, setup, creds, now = Date.now() }) {
     else if (pending) marks.agents = { mark: `⚠ ${pending}`, tone: "waiting" };
     if (!setup.github?.configured) marks.github = { mark: "⚠", tone: "error" };
     if (!setup.image?.present) marks.image = { mark: "⚠", tone: "error" };
-    else if (missingInImage(setup).length) marks.image = { mark: "⟳", tone: "waiting" };
+    else if (setup.image.stale || missingInImage(setup).length) marks.image = { mark: "⟳", tone: "waiting" };
   }
   return marks;
 }
@@ -221,6 +224,9 @@ export default class BondSettings extends View {
     }
 
     this.creds = [];
+    this.toolSelection = null; // the tool groups while their PUT /setup is in flight
+    this.aptInput = InputState.new({ placeholder: "p. ej. graphviz tmux (separados por espacios o comas)" });
+    this.aptLoaded = null; // what the field was filled with, so polling never overwrites typing
     this.loadError = null;
     this.github = null; // what the orchestrator has stored: { configured, login }
     this.ghLocal = null; // the host's gh session: { installed, login, ok }
@@ -256,7 +262,11 @@ export default class BondSettings extends View {
       try {
         this.creds = (await api("/settings/credentials")) ?? [];
         this.github = (await api("/settings/github")) ?? { configured: false };
-        if (!this.wizSelection) this.setup = (await api("/setup")) ?? null;
+        if (!this.wizSelection && !this.toolSelection) this.setup = (await api("/setup")) ?? null;
+        if (this.setup && this.aptLoaded === null) {
+          this.aptLoaded = (this.setup.apt_extra ?? []).join(" ");
+          this.aptInput.set_value(this.aptLoaded);
+        }
         this.loadError = null;
       } catch (e) {
         this.loadError = String(e?.message ?? e);
@@ -815,29 +825,128 @@ export default class BondSettings extends View {
         .when(stored, (el) => el.child(this.button("gh-remove", "Quitar", false, (cx) => this.removeGithub(cx)))));
   }
 
+  /** Tool groups as the person has them now (the pending PUT wins over the loaded state). */
+  selectedTools() {
+    return this.toolSelection ?? (this.setup?.tools_selected ?? []);
+  }
+
+  /** Ticks a tool group on or off; each click is saved (PUT /setup), like the agents. */
+  toggleTool(cx, id) {
+    const catalog = (this.setup?.catalog ?? []).map((g) => g.id);
+    const cur = new Set(this.selectedTools());
+    if (cur.has(id)) cur.delete(id);
+    else cur.add(id);
+    const sel = catalog.filter((g) => cur.has(g));
+    this.toolSelection = sel;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.setup = await api("/setup", { method: "PUT", body: { tools_selected: sel } });
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      }
+      this.toolSelection = null;
+      cx.notify();
+    });
+  }
+
+  /** Saves the extra Debian packages typed in the field (comma or space separated). */
+  saveAptExtra(cx) {
+    const pkgs = [...new Set(String(this.aptInput.value() ?? "").split(/[\s,]+/).map((x) => x.trim()).filter(Boolean))];
+    const bad = pkgs.filter((x) => !APT_RE.test(x));
+    if (bad.length) {
+      this.error = `Nombre de paquete no válido: ${bad.join(", ")}`;
+      cx.notify();
+      return;
+    }
+    this.error = null;
+    cx.spawn(async (cx) => {
+      try {
+        this.setup = await api("/setup", { method: "PUT", body: { apt_extra: pkgs } });
+        this.aptLoaded = (this.setup?.apt_extra ?? []).join(" ");
+        this.aptInput.set_value(this.aptLoaded);
+        notify({ title: "Paquetes guardados", body: pkgs.length ? pkgs.join(", ") : "ninguno", level: "success" });
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  checkbox(on) {
+    const t = theme();
+    return div().w(16).h(16).flex_none().rounded(4).border_1().border_color(on ? t.accent : t.border)
+      .bg(on ? t.accent : t.background).flex().items_center().justify_center()
+      .text_size(11).font_semibold().text_color(t.accent_foreground ?? t.background).child(on ? "✓" : "");
+  }
+
+  /** One tool group: checkbox, name, contents, rough size and how it stands in the image. */
+  toolRow(g, img) {
+    const t = theme();
+    const on = this.selectedTools().includes(g.id);
+    const inImage = (img.tools ?? []).includes(g.id);
+    const state = !img.present ? null
+      : on && !inImage ? { text: "falta", tone: "waiting" }
+      : !on && inImage ? { text: "sobra", tone: "waiting" }
+      : inImage ? { text: "en la imagen", tone: "ok" } : null;
+    return h_flex().id(`tool-${g.id}`).gap(10).items_start().px(10).py(7).rounded(UI.radius).cursor_pointer()
+      .border_1().border_color(on ? t.accent : t.border).bg(t.background)
+      .hover((st) => st.bg(t.hover))
+      .on_click((_e, cx) => this.toggleTool(cx, g.id))
+      .child(div().pt(1).child(this.checkbox(on)))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(h_flex().gap(8).items_center()
+          .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(g.label))
+          .when(Boolean(state), (el) => el.child(div().id(`tool-state-${g.id}`).text_size(UI.text.tiny).text_color(this.tone(t, state.tone)).child(state.text))))
+        .child(div().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.muted).child(g.description)))
+      .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(`~${g.size_mb >= 1000 ? `${(g.size_mb / 1000).toFixed(1)} GB` : `${g.size_mb} MB`}`));
+  }
+
   imageSection() {
     const t = theme();
     const s = this.setup;
     const img = s?.image ?? {};
     const missing = missingInImage(s);
     const extra = (img.agents ?? []).filter((a) => !this.selectedAgents().includes(a));
-    const needs = !img.present || missing.length > 0;
+    const stale = Boolean(img.stale) || missing.length > 0;
+    const needs = !img.present || stale;
+    const catalog = s?.catalog ?? [];
+    const base = catalog.filter((g) => g.default);
+    const sdks = catalog.filter((g) => !g.default);
+    const total = catalog.filter((g) => this.selectedTools().includes(g.id)).reduce((n, g) => n + g.size_mb, 0);
+    const changes = [];
+    if (missing.length) changes.push(`añadir ${missing.join(", ")}`);
+    if (img.missing_tools?.length) changes.push(`instalar ${img.missing_tools.join(", ")}`);
+    if (img.extra_tools?.length) changes.push(`quitar ${img.extra_tools.join(", ")}`);
+    if (img.apt_changed) changes.push("paquetes apt");
+    const label = (text) => div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
     return v_flex().gap(12)
-      .child(this.sectionTitle("Imagen del runner", "La imagen Docker en la que corre cada run, con los agentes elegidos."))
+      .child(this.sectionTitle("Imagen del runner", "La imagen Docker en la que corre cada run: agentes y herramientas."))
       .child(v_flex().gap(6)
-        .child(this.status("image-status", !s ? "Comprobando…" : img.present ? "Construida" : "No hay imagen",
-          !s ? t.dim : this.tone(t, img.present ? "ok" : "error")))
+        .child(this.status("image-status", !s ? "Comprobando…" : !img.present ? "No hay imagen" : stale ? "Desfasada" : "Al día",
+          !s ? t.dim : this.tone(t, !img.present ? "error" : stale ? "waiting" : "ok")))
         .when(Boolean(img.present && img.agents?.length), (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
-          .child(div().text_size(UI.text.small).text_color(t.muted).child("Lleva:"))
+          .child(div().text_size(UI.text.small).text_color(t.muted).child("Agentes:"))
           .children(img.agents.map((a) => h_flex().id(`image-agent-${a}`).gap(4).items_center()
             .child(this.agentBadge(a, 18)).child(div().text_size(UI.text.small).text_color(t.foreground).child(a))))))
-        .when(missing.length > 0, (el) => el.child(div().id("image-stale").text_size(UI.text.small).text_color(this.tone(t, "waiting"))
-          .child(`⟳ Faltan ${missing.join(", ")}: reconstruye para poder usarlos.`)))
+        .when(changes.length > 0, (el) => el.child(div().id("image-stale").text_size(UI.text.small).text_color(this.tone(t, "waiting"))
+          .child(`⟳ Cambios sin aplicar: ${changes.join(" · ")}. Reconstruye para aplicarlos.`)))
         .when(extra.length > 0, (el) => el.child(this.note(`También lleva ${extra.join(", ")}, que no tienes elegidos.`))))
+      .when(catalog.length > 0, (el) => el
+        .child(label("Herramientas"))
+        .child(v_flex().gap(6).children(base.map((g) => this.toolRow(g, img))))
+        .child(label("SDK y extras (opcionales: si tus repos traen devcontainer, no hacen falta)"))
+        .child(v_flex().gap(6).children(sdks.map((g) => this.toolRow(g, img))))
+        .child(label("Paquetes de Debian adicionales"))
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().child(Input.new(this.aptInput).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .child(this.button("apt-save", "Guardar", false, (cx) => this.saveAptExtra(cx))))
+        .child(this.note(`Herramientas elegidas: ~${(total / 1000).toFixed(1)} GB sobre la imagen base.`)))
       .child(h_flex().gap(6).items_center()
         .child(this.button("image-rebuild", this.rbBusy ? "Reconstruyendo…" : (img.present ? "Reconstruir" : "Construir"), needs && !this.rbBusy, (cx) => this.rebuildImage(cx)))
-        .when(this.rbBusy, (el) => el.child(this.note("Puede tardar unos minutos."))))
-      .child(this.note("Reconstruir trae las versiones fijadas de bond, hc y los agentes. No toca las credenciales."));
+        .when(this.rbBusy, (el) => el.child(this.note("Puede tardar varios minutos."))))
+      .child(this.note("Reconstruir trae las versiones fijadas de bond, hc, los agentes y las herramientas. No toca las credenciales."));
   }
 
   advancedSection() {

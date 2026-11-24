@@ -30,6 +30,9 @@ import {
 } from "./model.js";
 import { stateColor, UI, settingsOverlay } from "./brand.js";
 
+/** The Shell button's program: zsh when the run's container has it, else bash (login shells). */
+const SHELL_ARGV = ["sh", "-c", "if command -v zsh >/dev/null 2>&1; then exec zsh -l; else exec bash -l; fi"];
+
 const REFRESH_KEY = "bond.board.refresh";
 // The board's repo/agent filter: a picker popup of this mod sets it, the board reads it.
 const FILTER_KEY = "bond.board.filter";
@@ -683,6 +686,9 @@ export default class BondBoard extends View {
 
     const folder = card.hub ? "/workspace/hub" : "/workspace";
     const tabName = "shell";
+    // Plan bond-app-ajustes-imagen P3: zsh (oh-my-zsh, grupo «shell» de la imagen) when the
+    // container has it, bash otherwise. Only this human shell: the agents keep bash.
+    const argv = SHELL_ARGV;
 
     try {
       const sp = this.spaceForCard(card);
@@ -691,6 +697,7 @@ export default class BondBoard extends View {
           space: sp.id,
           name: tabName,
           folder,
+          argv,
         });
       } else {
         run("space.new", {
@@ -698,6 +705,7 @@ export default class BondBoard extends View {
           name: card.title || card.id,
           tab: tabName,
           folder,
+          argv,
         });
       }
     } catch {
