@@ -66,6 +66,11 @@
 
 ### Novedades
 
+- **La imagen sale desfasada cuando cambia su receta:** el build guarda como etiqueta una huella
+  de `runner/` (Dockerfile, `setup.sh`, `versions.env`, scripts; sin los `.md` ni el staging) y
+  Ajustes → Imagen marca ⟳ «receta de la imagen actualizada en bond-app» si no coincide con la
+  actual. Antes, un arreglo en `setup.sh` no avisaba de que había que reconstruir. Las imágenes
+  sin la etiqueta salen desfasadas una vez.
 - **El login de codex ya no pide pegar nada:** mientras dura, el orquestador escucha en
   `127.0.0.1:1455` (la vuelta que admite OpenAI, en tu propio equipo), recoge el regreso del
   navegador (solo la ruta esperada y el `state` de su propia URL), lo reenvía al contenedor y el

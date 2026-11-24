@@ -358,6 +358,10 @@ export interface RunnerImageInfo {
   missing_tools?: string[];
   extra_tools?: string[];
   apt_changed?: boolean;
+  /** Fingerprint of the recipe it was built with (image label); absent on older images. */
+  recipe?: string;
+  /** The recipe (Dockerfile, setup.sh, versions.env…) changed since it was built. */
+  recipe_changed?: boolean;
 }
 
 /** W-P1: the aggregated setup state the wizard and the Ajustes panel read. */

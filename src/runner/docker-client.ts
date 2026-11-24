@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RunnerImageInfo } from '../types.ts';
 import { parseRunnerManifest, parseRunnerManifestTools } from '../core/setup.ts';
+import { LABEL_RECIPE } from './image-builder.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -415,13 +416,30 @@ export class DockerClient {
 
   async inspectRunnerImage(image: string): Promise<RunnerImageInfo> {
     let id: string;
+    let recipe: string | undefined;
     try {
-      const { stdout } = await execFileAsync('docker', ['image', 'inspect', image, '--format', '{{.Id}}'], { timeout: 20_000 });
-      id = String(stdout).trim();
+      const { stdout } = await execFileAsync(
+        'docker',
+        // The whole Config as JSON: an image without labels has no Labels key at all, and a
+        // template that names it (`index`, `.Config.Labels`) fails instead of printing nothing.
+        ['image', 'inspect', image, '--format', '{{.Id}} {{json .Config}}'],
+        { timeout: 20_000 }
+      );
+      const out = String(stdout).trim();
+      const space = out.indexOf(' ');
+      id = space === -1 ? out : out.slice(0, space);
+      try {
+        const config = JSON.parse(space === -1 ? 'null' : out.slice(space + 1)) as { Labels?: Record<string, string> | null } | null;
+        recipe = config?.Labels?.[LABEL_RECIPE] || undefined;
+      } catch {
+        recipe = undefined;
+      }
     } catch {
       return { present: false };
     }
-    if (this.manifestCache && this.manifestCache.id === id) return { ...this.manifestCache.info };
+    const withRecipe = (info: RunnerImageInfo): RunnerImageInfo =>
+      recipe ? { ...info, recipe } : { ...info };
+    if (this.manifestCache && this.manifestCache.id === id) return withRecipe(this.manifestCache.info);
     try {
       const { stdout } = await execFileAsync(
         'docker',
@@ -432,9 +450,9 @@ export class DockerClient {
       const { tools, apt_extra } = parseRunnerManifestTools(stdout);
       const info: RunnerImageInfo = { present: true, ...(agents.length > 0 ? { agents } : {}), tools, apt_extra };
       this.manifestCache = { id, info };
-      return { ...info };
+      return withRecipe(info);
     } catch {
-      return { present: true };
+      return withRecipe({ present: true });
     }
   }
 }

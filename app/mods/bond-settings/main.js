@@ -982,6 +982,7 @@ export default class BondSettings extends View {
     if (img.missing_tools?.length) changes.push(`instalar ${img.missing_tools.join(", ")}`);
     if (img.extra_tools?.length) changes.push(`quitar ${img.extra_tools.join(", ")}`);
     if (img.apt_changed) changes.push("paquetes apt");
+    if (img.recipe_changed) changes.push("receta de la imagen actualizada en bond-app (setup.sh, versiones…)");
     const label = (text) => div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
     const building = this.rbBusy || Boolean(this.rbStatus?.running);
     return v_flex().gap(12)

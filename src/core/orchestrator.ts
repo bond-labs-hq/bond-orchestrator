@@ -11,7 +11,7 @@ import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
 import { HcClient, HcError, machineNameForRun, type HcMachineInfo, type HcTerminalDetails } from '../runner/hc-client.ts';
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
-import { rebuildRunnerImage as rebuildRunnerImageImpl, type RunnerBuildOptions, type RunnerVersions } from '../runner/image-builder.ts';
+import { rebuildRunnerImage as rebuildRunnerImageImpl, runnerRecipeHash, type RunnerBuildOptions, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
 import {
   assertHubPushTarget,
@@ -3930,7 +3930,17 @@ fi
       models: selection.models,
       tools_selected: selection.tools_selected,
       apt_extra: selection.apt_extra,
+      recipe: this.currentRecipe(),
     });
+  }
+
+  /** The runner recipe's fingerprint; null when the build context is not readable here. */
+  private currentRecipe(): string | undefined {
+    try {
+      return runnerRecipeHash();
+    } catch {
+      return undefined;
+    }
   }
 
   /** W-P1: persists the wizard's selection; only the given fields change (validated by the API). */

@@ -36,6 +36,10 @@ ARG PI_VERSION=
 # Debian packages (--apt-extra), comma separated. Default: the catalog's default groups.
 ARG TOOLS=esenciales,busqueda,shell
 ARG APT_EXTRA=
+# The recipe's fingerprint (src/runner/image-builder.ts runnerRecipeHash), computed by the
+# orchestrator and kept as a label: Ajustes marks the image stale when this recipe changes.
+ARG RECIPE=
+LABEL dev.bond-app.recipe="${RECIPE}"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates procps curl \

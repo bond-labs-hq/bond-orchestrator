@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +51,40 @@ export interface RunnerBuildOptions extends RunnerVersions {
   data_dir?: string;
   /** Called as the build advances (steps and setup.sh's narration). */
   on_progress?: (progress: BuildProgress) => void;
+}
+
+/**
+ * The recipe's fingerprint: sha256 over every file of the build context that shapes the
+ * image (Dockerfile, setup.sh, versions.env, the run scripts…), path and content, in a
+ * fixed order. Leaves out the staging dirs (build-config, build-creds) and the docs (*.md).
+ * Baked as the image label LABEL_RECIPE; a different value means the image is stale even
+ * when it carries the chosen agents and tools (a fixed setup.sh, a new pin).
+ */
+export const LABEL_RECIPE = 'dev.bond-app.recipe';
+
+export function runnerRecipeHash(context: string = runnerBuildContext): string {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(context, full);
+      if (entry.isDirectory()) {
+        if (rel === 'build-config' || rel === 'build-creds') continue;
+        walk(full);
+      } else if (entry.isFile() && !entry.name.endsWith('.md')) {
+        files.push(rel);
+      }
+    }
+  };
+  walk(context);
+  const hash = crypto.createHash('sha256');
+  for (const rel of files.sort()) {
+    hash.update(rel.split(path.sep).join('/'));
+    hash.update('\0');
+    hash.update(fs.readFileSync(path.join(context, rel)));
+    hash.update('\0');
+  }
+  return hash.digest('hex').slice(0, 16);
 }
 
 /** The agent list runner/setup.sh accepts (kept in sync; setup.sh is still the judge). */
@@ -305,6 +340,7 @@ export async function rebuildRunnerImage(
     throw new InvalidBuildOptionsError((err as Error).message);
   }
   args.push('--build-arg', `TOOLS=${toolList.join(',')}`);
+  args.push('--build-arg', `RECIPE=${runnerRecipeHash()}`);
   args.push('--build-arg', `APT_EXTRA=${aptList.join(',')}`);
   if ((config_dir !== undefined || credentials_file !== undefined) && !data_dir) {
     throw new InvalidBuildOptionsError("'data_dir' is required to stage config or credentials");

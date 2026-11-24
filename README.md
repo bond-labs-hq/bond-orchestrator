@@ -178,7 +178,10 @@ la usa si la petición no trae `tools`/`apt_extra`, y el manifiesto `/opt/runner
 registra lo construido (`group=…`, `apt_extra=…`). `GET /api/v1/setup` devuelve el
 `catalog` (con tamaño aproximado por grupo) y, en `image`, `stale` con `missing_agents`,
 `missing_tools`, `extra_tools` y `apt_changed`: una imagen de antes del catálogo sale
-desfasada hasta reconstruirla. El manifiesto se lee una vez por imagen (caché por id). En Ajustes → Imagen cada grupo es una casilla con su tamaño aproximado y su estado en
+desfasada hasta reconstruirla. También sale desfasada si cambió la receta: el build guarda en la
+etiqueta `dev.bond-app.recipe` una huella de `runner/` (Dockerfile, `setup.sh`, `versions.env` y
+scripts, sin los `.md` ni el staging) y `GET /setup` la compara con la actual
+(`image.recipe_changed`). El manifiesto se lee una vez por imagen (caché por id). En Ajustes → Imagen cada grupo es una casilla con su tamaño aproximado y su estado en
 la imagen («en la imagen», «falta», «sobra»): los tres base arriba y los SDK aparte,
 desmarcados (si los repos traen devcontainer no hacen falta); debajo, el campo de paquetes
 de Debian y «Reconstruir», que aplica la selección. Mientras construye, una barra enseña el

@@ -50,9 +50,10 @@ export function parseRunnerManifestTools(manifest: string): { tools: string[]; a
 /** What the image lacks against the selection (agents and tool groups) and what it has extra. */
 export function imageDrift(
   image: RunnerImageInfo,
-  selection: { agents_selected: string[]; tools_selected: string[]; apt_extra: string[] }
-): { stale: boolean; missing_agents: string[]; missing_tools: string[]; extra_tools: string[]; apt_changed: boolean } {
-  if (!image.present) return { stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false };
+  selection: { agents_selected: string[]; tools_selected: string[]; apt_extra: string[] },
+  recipe?: string
+): { stale: boolean; missing_agents: string[]; missing_tools: string[]; extra_tools: string[]; apt_changed: boolean; recipe_changed: boolean } {
+  if (!image.present) return { stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false, recipe_changed: false };
   const agents = image.agents ?? [];
   const tools = image.tools ?? [];
   const missing_agents = agents.length ? selection.agents_selected.filter((a) => !agents.includes(a)) : [];
@@ -61,12 +62,15 @@ export function imageDrift(
   const have = [...(image.apt_extra ?? [])].sort().join(',');
   const want = [...selection.apt_extra].sort().join(',');
   const apt_changed = have !== want;
+  // Only when the current recipe is known: an image without the label is older than it.
+  const recipe_changed = Boolean(recipe) && image.recipe !== recipe;
   return {
-    stale: missing_agents.length > 0 || missing_tools.length > 0 || extra_tools.length > 0 || apt_changed,
+    stale: missing_agents.length > 0 || missing_tools.length > 0 || extra_tools.length > 0 || apt_changed || recipe_changed,
     missing_agents,
     missing_tools,
     extra_tools,
     apt_changed,
+    recipe_changed,
   };
 }
 
@@ -86,6 +90,8 @@ export interface SetupStateInputs {
   /** Plan bond-app-ajustes-imagen P2: chosen tool groups and extra apt packages. */
   tools_selected?: string[];
   apt_extra?: string[];
+  /** Fingerprint of the current runner recipe (runnerRecipeHash); compared with the image's. */
+  recipe?: string;
 }
 
 /**
@@ -117,7 +123,7 @@ export function buildSetupState(inputs: SetupStateInputs): SetupState {
         agents_selected: inputs.agents_selected,
         tools_selected: inputs.tools_selected ?? [],
         apt_extra: inputs.apt_extra ?? [],
-      }),
+      }, inputs.recipe),
     },
     tools_selected: inputs.tools_selected ?? [],
     apt_extra: inputs.apt_extra ?? [],

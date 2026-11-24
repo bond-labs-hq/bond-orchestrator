@@ -835,6 +835,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       image: { present: true, agents: ['pi'], tools: ['esenciales'], stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false },
     })), withConn('ok')]);
     assert.ok(fresh.includes('"Al día"') && !fresh.includes('image-stale') && !fresh.includes('nav-mark-image'));
+    // Solo cambió la receta (setup.sh, versions.env…): desfasada con ese motivo.
+    const recipe = settings('dlg-image-recipe', { view: 'settings', section: 'image' }, [withSetup(SETUP({
+      agents_selected: ['pi'], tools_selected: ['esenciales'], catalog: CATALOG,
+      image: { present: true, agents: ['pi'], tools: ['esenciales'], stale: true, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false, recipe_changed: true },
+    })), withConn('ok')]);
+    assert.ok(recipe.includes('"Desfasada"') && recipe.includes('receta de la imagen actualizada en bond-app') && recipe.includes('nav-mark-image'));
     // Build en marcha: barra con paso, total y lo que hace; el botón no relanza.
     const building = settings('dlg-image-building', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok'),
       ['this.rbStatus = null;', 'this.rbStatus = { running: true, step: 12, total: 27, detail: "agente instalado: claude@2.1.328", started_at: "2026-11-24T09:00:00Z" };']]);

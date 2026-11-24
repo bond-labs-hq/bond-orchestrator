@@ -128,7 +128,7 @@ describe('buildSetupState: each gap makes complete false', () => {
     const s = buildSetupState(full);
     assert.strictEqual(s.complete, true);
     assert.strictEqual(s.github.login, 'jose');
-    assert.deepStrictEqual(s.image, { present: true, agents: ['pi'], stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false });
+    assert.deepStrictEqual(s.image, { present: true, agents: ['pi'], stale: false, missing_agents: [], missing_tools: [], extra_tools: [], apt_changed: false, recipe_changed: false });
     assert.deepStrictEqual(s.agents_selected, ['pi']);
   });
 
@@ -681,7 +681,13 @@ describe('herramientas de la imagen (plan bond-app-ajustes-imagen P2)', () => {
     const same = imageDrift({ present: true, agents: ['pi', 'claude'], tools: ['esenciales', 'shell'], apt_extra: ['tmux'] }, sel);
     assert.strictEqual(same.stale, false);
     const d = imageDrift({ present: true, agents: ['pi'], tools: ['esenciales', 'go'], apt_extra: [] }, sel);
-    assert.deepStrictEqual(d, { stale: true, missing_agents: ['claude'], missing_tools: ['shell'], extra_tools: ['go'], apt_changed: true });
+    assert.deepStrictEqual(d, { stale: true, missing_agents: ['claude'], missing_tools: ['shell'], extra_tools: ['go'], apt_changed: true, recipe_changed: false });
+    // La receta: misma huella → al día; otra o ninguna (imagen anterior a la etiqueta) → desfasada.
+    const img = { present: true, agents: ['pi', 'claude'], tools: ['esenciales', 'shell'], apt_extra: ['tmux'] };
+    assert.strictEqual(imageDrift({ ...img, recipe: 'abc' }, sel, 'abc').stale, false);
+    assert.deepStrictEqual([imageDrift({ ...img, recipe: 'abc' }, sel, 'def').stale, imageDrift({ ...img, recipe: 'abc' }, sel, 'def').recipe_changed], [true, true]);
+    assert.strictEqual(imageDrift(img, sel, 'def').recipe_changed, true, 'sin etiqueta: desfasada');
+    assert.strictEqual(imageDrift(img, sel).recipe_changed, false, 'sin receta actual conocida no se marca');
     assert.strictEqual(imageDrift({ present: false }, sel).stale, false, 'sin imagen no hay desfase: hay que construirla');
     // an image built before the catalog: every chosen group is missing
     assert.deepStrictEqual(imageDrift({ present: true, agents: ['pi', 'claude'] }, { ...sel, apt_extra: [] }).missing_tools, ['esenciales', 'shell']);
@@ -689,7 +695,8 @@ describe('herramientas de la imagen (plan bond-app-ajustes-imagen P2)', () => {
 
   it('GET/PUT /setup: catálogo, selección por defecto, validación y rebuild con la selección', async () => {
     const h = makeHarness();
-    h.docker.image = { present: true, agents: ['pi'], tools: ['esenciales', 'busqueda', 'shell'], apt_extra: [] };
+    const { runnerRecipeHash } = await import('../../src/runner/image-builder.ts');
+    h.docker.image = { present: true, agents: ['pi'], tools: ['esenciales', 'busqueda', 'shell'], apt_extra: [], recipe: runnerRecipeHash() };
     const builds: Array<Record<string, unknown> | undefined> = [];
     (h.orchestrator as unknown as { rebuildImpl: (i: string, o?: Record<string, unknown>) => Promise<void> }).rebuildImpl =
       async (_image, options) => { builds.push(options); };

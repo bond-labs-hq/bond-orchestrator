@@ -60,7 +60,7 @@ describe('image-builder: rebuildRunnerImage (real function, fake execFile)', () 
     // every --build-arg is immediately followed by its KEY=value pair (AGENTS always comes too)
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--build-arg') {
-        assert.match(args[i + 1], /^(BOND_VERSION|HC_VERSION|HC_SHA256|PI_VERSION|AGENTS|TOOLS|APT_EXTRA)=/);
+        assert.match(args[i + 1], /^(BOND_VERSION|HC_VERSION|HC_SHA256|PI_VERSION|AGENTS|TOOLS|APT_EXTRA|RECIPE)=/);
       }
     }
   });
@@ -294,5 +294,41 @@ describe('image-builder: build progress (Ajustes → Imagen)', () => {
     };
     await rebuildRunnerImage('img:1', {}, exec, (p) => seen.push(`${p.step}/${p.total} ${p.detail}`));
     assert.deepStrictEqual(seen, ['0/0 Preparando el build…', '1/3 FROM node', '1/3 herramientas instaladas: shell', '3/3 ENTRYPOINT x']);
+  });
+});
+
+describe('image-builder: huella de la receta (imagen desfasada si cambia setup.sh, versions.env…)', () => {
+  it('estable, cambia con el contenido o un fichero nuevo, ignora los .md y el staging', async () => {
+    const { runnerRecipeHash } = await import('../../src/runner/image-builder.ts');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recipe-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM x\n');
+      fs.writeFileSync(path.join(dir, 'setup.sh'), 'echo 1\n');
+      fs.mkdirSync(path.join(dir, 'config.example', 'pi'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'config.example', 'pi', 'models.json'), '{}');
+      const h0 = runnerRecipeHash(dir);
+      assert.match(h0, /^[a-f0-9]{16}$/);
+      assert.strictEqual(runnerRecipeHash(dir), h0, 'estable');
+      fs.writeFileSync(path.join(dir, 'NOTAS.md'), 'doc');
+      fs.mkdirSync(path.join(dir, 'build-creds'));
+      fs.writeFileSync(path.join(dir, 'build-creds', 'env'), 'TOKEN=x');
+      assert.strictEqual(runnerRecipeHash(dir), h0, 'docs y staging no cuentan');
+      fs.writeFileSync(path.join(dir, 'setup.sh'), 'echo 2\n');
+      const h1 = runnerRecipeHash(dir);
+      assert.notStrictEqual(h1, h0, 'cambia con setup.sh');
+      fs.writeFileSync(path.join(dir, 'versions.env'), 'A=1\n');
+      assert.notStrictEqual(runnerRecipeHash(dir), h1, 'un fichero nuevo también');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('el build lleva la huella actual como build-arg (etiqueta de la imagen)', async () => {
+    const { runnerRecipeHash } = await import('../../src/runner/image-builder.ts');
+    const seen: string[][] = [];
+    await rebuildRunnerImage('img:1', {}, async (_f, args) => { seen.push(args); return {}; });
+    assert.ok(seen[0].includes(`RECIPE=${runnerRecipeHash()}`));
+    const dockerfile = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'runner', 'Dockerfile'), 'utf8');
+    assert.match(dockerfile, /^LABEL dev\.bond-app\.recipe="\$\{RECIPE\}"$/m);
   });
 });
