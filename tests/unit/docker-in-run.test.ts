@@ -101,4 +101,17 @@ describe('Docker en el run (plan bond-app-ajustes-imagen P4)', () => {
     assert.strictEqual(await gh.hasDevcontainer('tok', '../etc', 'r'), false);
     assert.strictEqual(calls.length, 0);
   });
+
+  it('isHub: hub.toml en la raíz (en la rama pedida); nombres raros, false sin llamar', async () => {
+    const { GitHubClient } = await import('../../src/runner/github-client.ts');
+    const calls: string[] = [];
+    const gh = new GitHubClient() as unknown as { call: (t: string, m: string, p: string) => Promise<{ status: number; data: unknown }>; isHub: (t: string, o: string, r: string, ref?: string) => Promise<boolean> };
+    gh.call = async (_t, _m, p) => { calls.push(p); return { status: p.endsWith('hub.toml?ref=dev') ? 200 : 404, data: null }; };
+    assert.strictEqual(await gh.isHub('tok', 'org', 'hub', 'dev'), true);
+    assert.strictEqual(await gh.isHub('tok', 'org', 'hub'), false);
+    assert.deepStrictEqual(calls, ['/repos/org/hub/contents/hub.toml?ref=dev', '/repos/org/hub/contents/hub.toml']);
+    calls.length = 0;
+    assert.strictEqual(await gh.isHub('tok', 'org', '../x'), false);
+    assert.strictEqual(calls.length, 0);
+  });
 });

@@ -17,6 +17,7 @@ import { GitHubApiError } from '../runner/github-client.ts';
 import { JiraApiError } from '../runner/jira-client.ts';
 import { validateAptExtra, validateToolGroups } from '../runner/tool-catalog.ts';
 import { normalizeAzureOrgUrl } from '../runner/azure-devops-client.ts';
+import { validateRepoUrl } from '../core/repo-host.ts';
 import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
@@ -233,13 +234,14 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (pathname === '/api/v1/issues/jira/search' && method === 'GET') {
         const q = String(parsedUrl.searchParams.get('q') || '').trim();
         const project = String(parsedUrl.searchParams.get('project') || '').trim();
+        const mine = parsedUrl.searchParams.get('mine') === '1';
         const jiraCred = orchestrator.settingsRepo.getJiraCredential();
         if (!jiraCred) {
           sendJson(409, { error: 'jira_not_configured' });
           return;
         }
         try {
-          const issues = await orchestrator.jira.search(jiraCred.site, jiraCred.email, jiraCred.token, { q, project });
+          const issues = await orchestrator.jira.search(jiraCred.site, jiraCred.email, jiraCred.token, { q, project, mine });
           sendJson(200, { ok: true, provider: 'jira', issues });
         } catch (err: unknown) {
           const status = err instanceof JiraApiError ? err.status : 0;
@@ -279,7 +281,31 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // Alta de ticket (Dónde): favoritos, recientes, Azure Repos y GitHub en una lista.
+      if (pathname === '/api/v1/repos/suggest' && method === 'GET') {
+        const q = String(parsedUrl.searchParams.get('q') || '').slice(0, 100);
+        sendJson(200, await orchestrator.suggestRepos(q));
+        return;
+      }
+      if (pathname === '/api/v1/repos/favorites') {
+        if (method === 'GET') {
+          sendJson(200, { favorites: orchestrator.settingsRepo.getFavoriteRepos() });
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson();
+          const list: unknown = body.favorites;
+          if (!Array.isArray(list) || list.some((u) => typeof u !== 'string' || !validateRepoUrl(u))) {
+            sendJson(400, { error: "'favorites' must be a list of GitHub or Azure Repos URLs" });
+            return;
+          }
+          sendJson(200, { favorites: orchestrator.settingsRepo.setFavoriteRepos(list as string[]) });
+          return;
+        }
+      }
+
       // Plan bond-app-ajustes-imagen P4: ¿trae el repo devcontainer? (pre-marca «Docker en el run»).
+      // Alta en tres bloques: y ¿es un hub (hub.toml)? (el alta pasa sola a modo hub).
       if (pathname === '/api/v1/repos/devcontainer' && method === 'GET') {
         const owner = String(parsedUrl.searchParams.get('owner') || '');
         const repo = String(parsedUrl.searchParams.get('repo') || '');
@@ -290,13 +316,17 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         }
         const ghToken = orchestrator.settingsRepo.getGitHubToken();
         if (!ghToken) {
-          sendJson(200, { devcontainer: false, checked: false });
+          sendJson(200, { devcontainer: false, hub: false, checked: false });
           return;
         }
         try {
-          sendJson(200, { devcontainer: await orchestrator.github.hasDevcontainer(ghToken, owner, repo, ref), checked: true });
+          const [devcontainer, hub] = await Promise.all([
+            orchestrator.github.hasDevcontainer(ghToken, owner, repo, ref),
+            orchestrator.github.isHub(ghToken, owner, repo, ref),
+          ]);
+          sendJson(200, { devcontainer, hub, checked: true });
         } catch {
-          sendJson(200, { devcontainer: false, checked: false });
+          sendJson(200, { devcontainer: false, hub: false, checked: false });
         }
         return;
       }

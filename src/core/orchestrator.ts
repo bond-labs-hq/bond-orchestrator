@@ -442,6 +442,71 @@ export class Orchestrator {
     return sources;
   }
 
+  /** The org's Azure repos, cached a few minutes: the repo search asks on every keystroke. */
+  private azureReposCache: { org: string; at: number; repos: Array<{ url: string; project: string; name: string; default_branch?: string }> } | null = null;
+
+  /**
+   * Alta de ticket (Qué · Dónde · Quién): the repos to offer for «Dónde», in this order —
+   * favorites (★), recent ones (repos of the user's tickets, newest first), the Azure
+   * organization's repos and, with a query, GitHub's search. Each with its host, a label
+   * and the default branch when known; `q` filters by words (any order). A source that
+   * fails reports its error and the rest still answer.
+   */
+  async suggestRepos(q: string): Promise<{
+    repos: Array<{ url: string; label: string; host: 'github' | 'azure'; base?: string; favorite: boolean; recent: boolean; source: 'favorite' | 'recent' | 'azure' | 'github' }>;
+    errors: Record<string, string>;
+  }> {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (text: string) => words.every((w) => text.toLowerCase().includes(w));
+    const key = (url: string) => url.trim().replace(/\.git$/, '').replace(/\/+$/, '').toLowerCase();
+    const favorites = this.settingsRepo.getFavoriteRepos();
+    const favKeys = new Set(favorites.map(key));
+    const recents: string[] = [];
+    for (const t of [...this.ticketRepo.list()].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))) {
+      if (t.mode === 'hub' || !t.repo_url || !validateRepoUrl(t.repo_url)) continue;
+      if (!recents.some((r) => key(r) === key(t.repo_url))) recents.push(t.repo_url);
+      if (recents.length >= 10) break;
+    }
+    const recentKeys = new Set(recents.map(key));
+    const out = new Map<string, { url: string; label: string; host: 'github' | 'azure'; base?: string; favorite: boolean; recent: boolean; source: 'favorite' | 'recent' | 'azure' | 'github' }>();
+    const add = (url: string, source: 'favorite' | 'recent' | 'azure' | 'github', base?: string) => {
+      const host = repoHostOf(url);
+      if (!host) return;
+      const k = key(url);
+      const prev = out.get(k);
+      if (prev) {
+        if (base && !prev.base) prev.base = base;
+        return;
+      }
+      const label = repoLabel(url);
+      if (!matches(`${label} ${url}`)) return;
+      out.set(k, { url, label, host, ...(base ? { base } : {}), favorite: favKeys.has(k), recent: recentKeys.has(k), source });
+    };
+    for (const u of favorites) add(u, 'favorite');
+    for (const u of recents) add(u, 'recent');
+    const errors: Record<string, string> = {};
+    const azure = this.settingsRepo.getAzureDevOpsCredential();
+    if (azure) {
+      try {
+        if (!this.azureReposCache || this.azureReposCache.org !== azure.org_url || Date.now() - this.azureReposCache.at > 5 * 60_000) {
+          this.azureReposCache = { org: azure.org_url, at: Date.now(), repos: await this.azure.listRepositories(azure.pat, azure.org_url) };
+        }
+        for (const r of this.azureReposCache.repos) add(r.url, 'azure', r.default_branch);
+      } catch (err) {
+        errors.azure = (err as Error).message;
+      }
+    }
+    const gh = this.settingsRepo.getGitHubToken();
+    if (gh && q.trim().length >= 2) {
+      try {
+        for (const r of await this.github.searchRepos(gh, q.trim())) add(`${r.url}`, 'github', r.default_branch);
+      } catch (err) {
+        errors.github = (err as Error).message;
+      }
+    }
+    return { repos: [...out.values()].slice(0, 60), errors };
+  }
+
   /**
    * Plan bond-app-azure-jira P1: what bond-app needs to act on a repo's host — the token
    * for its clone and push (stdin) and the API calls of the delivery and the ticket's

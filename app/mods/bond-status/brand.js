@@ -95,3 +95,29 @@ export function logo(t) {
 export function settingsOverlay(props = {}) {
   return { mod: "bond-settings", kind: "dialog", modal: true, width: 820, height: 0.7, props: { view: "settings", ...props } };
 }
+
+/**
+ * «Nuevo ticket» (Qué · Dónde · Quién): every button that opens it passes this, so the
+ * dialog always has its height (its body scrolls; without a height it collapses).
+ */
+export function createOverlay() {
+  return { mod: "bond-board", kind: "dialog", modal: true, width: 820, height: 0.92, props: { view: "create" } };
+}
+
+/**
+ * Fixed hues bond uses outside the state palette (host badges, the favorite star, the
+ * theme button), [light, dark]: readable on either theme, never a hex that only suits one.
+ */
+const MARK_HEX = {
+  github: ["#6d28d9", "#a78bfa"],
+  azure: ["#0067b8", "#3b9cff"],
+  jira: ["#0055cc", "#579dff"],
+  star: ["#b45309", "#f5b301"],
+  sun: ["#b45309", "#f59e0b"],
+};
+
+/** The color of mark `key` (github, azure, jira, star, sun) in theme `t`. */
+export function markColor(t, key) {
+  const hex = MARK_HEX[key];
+  return hex ? hex[isDark(t) ? 1 : 0] : t.accent;
+}

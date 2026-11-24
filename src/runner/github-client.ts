@@ -148,6 +148,17 @@ export class GitHubClient {
     return false;
   }
 
+  /**
+   * Alta de ticket: whether the repo is a bond hub (`hub.toml` at its root, as `bond hub
+   * init` leaves it), so the dialog can switch the ticket to hub mode by itself.
+   */
+  async isHub(token: string, owner: string, repo: string, ref?: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return false;
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/contents/hub.toml${q}`);
+    return res.status === 200;
+  }
+
   /** P7: check if a remote branch exists on GitHub. */
   async remoteBranchExists(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
     const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`);
@@ -198,7 +209,7 @@ export class GitHubClient {
    * los privados accesibles con el token). La búsqueda es el buscador de GitHub sobre el
    * nombre/descripción; orden tal cual los devuelve GitHub (best match).
    */
-  async searchRepos(token: string, term: string): Promise<Array<{ full_name: string; url: string }>> {
+  async searchRepos(token: string, term: string): Promise<Array<{ full_name: string; url: string; default_branch?: string }>> {
     const res = await this.call(token, 'GET', `/search/repositories?q=${encodeURIComponent(term)}&per_page=20`);
     if (res.status !== 200) {
       const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
@@ -207,11 +218,12 @@ export class GitHubClient {
     const items = Array.isArray((res.data as { items?: unknown })?.items)
       ? ((res.data as { items: Array<Record<string, unknown>> }).items)
       : [];
-    const repos: Array<{ full_name: string; url: string }> = [];
+    const repos: Array<{ full_name: string; url: string; default_branch?: string }> = [];
     for (const row of items) {
       const full = String(row?.full_name ?? '');
       if (!full || !String(row?.html_url ?? '').startsWith('https://github.com/')) continue;
-      repos.push({ full_name: full, url: String(row.html_url) });
+      const branch = typeof row?.default_branch === 'string' ? row.default_branch : undefined;
+      repos.push({ full_name: full, url: String(row.html_url), ...(branch ? { default_branch: branch } : {}) });
     }
     return repos;
   }

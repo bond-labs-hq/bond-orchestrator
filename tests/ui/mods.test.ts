@@ -56,7 +56,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.deepStrictEqual(ids.ready, ['t-ready', 't-q']);
     assert.deepStrictEqual(ids.running, ['t-run']);
     assert.deepStrictEqual(ids.error, ['t-fail']);
-    assert.deepStrictEqual(cols.map((c: { label: string }) => c.label), ['Ready', 'Running', 'Waiting', 'Finished', 'Error']);
+    assert.deepStrictEqual(cols.map((c: { label: string }) => c.label), ['Listos', 'En curso', 'En espera', 'Terminados', 'Con error']);
   });
 
   it('shows ticket, repo, branch, time, cost and agent state on each card', () => {
@@ -655,102 +655,82 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(!/text "—"/.test(barUpSpec), 'no dashes with stats');
   });
 
-  it('nuevo ticket por issue: sin descripción/encargo/verificación, con búsqueda, badge y aviso de Ajustes (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
-    const checkSpec = (dir: string) =>
-      execFileSync('herdr-app', ['check', dir, '--print-spec'], {
-        env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
-        encoding: 'utf8',
-        stdio: 'pipe',
-        timeout: 60_000,
-      });
-    const patch = (name: string, replacements: Array<[string, string]>) => {
-      const dir = path.join(scratch, `bond-board-${name}`);
-      fs.cpSync(path.join(modsDir, 'bond-board'), dir, {
-        recursive: true,
-        filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src),
-      });
-      const main = path.join(dir, 'main.js');
-      let patched = fs.readFileSync(main, 'utf8');
-      patched = patched.replace('this.view = p.view ?? "board";', 'this.view = "create";');
-      for (const [find, replace] of replacements) {
-        assert.ok(patched.includes(find), `bond-board ${name}: '${find}' found`);
-        patched = patched.replace(find, replace);
+  it('alta en tres bloques (Qué · Dónde · Quién, 2026-11-24): origen, historia editable, repo aparte, opciones plegadas y resumen', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const dir = path.join(scratch, 'bond-board-create-3b');
+    fs.cpSync(path.join(modsDir, 'bond-board'), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
+    const main = path.join(dir, 'main.js');
+    let src = fs.readFileSync(main, 'utf8');
+    src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'create', overlay: 'o1' })}; }\n`;
+    const spec = (patches: Array<[string, string]> = []) => {
+      let out = src;
+      for (const [a, b] of patches) {
+        assert.ok(out.includes(a), `'${a}' found`);
+        out = out.replace(a, b);
       }
-      fs.writeFileSync(main, patched);
-      return dir;
+      fs.writeFileSync(main, out);
+      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
     };
+    const GH = `[{ url: "https://github.com/org/repo/issues/42", number: 42, owner: "org", repo: "repo", title: "Preparar el informe", ready: true, labels: ["ready"], body: "Cuerpo" }, { url: "https://github.com/other/x/issues/7", number: 7, owner: "other", repo: "x", title: "Pulir borde", ready: false, labels: [] }]`;
 
-    // 1. El diálogo ya no pide descripción, encargo ni verificación, y ofrece Buscar.
-    const plain = checkSpec(patch('create-no-fields', []));
+    // 1. Por defecto: tres bloques, origen GitHub/Jira/a mano, historia editable, opciones plegadas.
+    const plain = spec();
     assert.match(plain, /check passed/);
+    for (const id of ['create-block-1', 'create-block-2', 'create-block-3', 'src-github', 'src-jira', 'src-manual', 'create-summary', 'opts-toggle']) assert.ok(plain.includes(id), id);
+    assert.ok(plain.includes('Historia (lo que lee el agente; editable)') && plain.includes('el repo no tiene por qué ser el de la issue'));
     assert.ok(!plain.includes('Descripción') && !plain.includes('Encargo') && !plain.includes('Verificación'), 'campos fuera');
-    assert.ok(plain.includes('Historia de usuario (issue)') && plain.includes('Buscar'), 'proveedor y Buscar');
-    assert.ok(plain.includes('Modelo'), 'campo modelo');
-    assert.match(fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8'), /model:\s*InputState\.new\(\{\s*placeholder:\s*"por defecto"/, 'placeholder por defecto');
-    assert.ok(!plain.includes('Tope USD'), 'tope USD oculto con costes fuera');
-    assert.ok(plain.includes('ticket-bondify') && plain.includes('Bondificar el repo si no lo está'), 'checkbox de bondificar presente por defecto (P4, D-U)');
-    assert.match(fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8'), /this\.bondify\s*=\s*true;/, 'bondify marcado por defecto');
+    assert.ok(plain.includes('Modelo') && !plain.includes('Tope USD'), 'modelo para pi; tope USD oculto sin costes');
+    assert.ok(!plain.includes('ticket-docker') && plain.includes('bondificar sí · Docker no'), 'opciones plegadas con su resumen');
+    assert.ok(plain.includes('repo sin elegir') && plain.includes('Ready: no arranca hasta que lo lances'));
 
-    // 2. Issue elegida: badge con el id derivado y la rama (D1/D4).
-    const picked = checkSpec(patch('create-picked', [
+    // 2. Issues de GitHub asignadas en la lista; elegida, se pliega y precarga su repo (cambiable).
+    const list = spec([['this.assignedPool = null;', `this.assignedPool = ${GH};`]]);
+    assert.ok(list.includes('iss-row-org-repo-42') && list.includes('iss-row-other-x-7') && list.includes('Preparar el informe'));
+    const picked = spec([
       ['this.pickedIssue = null;', 'this.pickedIssue = { url: "https://github.com/org/repo/issues/42", owner: "org", repo: "repo", number: 42, title: "Haz esto", ready: true };'],
-    ]));
-    assert.match(picked, /check passed/);
-    assert.ok(picked.includes('gh-org-repo-42') && picked.includes('rama feat/gh-org-repo-42'), 'badge id+rama');
+      ['this.choosing = true;', 'this.choosing = false;'],
+      ['this.repoSel = null;', 'this.repoSel = { url: "https://github.com/org/repo", label: "org/repo", host: "github" };'],
+      ['this.repoChoosing = true;', 'this.repoChoosing = false;'],
+    ]);
+    assert.ok(picked.includes('iss-change') && picked.includes('repo-change') && picked.includes('desde #42'));
+    assert.ok(picked.includes('rama feat/gh-org-repo-42') && picked.includes('"GitHub"'), 'resumen con la rama y el host');
 
-    // 3. Búsqueda combinada: primero los repos con issues asignadas, ready primero.
-    const ISSUES = `[{ url: "https://github.com/org/repo/issues/42", number: 42, owner: "org", repo: "repo", title: "Preparar el informe", ready: true, labels: ["ready"] }, { url: "https://github.com/other/repo/issues/7", number: 7, owner: "other", repo: "repo", title: "Pulir borde", ready: false, labels: [] }]`;
-    const reposPanel = checkSpec(patch('create-search-repos', [
-      ['this.issuePanel = null;', 'this.issuePanel = "repos";'],
-      ['this.assignedPool = null;', `this.assignedPool = ${ISSUES};`],
-      ['this.repoResults = [];', 'this.repoResults = [{ key: "fluzo-labs/common-skills" }];'],
-    ]));
-    assert.match(reposPanel, /check passed/);
-    assert.ok(reposPanel.includes('iss-repo-org-repo') && reposPanel.includes('iss-repo-other-repo'), 'filas de repo');
-    assert.ok(reposPanel.indexOf('org/repo') < reposPanel.indexOf('other/repo'), 'ready primero');
-    assert.ok(reposPanel.includes('iss-repo-fluzo-labs-common-skills'), 'golpes de la búsqueda en GitHub');
-    assert.ok(!reposPanel.includes('Preparar el informe'), 'las issues no se listan hasta elegir repo');
+    // 3. Jira: su buscador y sus issues.
+    const jira = spec([
+      ['this.source = "github";', 'this.source = "jira"; this.issueProvider = "jira";'],
+      ['this.assignedPool = null;', 'this.assignedPool = [{ key: "PROJ-101", summary: "Support Jira Cloud", url: "https://corp.atlassian.net/browse/PROJ-101", status: "To Do", project: "Core" }];'],
+    ]);
+    assert.ok(jira.includes('iss-jira-go') && jira.includes('iss-row-PROJ-101') && jira.includes('Support Jira Cloud') && jira.includes('"To Do"'));
+    assert.ok(jira.includes('iss-jira-mine') && jira.includes('✓ Asignadas a mí'), 'filtro «Asignadas a mí», activo por defecto');
+    const jiraAll = spec([['this.source = "github";', 'this.source = "jira"; this.issueProvider = "jira";'], ['this.jiraMine = true;', 'this.jiraMine = false;'], ['this.assignedPool = null;', 'this.assignedPool = [];']]);
+    assert.ok(jiraAll.includes('iss-jira-mine') && !jiraAll.includes('✓ Asignadas a mí') && jiraAll.includes('Sin issues: busca por texto'));
+    assert.ok(!jira.includes('Jira (después)'));
 
-    // 3b. chosen repo: only its issues, ready marked, back to repos.
-    const issuesPanel = checkSpec(patch('create-search-issues', [
-      ['this.issuePanel = null;', 'this.issuePanel = "issues";'],
-      ['this.issueRepo = null;', 'this.issueRepo = "org/repo";'],
-      ['this.issues = null;', `this.issues = ${ISSUES};`],
-    ]));
-    assert.match(issuesPanel, /check passed/);
-    assert.ok(issuesPanel.includes('iss-row-org-repo-42') && issuesPanel.includes('Preparar el informe'), 'fila de issue');
-    assert.ok(!issuesPanel.includes('Pulir borde'), 'solo las issues del repo elegido');
-    assert.ok(issuesPanel.includes('iss-back-repos') && issuesPanel.includes('ready'), 'volver a repos y marca ready');
+    // 4. Dónde: favoritos, recientes, GitHub y Azure con filtros; ★ marca el favorito.
+    const repos = spec([['this.repoSuggest = null;', 'this.repoSuggest = [{ url: "https://dev.azure.com/acme/P/_git/api", label: "acme/P/api", host: "azure", base: "main", favorite: true, recent: true }, { url: "https://github.com/org/web", label: "org/web", host: "github", favorite: false, recent: true }];']]);
+    for (const id of ['rf-todos', 'rf-recientes', 'rf-github', 'rf-azure', 'repo-row-https___dev.azure.com_acme_P__git_api', 'repo-fav-https___github.com_org_web']) assert.ok(repos.includes(id), id);
+    assert.ok(repos.includes('"★"') && repos.includes('"↺"') && repos.includes('"Azure"'));
 
-    // 4. Sin sesión de GitHub: aviso con acceso a Ajustes.
-    const noSess = checkSpec(patch('create-search-no-session', [
-      ['this.issuePanel = null;', 'this.issuePanel = "repos";'],
-      ['this.reposError = null;', 'this.reposError = "No hay sesión de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y reintenta.";'],
-    ]));
-    assert.match(noSess, /check passed/);
-    assert.ok(noSess.includes('conéctala en Ajustes') && noSess.includes('Abrir Ajustes'), 'aviso y acceso a Ajustes');
+    // 5. Varios (hub): chips de repos y aviso de que solo GitHub.
+    const hub = spec([['this.mode = "repo";', 'this.mode = "list";'], ['this.listRepos = [];', 'this.listRepos = [{ url: "https://github.com/org/a", label: "org/a" }];']]);
+    assert.ok(hub.includes('list-chip-https___github.com_org_a') && hub.includes('Un hub solo admite repos de GitHub'));
 
-    // 5. Clic en un Ready sin run: abre el lanzador, nunca salta a una consola ajenca.
-    const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
-    assert.match(boardSrc, /if \(!card\.run\) \{[\s\S]{0,260}?this\.openLaunch\(card\);\n      return;/, 'ready sin run abre el lanzador');
-    assert.match(boardSrc, /Haz clic para lanzar/, 'pista de la tarjeta Ready');
+    // 6. Opciones abiertas: bondificar, Docker (con el aviso y la marca de devcontainer) y timeout.
+    const opts = spec([['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']]);
+    assert.ok(opts.includes('ticket-bondify') && opts.includes('ticket-docker') && opts.includes('va privilegiado') && opts.includes('Timeout min'));
+    assert.ok(opts.includes('Este repo trae devcontainer'), 'aviso en Dónde');
 
-    // 6. P3: Selector de modelo en el diálogo de crear ticket con agente pi y setup.models
-    const withModels = checkSpec(patch('create-model-selector', [
-      ['this.setup = null;', 'this.setup = { default_model: "llamaswap/flash-halogen", models: ["llamaswap/flash-halogen", "ollama/qwen2.5"] };'],
-    ]));
-    assert.match(withModels, /check passed/);
-    assert.ok(withModels.includes('model-selector') && withModels.includes('model-choice-default'), 'selector de modelos activo');
-    assert.ok(withModels.includes('(por defecto — llamaswap/flash-halogen)'), 'opcion por defecto con default_model');
-    assert.ok(withModels.includes('model-choice-llamaswap_flash-halogen'), 'opcion de modelo');
-
-    // 7. P3: Con agente distinto de pi, el campo Modelo se oculta
-    const nonPi = checkSpec(patch('create-non-pi', [
-      ['this.agent = "pi";', 'this.agent = "claude";'],
-      ['this.setup = null;', 'this.setup = { default_model: "llamaswap/flash-halogen", models: ["llamaswap/flash-halogen"] };'],
-    ]));
-    assert.match(nonPi, /check passed/);
-    assert.ok(!nonPi.includes('model-selector') && !nonPi.includes('model-choice-default'), 'selector oculto con agente no-pi');
+    // 7. Hub detectado (hub.toml): sin botones de modo; leyenda y paso a hub, o repo normal.
+    assert.ok(!plain.includes('mode-hub') && !plain.includes('mode-repo'), 'el modo no se elige a mano');
+    const SEL: Array<[string, string]> = [
+      ['this.repoSel = null;', 'this.repoSel = { url: "https://github.com/org/hub", label: "org/hub", host: "github" };'],
+      ['this.repoChoosing = true;', 'this.repoChoosing = false;'],
+      ['this.hubDetected = null;', 'this.hubDetected = "https://github.com/org/hub";'],
+    ];
+    const hubSel = spec([...SEL, ['this.mode = "repo";', 'this.mode = "hub";']]);
+    assert.ok(hubSel.includes('repo-hub-detected') && hubSel.includes('Tipo hub detectado') && hubSel.includes('Tratarlo como repo normal'));
+    assert.ok(hubSel.includes('org/hub (hub)') && hubSel.includes('Rama base del hub'), 'resumen y rama del hub');
+    const asRepo = spec([...SEL, ['this.hubAsRepo = false;', 'this.hubAsRepo = true;']]);
+    assert.ok(asRepo.includes('Hub detectado, tratado como repo normal') && asRepo.includes('Usarlo como hub') && !asRepo.includes('org/hub (hub)'));
   });
 
   it('Ajustes P1 (2026-11-24): diálogo modal con secciones y marcas; el asistente recorre las mismas secciones (Agentes → GitHub → Imagen)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -929,6 +909,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
     // 7. Quién lo abre: la barra de título, la de estado y el aviso del tablero, como diálogo;
     //    y el tablero ofrece el asistente una vez por sesión.
+    // Avanzado: los repos favoritos del alta (★), cada uno con ✕ para quitarlo.
+    const favNone = settings('dlg-fav-none', { view: 'settings', section: 'advanced' }, [withSetup(SETUP()), withConn('ok')]);
+    assert.ok(favNone.includes('Repos favoritos') && favNone.includes('Sin favoritos'));
+    const favs = settings('dlg-fav', { view: 'settings', section: 'advanced' }, [withSetup(SETUP()), withConn('ok'),
+      ['this.favorites = null;', 'this.favorites = ["https://github.com/org/web", "https://dev.azure.com/acme/Web%20App/_git/api"];']]);
+    assert.ok(favs.includes('org/web') && favs.includes('acme/Web App/api') && favs.includes('fav-del-https___github.com_org_web'));
     const brandSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'brand.js'), 'utf8');
     assert.match(brandSrc, /export function settingsOverlay/);
     assert.match(fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8'), /openOverlay\(settingsOverlay\(\)\)/);
@@ -937,6 +923,15 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(boardSrc, /let wizardOffered = false/, 'una vez por sesión');
     assert.match(boardSrc, /needsWizard\(state\)/);
     assert.match(boardSrc, /settingsOverlay\(\{ view: "wizard", step: 1 \}\)/);
+    // «Nuevo ticket» se abre siempre con la misma medida (con altura: su cuerpo hace scroll).
+    assert.match(brandSrc, /export function createOverlay\(\) \{\n\s+return \{ mod: "bond-board", kind: "dialog", modal: true, width: 820, height: 0\.92/);
+    for (const m of ['bond-board', 'bond-titlebar']) {
+      const s = fs.readFileSync(path.join(modsDir, m, 'main.js'), 'utf8');
+      assert.match(s, /openOverlay\(createOverlay\(\)\)/, `${m} abre el alta con createOverlay`);
+    }
+    for (const m of ['bond-board', 'bond-status', 'bond-titlebar', 'bond-agents', 'bond-tabs', 'bond-settings']) {
+      assert.ok(!/view: "create"/.test(fs.readFileSync(path.join(modsDir, m, 'main.js'), 'utf8')), `${m} no abre el alta a mano`);
+    }
     for (const m of ['bond-board', 'bond-status', 'bond-titlebar', 'bond-agents', 'bond-tabs']) {
       assert.ok(!fs.readFileSync(path.join(modsDir, m, 'main.js'), 'utf8').includes('id: "settings"'), `${m} ya no alterna un bloque settings`);
     }
@@ -1066,45 +1061,6 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(dialog.includes('claude.ai/settings/claude-code'), 'cómo revocarlo');
     assert.ok(dialog.includes('Autoriza y pega el código'), 'paso del código');
     assert.ok(!dialog.includes('Google'), 'sin textos de agy');
-  });
-
-  it('Docker en el run P4: casilla del alta con el aviso del riesgo y la marca de devcontainer (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
-    const dir = path.join(scratch, 'bond-board-create-docker-spec');
-    fs.cpSync(path.join(modsDir, 'bond-board'), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
-    const main = path.join(dir, 'main.js');
-    let src = fs.readFileSync(main, 'utf8');
-    src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'create', overlay: 'o1' })}; }\n`;
-    const spec = (patch: [string, string] | null) => {
-      fs.writeFileSync(main, patch ? src.replace(patch[0], patch[1]) : src);
-      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
-    };
-    const off = spec(null);
-    assert.match(off, /check passed/);
-    assert.ok(off.includes('ticket-docker') && off.includes('Docker en el run (devcontainers, compose…)'));
-    assert.ok(!off.includes('va privilegiado'), 'el aviso solo con la casilla marcada');
-    const on = spec(['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']);
-    assert.ok(on.includes('va privilegiado') && on.includes('ticket-docker-devcontainer') && on.includes('el repo trae devcontainer'));
-  });
-
-  it('Jira en el alta P2: opción Jira, búsqueda y panel de issues (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
-    const dir = path.join(scratch, 'bond-board-create-jira-spec');
-    fs.cpSync(path.join(modsDir, 'bond-board'), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
-    const main = path.join(dir, 'main.js');
-    let src = fs.readFileSync(main, 'utf8');
-    src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'create', overlay: 'o1' })}; }\n`;
-    const spec = (patch: [string, string] | null) => {
-      fs.writeFileSync(main, patch ? src.replace(patch[0], patch[1]) : src);
-      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
-    };
-    const defaultDialog = spec(null);
-    assert.match(defaultDialog, /check passed/);
-    assert.ok(defaultDialog.includes('iss-provider-jira') && defaultDialog.includes('"Jira"'));
-    assert.ok(!defaultDialog.includes('Jira (después)'), 'el hueco Jira pasa a funcionar');
-
-    const jiraChosen = spec(['this.assignedPool = null;', 'this.assignedPool = [{ key: "PROJ-101", summary: "Support Jira Cloud", url: "https://corp.atlassian.net/browse/PROJ-101", description: "Details here" }]; this.issuePanel = "jira"; this.issueProvider = "jira";']);
-    assert.match(jiraChosen, /check passed/);
-    assert.ok(jiraChosen.includes('iss-jira-panel') && jiraChosen.includes('iss-row-PROJ-101'));
-    assert.ok(jiraChosen.includes('Support Jira Cloud'));
   });
 
   it('codex y copilot P3: diálogos de login (dirección de vuelta de ChatGPT y código de dispositivo de GitHub) (2026-11-24)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
@@ -1286,6 +1242,17 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // P6: bond's themes follow the system's appearance; fonts are the ones herdr-app ships.
     assert.deepStrictEqual(layout.theme, { light: 'bond-light', dark: 'bond-dark' });
     for (const name of ['bond-light', 'bond-dark']) assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'themes', `${name}.json`)), name);
+    // The sun button flips the window's appearance (settings.json, live): with a {light, dark}
+    // pair, app.theme would only swap one half of it and nothing would change.
+    const barSrc = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
+    assert.ok(!barSrc.includes('run("app.theme"'), 'no app.theme');
+    assert.match(barSrc, /writeTextFile\(path, next, text\)/, 'writes only over the settings.json it read');
+    const fnSrc = /export function nextAppearance\(text, dark\) \{[\s\S]*?\n\}/.exec(barSrc)![0].replace('export ', '');
+    const nextAppearance = new Function(`${fnSrc}; return nextAppearance;`)() as (text: string | null, dark: boolean) => string | null;
+    assert.deepStrictEqual(JSON.parse(nextAppearance('{"zoom":1,"appearance":"dark","font_size":14}', true)!), { zoom: 1, appearance: 'light', font_size: 14 });
+    assert.deepStrictEqual(JSON.parse(nextAppearance('{"zoom":1}', false)!), { zoom: 1, appearance: 'dark' });
+    assert.deepStrictEqual(JSON.parse(nextAppearance(null, true)!), { appearance: 'light' });
+    assert.strictEqual(nextAppearance('{broken', true), null, 'never rewrites a settings.json it cannot read');
     // The board and the session get the room (Ajustes is a modal dialog, plan bond-app-ajustes-imagen P1).
     const find = (n: Record<string, unknown>, id: string): Record<string, unknown> | null => {
       if (n.id === id) return n;

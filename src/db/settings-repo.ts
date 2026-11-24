@@ -283,6 +283,24 @@ export class SettingsRepository {
     return this.db.prepare('DELETE FROM github_credential WHERE id = 1').run().changes > 0;
   }
 
+  // --- Alta de ticket: repos favoritos (★) -------------------------------------------------
+
+  /** The favorite repos, in the order they were added (clone URLs, GitHub or Azure). */
+  getFavoriteRepos(): string[] {
+    try {
+      const parsed = JSON.parse(this.getSetting('favorite_repos') ?? '[]');
+      return Array.isArray(parsed) ? parsed.map((u) => String(u)).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  setFavoriteRepos(urls: string[]): string[] {
+    const clean = [...new Set(urls.map((u) => String(u).trim()).filter(Boolean))].slice(0, 50);
+    this.setSetting('favorite_repos', JSON.stringify(clean));
+    return clean;
+  }
+
   // --- Plan bond-app-azure-jira P1: Azure DevOps (Azure Repos) ---------------------------
 
   setAzureDevOpsCredential(orgUrl: string, pat: string, account: string | null, agentsEnabled: boolean): AzureDevOpsCredentialSummary {

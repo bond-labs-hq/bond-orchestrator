@@ -310,7 +310,7 @@ export default class BondAgents extends View {
    *  one attention notice when an agent waits for the person, then the agents and the
    *  hidden ones apart. */
   renderSection(s, t) {
-    const color = stateColor(t, s.state) ?? t.foreground ?? "#ffffff";
+    const color = stateColor(t, s.state) ?? t.foreground;
     const waitColor = stateColor(t, "waiting");
     const title = String(s.title ?? s.run?.id ?? s.ticket?.id ?? "Run");
     const stateText = String(s.state ?? "").toUpperCase();

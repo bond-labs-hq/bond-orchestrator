@@ -296,17 +296,19 @@ export class JiraClient {
 
   /**
    * Search Jira issues by text query and/or project key. A query shaped like an issue
-   * key (PROJ-123) also searches keys: text ~ never matches the key itself.
+   * key (PROJ-123) also searches keys: text ~ never matches the key itself. `mine`
+   * keeps only the issues assigned to the credential's user.
    */
   async search(
     site: string,
     email: string,
     token: string,
-    opts: { q?: string; project?: string } = {}
+    opts: { q?: string; project?: string; mine?: boolean } = {}
   ): Promise<JiraIssueItem[]> {
     const normSite = normalizeJiraSite(site);
     const clauses: string[] = [];
 
+    if (opts.mine) clauses.push('assignee = currentUser()');
     if (opts.project?.trim()) {
       clauses.push(`project = "${jqlStringLiteral(opts.project.trim())}"`);
     }
@@ -317,7 +319,9 @@ export class JiraClient {
         : `text ~ "${jqlStringLiteral(q)}"`);
     }
 
-    const where = clauses.length > 0 ? clauses.join(' AND ') : 'statusCategory != Done';
+    // Without a text or a project, only the open ones (the whole site otherwise).
+    if (!opts.q?.trim() && !opts.project?.trim()) clauses.push('statusCategory != Done');
+    const where = clauses.join(' AND ');
     const jql = `${where} ORDER BY updated DESC`;
 
     const issues = await this.searchJql(site, email, token, jql, [

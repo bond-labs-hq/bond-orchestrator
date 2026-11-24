@@ -14,7 +14,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, layout, shared, setShared } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, theme, layout, shared, setShared } from "herdr";
 import { UI } from "./brand.js";
 
 const ICONS = "mods/bond-tabs";
@@ -106,7 +106,15 @@ export default class BondTabs extends View {
       const program =
         allPanes.find((p) => p.tab === c.id && p.program?.agent)?.program ??
         allPanes.find((p) => p.tab === c.id)?.program;
-      const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
+      // Unnamed (herdr shows its position, «1»): the agent and its terminal, as the pane
+      // header says it («gru · pi»), else the program.
+      const unnamed = c.named === false || /^tb\d+$/.test(c.name) || /^\d+$/.test(c.name);
+      const term = allPanes.find((p) => p.tab === c.id && p.program?.agent)?.terminal ?? allPanes.find((p) => p.tab === c.id)?.terminal ?? "";
+      const termName = String((terminals() ?? []).find((x) => x.address === term)?.name ?? "").trim();
+      const progName = program?.name ?? "Terminal";
+      const name = !unnamed ? c.name
+        : termName && termName !== progName && !/^t\d+$/.test(termName) && termName !== "agent"
+          ? `${termName} · ${progName}` : progName;
 
       return h_flex()
         .id(`tab-${c.id}`)

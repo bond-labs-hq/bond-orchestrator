@@ -275,6 +275,8 @@ export default class BondSettings extends View {
     this.ghLocal = null; // the host's gh session: { installed, login, ok }
     this.ghBusy = false;
     this.jira = null;
+    this.favorites = null; // ★ repos of the new-ticket dialog (GET /repos/favorites)
+    this.favBusy = false;
     this.jiraSite = InputState.new({ placeholder: "https://tu-organizacion.atlassian.net" });
     this.jiraEmail = InputState.new({ placeholder: "tu-email@empresa.com" });
     this.jiraToken = InputState.new({ placeholder: "API token de Jira Cloud (atlassian.com)" });
@@ -315,6 +317,7 @@ export default class BondSettings extends View {
         this.github = (await api("/settings/github")) ?? { configured: false };
         this.azureDevOps = (await api("/settings/azure-devops")) ?? { configured: false };
         this.jira = (await api("/settings/jira")) ?? { configured: false };
+        if (!this.favBusy) this.favorites = (await api("/repos/favorites"))?.favorites ?? [];
         if (this.jira?.configured) {
           if (!this.jiraSite.value()) this.jiraSite.set_value(this.jira.site ?? "");
           if (!this.jiraEmail.value()) this.jiraEmail.set_value(this.jira.email ?? "");
@@ -1241,12 +1244,52 @@ export default class BondSettings extends View {
         .child(row("API", apiUrl()))
         .child(row("Asistente", s ? (s.setup_done ? "terminado" : "sin terminar") : "—"))
         .child(row("Credenciales", "En el orquestador, 0600; llegan a cada run por stdin.")))
+      .child(this.favoritesBlock())
       .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
         this.view = "wizard";
         this.step = 1;
         this.error = null;
         cx.notify();
       })));
+  }
+
+  /** The ★ repos of the new-ticket dialog («Dónde»): listed here to remove them. */
+  favoritesBlock() {
+    const t = theme();
+    const favs = this.favorites ?? [];
+    const label = (url) => {
+      const az = /dev\.azure\.com\/([^/]+)\/([^/]+)\/_git\/([^/]+)/.exec(url);
+      if (az) return `${az[1]}/${decodeURIComponent(az[2])}/${decodeURIComponent(az[3])}`;
+      const gh = /github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/.exec(url);
+      return gh ? `${gh[1]}/${gh[2]}` : url;
+    };
+    const slug = (url) => url.replace(/[^A-Za-z0-9.-]/g, "_");
+    return v_flex().id("fav-repos").gap(6)
+      .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Repos favoritos"))
+      .child(favs.length === 0
+        ? this.note("Sin favoritos. Márcalos con ★ en «Dónde» al crear un ticket.")
+        : v_flex().gap(4).children(favs.map((url) => h_flex().id(`fav-${slug(url)}`).gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(UI.text.small).text_color(t.foreground).child(label(url)))
+          .child(div().id(`fav-del-${slug(url)}`).px(6).rounded(UI.radius).cursor_pointer().text_size(UI.text.small)
+            .text_color(t.muted).hover((st) => st.bg(t.hover)).child("✕")
+            .on_click((_e, cx) => this.removeFavorite(cx, url))))))
+      .when(favs.length > 0, (el) => el.child(this.note("Se marcan y desmarcan con ★ en el alta de ticket.")));
+  }
+
+  removeFavorite(cx, url) {
+    const next = (this.favorites ?? []).filter((u) => u !== url);
+    this.favorites = next;
+    this.favBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.favorites = (await api("/repos/favorites", { method: "PUT", body: { favorites: next } }))?.favorites ?? next;
+      } catch (e) {
+        this.error = `No se pudo quitar el favorito: ${String(e?.message ?? e)}`;
+      }
+      this.favBusy = false;
+      cx.notify();
+    });
   }
 
   goTo(cx, id) {

@@ -9,11 +9,19 @@
 // - Right: Search input ("Buscar ticket o rama..."), + Nuevo Ticket (primary), Theme switcher (sun icon), Settings (layout.toggle)
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
-import { run, theme, layout, window as win, shared, setShared, openOverlay } from "herdr";
-import { logo, UI, stateColor, isDark, settingsOverlay } from "./brand.js";
+import { run, theme, layout, window as win, shared, setShared, openOverlay, appHome, readTextFile, writeTextFile, settings, notify } from "herdr";
+import { logo, UI, stateColor, isDark, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { VERSION } from "./version.js";
 
 const ICONS = "mods/bond-titlebar";
+/** The counters of the title bar: column, singular, plural (the board's words). */
+const COUNT_CHIPS = [
+  ["ready", "listo", "listos"],
+  ["running", "en curso", "en curso"],
+  ["waiting", "en espera", "en espera"],
+  ["finished", "terminado", "terminados"],
+  ["error", "con error", "con error"],
+];
 // Costes fuera por defecto (decisión 2026-11-19); mismo flag que CONFIG.costs en
 // los mods de API — los mods no comparten carpeta, así que se duplica (como brand.js).
 // Cuando haya configuración en Ajustes, esto será ese valor.
@@ -21,6 +29,37 @@ const COSTS = false;
 const LOGO_H = 16; // isotype height
 
 // A control inside the draggable bar: its presses are its own, not the window's.
+/**
+ * Light/dark: the bond layout pairs bond-light and bond-dark ({light, dark}), so the theme
+ * follows the window's appearance; `app.theme` would only swap one half of the pair. The
+ * button flips `appearance` in herdr-app's settings.json (live), keeping the rest of it.
+ */
+export function nextAppearance(text, dark) {
+  let conf = {};
+  try {
+    conf = text ? JSON.parse(text) : {};
+  } catch {
+    return null; // a settings.json we can't read is not ours to rewrite
+  }
+  if (!conf || typeof conf !== "object" || Array.isArray(conf)) return null;
+  return JSON.stringify({ ...conf, appearance: dark ? "light" : "dark" }, null, 2) + "\n";
+}
+
+function toggleAppearance(cx, darkNow) {
+  const dark = typeof settings().dark === "boolean" ? settings().dark : darkNow;
+  const path = `${appHome()}/settings.json`;
+  cx.spawn(async () => {
+    try {
+      const text = await readTextFile(path);
+      const next = nextAppearance(text, dark);
+      if (next === null) throw new Error("settings.json no es JSON válido");
+      await writeTextFile(path, next, text);
+    } catch (e) {
+      notify({ title: "No se pudo cambiar el modo", body: String(e?.message ?? e), level: "error" });
+    }
+  });
+}
+
 function own(el) {
   return el
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -43,7 +82,7 @@ export default class BondTitlebar extends View {
   init(_props, cx) {
     const filter = shared(FILTER_KEY) ?? {};
     const initialSearch = String(filter.text ?? shared("bond.search") ?? "");
-    this.search = InputState.new({ value: initialSearch, placeholder: "Buscar ticket o rama..." });
+    this.search = InputState.new({ value: initialSearch, placeholder: "Buscar ticket o rama…" });
     this.search.on("change", (_e, cx) => {
       const val = this.search.value();
       setShared("bond.search", val);
@@ -88,7 +127,7 @@ export default class BondTitlebar extends View {
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => openOverlay(settingsOverlay()))
         .child(svg(`${ICONS}/settings.svg`).size(13))
-        .child("Settings"),
+        .child("Ajustes"),
     );
   }
 
@@ -124,23 +163,26 @@ export default class BondTitlebar extends View {
     const counts = stats?.counts ?? { ready: 0, running: 0, waiting: 0, finished: 0, error: 0 };
     const costText = `$${Number(stats?.cost ?? 0).toFixed(2)}`;
     const budgetText = `/ $${Number(stats?.budget ?? 0).toFixed(2)}`;
+    // One chip per state with its name (no bare dots): a click filters the board to that
+    // column (shared FILTER_KEY.column), a second click clears it. Error only when it has some.
+    const filter = shared(FILTER_KEY) ?? {};
     const countsBlock = hasStats
-      ? h_flex().gap(6).items_center()
-          .child(h_flex().items_center().gap(2)
-            .child(div().size(5).rounded(3).bg(stateColor(t, "ready")))
-            .child(div().text_color(counts.ready > 0 ? stateColor(t, "ready") : t.dim).child(String(counts.ready ?? 0))))
-          .child(h_flex().items_center().gap(2)
-            .child(div().size(5).rounded(3).bg(stateColor(t, "running")))
-            .child(div().text_color(counts.running > 0 ? stateColor(t, "running") : t.dim).child(String(counts.running ?? 0))))
-          .child(h_flex().items_center().gap(2)
-            .child(div().size(5).rounded(3).bg(stateColor(t, "waiting")))
-            .child(div().font_semibold().text_color(counts.waiting > 0 ? stateColor(t, "waiting") : t.dim).child(`${counts.waiting ?? 0} wait`)))
-          .child(h_flex().items_center().gap(2)
-            .child(div().size(5).rounded(3).bg(stateColor(t, "finished")))
-            .child(div().text_color(counts.finished > 0 ? stateColor(t, "finished") : t.dim).child(String(counts.finished ?? 0))))
-          .when(Boolean(counts.error), (el) => el.child(h_flex().items_center().gap(2)
-            .child(div().size(5).rounded(3).bg(stateColor(t, "error")))
-            .child(div().text_color(stateColor(t, "error")).child(String(counts.error ?? 0)))))
+      ? h_flex().gap(2).items_center()
+          .children(COUNT_CHIPS.filter(([id]) => id !== "error" || counts.error > 0).map(([id, one, many]) => {
+            const n = Number(counts[id] ?? 0);
+            const on = filter.column === id;
+            const color = stateColor(t, id);
+            return own(h_flex().id(`count-${id}`).h(20).px(6).gap(4).items_center().rounded(UI.radius).cursor_pointer()
+              .bg(on ? t.selected : t.raised).border_1().border_color(on ? color : t.raised)
+              .hover((s) => s.bg(t.hover))
+              .tooltip(on ? "Quitar el filtro" : `Ver solo ${many}`)
+              .on_click((_e, cx) => {
+                setShared(FILTER_KEY, { ...(shared(FILTER_KEY) ?? {}), column: on ? null : id });
+                cx.notify();
+              })
+              .child(div().size(6).rounded(3).flex_none().bg(n > 0 ? color : t.dim))
+              .child(div().text_color(n > 0 ? t.foreground : t.dim).child(`${n} ${n === 1 ? one : many}`)));
+          }))
       : div().px(2).text_color(t.dim).child("—");
 
     return h_flex().id("bond-titlebar").size_full().items_center().bg(t.chrome).px(10).gap(8)
@@ -163,7 +205,7 @@ export default class BondTitlebar extends View {
             h_flex().gap(3).items_center()
               .child(div().text_color(t.muted).child("Tablero:"))
               .child(hasStats
-                ? div().font_bold().font_family(UI.fontSans).text_color(t.foreground).child(`${totalTickets} tickets`)
+                ? div().font_bold().font_family(UI.fontSans).text_color(t.foreground).child(`${totalTickets} ${totalTickets === 1 ? "ticket" : "tickets"}`)
                 : div().font_bold().font_family(UI.fontSans).text_color(t.dim).child("—"))
           )
           .child(div().text_color(t.border).child("|"))
@@ -203,7 +245,7 @@ export default class BondTitlebar extends View {
                 .text_size(UI.text.small).font_family(UI.fontSans).font_semibold()
                 .cursor_pointer().hover((s) => s.opacity(0.85))
                 .on_click(() => {
-                  openOverlay({ mod: "bond-board", kind: "dialog", modal: true, width: 560, props: { view: "create" } });
+                  openOverlay(createOverlay());
                 })
                 .child("+ Nuevo Ticket")
             )
@@ -214,10 +256,9 @@ export default class BondTitlebar extends View {
               div().id("btn-theme-toggle").size(26).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
                 .flex().items_center().justify_center().cursor_pointer()
                 .hover((s) => s.bg(t.hover))
-                .on_click(() => {
-                  run("app.theme", { name: isDark(t) ? "bond-light" : "bond-dark" });
-                })
-                .child(svg(`${ICONS}/sun.svg`).size(14).text_color(t.bond_waiting ?? "#f59e0b"))
+                .tooltip(isDark(t) ? "Modo claro" : "Modo oscuro")
+                .on_click((_e, cx) => toggleAppearance(cx, isDark(t)))
+                .child(svg(`${ICONS}/sun.svg`).size(14).text_color(markColor(t, "sun")))
             )
           )
           // Settings button

@@ -4,6 +4,21 @@
 
 ### Novedades
 
+- **Alta de ticket en tres bloques (Qué · Dónde · Quién):** el diálogo «Nuevo ticket» se
+  rehace. *Qué*: el origen (issue de GitHub, issue de Jira o a mano) con sus issues
+  asignadas y su buscador; al elegir una se pliega y su texto queda como historia editable
+  (lo que lee el agente). *Dónde*: el repo se elige aparte, porque no tiene por qué ser el
+  de la issue (hay repos solo de issues); una lista con favoritos (★), recientes (↺), los
+  repos de la organización de Azure DevOps y la búsqueda de GitHub, filtrable por origen,
+  con la rama base por defecto de cada uno; una issue de GitHub precarga su repo, que se
+  puede cambiar. Ya no se elige «Un repo» o «Hub existente»: si el repo trae `hub.toml`,
+  el alta enseña «Tipo hub detectado» y el ticket va en modo hub (o, si se pide, como repo
+  normal). En Jira, el filtro «Asignadas a mí» (activo por defecto) se aplica también a la
+  búsqueda (`mine=1`, `assignee = currentUser()`). *Quién*: agente y modelo, y unas «Opciones» plegadas (bondificar, Docker
+  en el run, timeout, tope y motor del equipo) con su resumen a la vista. El pie resume el
+  ticket (repo, rama, agente) antes de crearlo. API nueva: `GET /api/v1/repos/suggest?q=`
+  y `GET/PUT /api/v1/repos/favorites`; los favoritos se quitan también desde
+  Ajustes → Avanzado.
 - **Jira Cloud como historia y credenciales para los agentes (plan bond-app-azure-jira P2):**
   los tickets pueden vincular issues de Jira Cloud (`https://<sitio>.atlassian.net/browse/KEY-123`)
   como historia de usuario del run, con rama `feat/jira-<sitio>-<key>`.

@@ -339,6 +339,14 @@ describe('JiraClient & adfToPlainText', () => {
       // Lowercase or malformed keys are not treated as keys.
       await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'proj-101' });
       assert.strictEqual(jbqls[2], 'text ~ "proj-101" ORDER BY updated DESC');
+
+      // «Asignadas a mí»: the same search, only the user's issues; with no text, the open ones.
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { q: 'login', mine: true });
+      assert.strictEqual(jbqls[3], 'assignee = currentUser() AND text ~ "login" ORDER BY updated DESC');
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', { mine: true });
+      assert.strictEqual(jbqls[4], 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC');
+      await client.search('https://s.atlassian.net', 'u@x.com', 'tok', {});
+      assert.strictEqual(jbqls[5], 'statusCategory != Done ORDER BY updated DESC');
     });
 
     it('search: follows nextPageToken/isLast up to the 200-issue cap (review F4)', async () => {

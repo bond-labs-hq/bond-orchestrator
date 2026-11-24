@@ -17,7 +17,7 @@
 //
 // Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge" | "approve"
 // | "create" | "pick", ... } when this mod is opened as a dialog or popup by the board.
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
 import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
@@ -28,7 +28,7 @@ import {
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard,
 } from "./model.js";
-import { stateColor, UI, settingsOverlay } from "./brand.js";
+import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 
 /** The Shell button's program: zsh when the run's container has it, else bash (login shells). */
 const SHELL_ARGV = ["sh", "-c", "if command -v zsh >/dev/null 2>&1; then exec zsh -l; else exec bash -l; fi"];
@@ -146,18 +146,25 @@ export default class BondBoard extends View {
       this.dockerTouched = false;
       this.devcontainerRepo = null; // "owner/repo" con devcontainer detectado
       this.devcontainerChecked = null; // último "owner/repo@base" consultado
+      // Dónde: el repo elegido es un hub (hub.toml) → el ticket va en modo hub, salvo que
+      // la persona pida tratarlo como un repo normal.
+      this.hubDetected = null; // URL del repo elegido cuando trae hub.toml
+      this.hubAsRepo = false;
       this.issuePanel = null;
       this.issues = null;
       this.issuesLoading = false;
       this.issuesError = null;
-      this.issueQuery = InputState.new({ placeholder: "filtrar por título…" });
+      this.issueQuery = InputState.new({ placeholder: "filtra tus issues, escribe owner/repo para ver las de un repo, o pega la URL de una issue" });
       this.issueQuery.on("change", (_e, cx) => cx.notify());
       this.jiraQuery = InputState.new({ placeholder: "buscar por texto o clave en Jira (KEY-123)…" });
       this.jiraQuery.on("change", (_e, cx) => cx.notify());
       this.jiraResults = null;
       this.jiraSearching = false;
+      // «Asignadas a mí»: on, the list is your open issues and «Buscar» stays within them;
+      // off, it searches the whole site (and with no text lists its open issues).
+      this.jiraMine = true;
       this.issueRepo = null;
-      this.repoQuery = InputState.new({ placeholder: "buscar repo…" });
+      this.repoQuery = InputState.new({ placeholder: "buscar repo en favoritos, recientes, GitHub y Azure Repos (o pega su URL)" });
       this.repoQuery.on("change", (_e, cx) => cx.notify());
       // P4: con un repo de GitHub completo (escrito o elegido con su issue) se mira si trae
       // devcontainer; checkDevcontainer no repite la misma consulta.
@@ -170,6 +177,24 @@ export default class BondBoard extends View {
       this.repoResults = [];
       this.reposLoading = false;
       this.reposError = null;
+      // Alta en tres bloques (Qué · Dónde · Quién; decisión 2026-11-24): la historia se ve y
+      // se edita; el repo se elige aparte de la issue, con favoritos, recientes, GitHub y Azure.
+      this.source = "github"; // github | jira | manual
+      this.choosing = true; // la lista de issues abierta (al elegir una se pliega)
+      this.story = TextareaState.new({ placeholder: "qué tiene que hacer el agente: lo lee como primer mensaje" });
+      this.story.set_rows(4);
+      this.repoSel = null; // { url, label, host, base? } del bloque Dónde
+      this.repoChoosing = true;
+      this.repoFilter = "todos"; // todos | recientes | github | azure
+      this.repoSuggest = null;
+      this.repoSuggestLoading = false;
+      this.repoSuggestErrors = {};
+      this.repoSuggestFor = null;
+      this.listRepos = []; // «Varios (hub)»: { url, label }
+      this.optionsOpen = false;
+      this.repoQuery.on("change", (_e, cx) => this.suggestReposSoon(cx));
+      this.loadPool(cx);
+      this.suggestRepos(cx, "");
       this.fields.title.focus();
       return;
     }
@@ -395,14 +420,18 @@ export default class BondBoard extends View {
         modelVal = v("model") || null;
       }
     }
+    // Dónde: the chosen repo (or the typed URL) and the chips of «Varios (hub)».
+    const repoUrl = this.repoSel?.url ?? v("repo");
+    const reposText = this.listRepos.map((r) => r.url).join("\n");
+    const storyText = String(this.story.value() ?? "");
     const check = validateNewTicket({
-      title: v("title"), issue: v("issue"), mode: this.mode, repo: v("repo"), repos: v("repos"), hub: v("hub"),
+      title: v("title"), issue: v("issue"), mode: this.mode, repo: repoUrl, repos: reposText, hub: v("hub"),
       base: v("base"), model: modelVal, agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
       // Desmarcado con issue que trae cuerpo = story "" explícita (el agente arranca sin
       // historia); sin issue o sin cuerpo = undefined (comportamiento heredado).
-      story: this.pickedIssue && String(this.pickedIssue.body ?? "").trim()
-        ? (this.carryBody ? String(this.pickedIssue.body ?? "") : "")
-        : undefined,
+      // The story is what the box holds: emptied on purpose with an issue = "" (the agent
+      // starts without it); nothing typed and no issue = undefined (legacy behaviour).
+      story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
       bondify: this.bondify,
       docker: this.docker,
     });
@@ -520,7 +549,7 @@ export default class BondBoard extends View {
   }
 
   openCreate() {
-    openOverlay({ mod: "bond-board", kind: "dialog", modal: true, width: 560, props: { view: "create" } });
+    openOverlay(createOverlay());
   }
 
   openPick(field, options) {
@@ -905,7 +934,7 @@ export default class BondBoard extends View {
   emptyColumnPlaceholder(colId) {
     const t = theme();
     const conf = {
-      ready: { icon: "📋", title: "Sin tareas pendientes", subtitle: "Crea un ticket o arrastra aquí" },
+      ready: { icon: "📋", title: "Sin tareas pendientes", subtitle: "Crea uno con «+ Nuevo ticket»" },
       running: { icon: "⚡", title: "Ningún run en proceso", subtitle: null },
       waiting: { icon: "⏳", title: "Sin tareas en espera", subtitle: null },
       finished: { icon: "✓", title: "Ninguna tarea finalizada hoy", subtitle: null },
@@ -1148,7 +1177,7 @@ export default class BondBoard extends View {
     return h_flex().id(id).flex_none().h(24).px(9).items_center().rounded(UI.radius).border_1()
       .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface)
       .text_size(12).text_color(on ? t.foreground : t.muted).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { action(); cx.notify(); })
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { action(cx); cx.notify(); })
       .child(label);
   }
 
@@ -1179,7 +1208,7 @@ export default class BondBoard extends View {
       this.loadPool(cx);
       // Sin consulta se muestran las asignadas: los resultados de una búsqueda anterior
       // taparían el refresco de assignedPool (la panel prioriza jiraResults).
-      if (String(this.jiraQuery.value() ?? "").trim()) this.searchJiraOn(cx);
+      if (String(this.jiraQuery.value() ?? "").trim() || !this.jiraMine) this.searchJiraOn(cx);
       else { this.jiraResults = null; cx.notify(); }
       return;
     }
@@ -1207,15 +1236,24 @@ export default class BondBoard extends View {
     });
   }
 
+  /** «Asignadas a mí» on/off: back to your list, or the site's search with the same text. */
+  toggleJiraMine(cx) {
+    this.jiraMine = !this.jiraMine;
+    this.jiraResults = null;
+    const term = String(this.jiraQuery.value() ?? "").trim();
+    if (term || !this.jiraMine) this.searchJiraOn(cx);
+    else { this.loadPool(cx); cx.notify(); }
+  }
+
   searchJiraOn(cx) {
     const term = String(this.jiraQuery.value() ?? "").trim();
-    if (!term || this.jiraSearching) return;
+    if ((!term && this.jiraMine) || this.jiraSearching) return;
     this.jiraSearching = true;
     this.reposError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const data = await searchJiraIssues(api, { q: term });
+        const data = await searchJiraIssues(api, { q: term, mine: this.jiraMine });
         this.jiraResults = Array.isArray(data?.issues) ? data.issues : [];
       } catch (e) {
         this.reposError = this.ghErrorText(e);
@@ -1349,7 +1387,7 @@ export default class BondBoard extends View {
   /** P4: asks the orchestrator whether the repo carries a devcontainer; pre-ticks Docker. */
   checkDevcontainer(cx) {
     const m = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(this.fields.repo.value() ?? "").trim());
-    if (!m || this.mode !== "repo") return;
+    if (!m || this.mode === "list") return;
     const base = String(this.fields.base?.value?.() ?? "").trim();
     const key = `${m[1]}/${m[2]}@${base}`;
     if (key === this.devcontainerChecked) return;
@@ -1361,12 +1399,23 @@ export default class BondBoard extends View {
         if (key !== this.devcontainerChecked) return;
         this.devcontainerRepo = res?.devcontainer ? `${m[1]}/${m[2]}` : null;
         if (res?.devcontainer && !this.dockerTouched) this.docker = true;
+        this.hubDetected = res?.hub ? (this.repoSel?.url ?? String(this.fields.repo.value() ?? "").trim()) : null;
+        this.applyHubMode();
         cx.notify();
       } catch {}
     });
   }
 
-  pickIssue(it) {
+  /** Hub detectado (y no tratado como repo): modo hub con ese repo; si no, un repo. */
+  applyHubMode() {
+    if (this.mode === "list") return;
+    const url = this.repoSel?.url ?? String(this.fields.repo.value() ?? "").trim();
+    const hub = Boolean(this.hubDetected) && this.hubDetected === url && !this.hubAsRepo;
+    this.mode = hub ? "hub" : "repo";
+    this.fields.hub.set_value(hub ? url : "");
+  }
+
+  pickIssue(it, cx) {
     this.pickedIssue = it;
     this.issuePanel = null;
     this.fields.issue.set_value(it.url ?? "");
@@ -1376,10 +1425,85 @@ export default class BondBoard extends View {
     if (it.key) {
       this.pickedIssue.body = title + (desc ? `\n\n${desc}` : "");
     }
-    if (this.mode === "repo" && it.owner && it.repo) {
-      this.fields.repo.set_value(`https://github.com/${it.owner}/${it.repo}`);
+    // Qué: the story box gets the issue's text (editable); the list folds to this issue.
+    this.story.set_value(String(this.pickedIssue.body ?? desc ?? ""));
+    this.choosing = false;
+    // Dónde: a GitHub issue only preloads its repo, and only when none is chosen yet.
+    if (it.owner && it.repo && !this.repoSel) {
+      this.selectRepo({ url: `https://github.com/${it.owner}/${it.repo}`, label: `${it.owner}/${it.repo}`, host: "github" });
+      if (cx) this.checkDevcontainer(cx);
     }
     this.errors = {};
+  }
+
+  // ---- Alta en tres bloques: Dónde (repos) ---------------------------------------------
+
+  /** Asks the orchestrator for repos (favorites, recent, Azure, GitHub) for the query. */
+  suggestRepos(cx, q) {
+    this.repoSuggestFor = q;
+    this.repoSuggestLoading = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api(`/repos/suggest?q=${encodeURIComponent(q)}`);
+        if (this.repoSuggestFor !== q) return;
+        this.repoSuggest = Array.isArray(res?.repos) ? res.repos : [];
+        this.repoSuggestErrors = res?.errors ?? {};
+      } catch (e) {
+        this.repoSuggestErrors = { api: String(e?.message ?? e) };
+      }
+      this.repoSuggestLoading = false;
+      cx.notify();
+    });
+  }
+
+  /** On typing: the shown list filters at once; the search (GitHub) waits a little. */
+  suggestReposSoon(cx) {
+    const asked = String(this.repoQuery.value() ?? "").trim();
+    cx.notify();
+    if (asked === this.repoSuggestFor) return;
+    cx.spawn(async (cx) => {
+      await cx.sleep(350);
+      if (String(this.repoQuery.value() ?? "").trim() !== asked) return;
+      this.suggestRepos(cx, asked);
+    });
+  }
+
+  selectRepo(r) {
+    if (this.mode === "list") {
+      if (r.host !== "github") {
+        this.errors = { ...this.errors, repos: "Un hub solo admite repos de GitHub" };
+        return;
+      }
+      if (!this.listRepos.some((x) => x.url === r.url)) this.listRepos = [...this.listRepos, { url: r.url, label: r.label }];
+      return;
+    }
+    this.repoSel = r;
+    this.repoChoosing = false;
+    // Otro repo: su detección empieza de cero (checkDevcontainer la repite).
+    this.hubDetected = null;
+    this.hubAsRepo = false;
+    this.devcontainerChecked = null;
+    this.devcontainerRepo = null;
+    this.applyHubMode();
+    this.fields.repo.set_value(r.url);
+    if (r.base) this.fields.base.set_value(r.base);
+    this.errors = { ...this.errors, repo: undefined };
+  }
+
+  /** ★: adds or removes the repo from the favorites (Ajustes keeps the list too). */
+  toggleFavorite(cx, r) {
+    const current = (this.repoSuggest ?? []).filter((x) => x.favorite).map((x) => x.url);
+    const next = r.favorite ? current.filter((u) => u !== r.url) : [...current, r.url];
+    cx.spawn(async (cx) => {
+      try {
+        await api("/repos/favorites", { method: "PUT", body: { favorites: next } });
+        this.suggestRepos(cx, String(this.repoQuery.value() ?? "").trim());
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        cx.notify();
+      }
+    });
   }
 
   useIssueUrl() {
@@ -1440,7 +1564,7 @@ export default class BondBoard extends View {
     return h_flex().id(id).h(26).px(8).gap(6).items_center()
       .rounded(UI.radius).text_size(12).font_family("JetBrains Mono").cursor_pointer()
       .text_color(t.foreground).hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => { this.pickIssue(it); cx.notify(); })
+      .on_click((_e, cx) => { this.pickIssue(it, cx); cx.notify(); })
       .child(div().w(12).text_center().text_color(it.ready ? t.accent : t.dim).child(it.ready ? "✓" : (it.key ? "●" : "#")))
       .child(div().w(it.key ? 75 : 46).text_color(t.dim).child(label))
       .child(div().flex_1().truncate().child(String(it.title ?? it.summary ?? "")))
@@ -1464,146 +1588,251 @@ export default class BondBoard extends View {
       }));
   }
 
-  renderCreate(p) {
+  // ---- Alta en tres bloques (Qué · Dónde · Quién; decisión 2026-11-24) -----------------
+
+  createBlock(n, title, hint, children, error) {
     const t = theme();
-    const e = this.errors ?? {};
-    const input = (k) => Input.new(this.fields[k]).h(30).px(9).rounded(UI.radius).border_1()
-      .border_color(e[k] ? t.blocked : t.input).bg(t.background).text_size(12.5);
-    const area = (k, h) => Textarea.new(this.fields[k]).h(h).p(8).rounded(UI.radius).border_1()
-      .border_color(e[k] ? t.blocked : t.input).bg(t.background).text_size(12);
-    const where = this.mode === "repo"
-      ? this.field("Repo de GitHub", input("repo"), e.repo)
-      : this.mode === "list"
-        ? this.field("Repos (se crea un hub con ellos)", area("repos", 70), e.repos)
-        : this.field("Hub existente", input("hub"), e.hub);
+    return v_flex().id(`create-block-${n}`).gap(8).px(14).py(11).rounded(UI.radiusLg).border_1()
+      .border_color(error ? t.blocked : t.border).bg(t.background)
+      .child(h_flex().gap(10).items_center()
+        .child(div().w(22).h(22).rounded(11).bg(t.accent).flex().items_center().justify_center()
+          .text_size(11).font_semibold().text_color(t.accent_foreground ?? t.background).child(String(n)))
+        .child(div().text_size(UI.text.title + 1).font_family(UI.fontSans).font_semibold().child(title))
+        .child(div().flex_1())
+        .when(Boolean(hint), (el) => el.child(div().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.dim).child(hint))))
+      .children(children)
+      .when(Boolean(error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(error)));
+  }
 
-    // Panel de búsqueda combinada: primero repos, luego las issues del repo elegido.
-    // Filtro «contiene»: cada palabra escrita debe aparecer (en cualquier orden); los
-    // separadores no importan — «bond app» encuentra «bond-app».
-    const lq = (s) => String(s ?? "").trim().toLowerCase();
+  hostBadge(host) {
+    const t = theme();
+    const azure = host === "azure";
+    return div().flex_none().px(6).h(18).rounded(4).flex().items_center()
+      .bg(azure ? "#0078d422" : "#8b5cf622").text_size(10).font_semibold()
+      .text_color(markColor(t, azure ? "azure" : "github")).child(azure ? "Azure" : "GitHub");
+  }
+
+  /** One issue of the «Qué» list (GitHub #n or Jira KEY), clickable. */
+  createIssueRow(it, picked = false) {
+    const t = theme();
+    const label = it.key ?? (it.number ? `#${it.number}` : "URL");
+    const where = it.key ? (it.project ?? "") : (it.owner && it.repo ? `${it.owner}/${it.repo}` : "");
+    return h_flex().id(it.key ? `iss-row-${it.key}` : `iss-row-${it.owner}-${it.repo}-${it.number}`)
+      .h(30).px(8).gap(10).items_center().rounded(UI.radius).cursor_pointer().min_w(0)
+      .bg(picked ? t.selected : t.background).border_1().border_color(picked ? t.accent : t.background)
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.pickIssue(it, cx); cx.notify(); })
+      .child(div().w(it.key ? 72 : 50).flex_none().text_size(12).font_semibold().text_color(t.accent).child(label))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_family(UI.fontSans).child(String(it.title ?? it.summary ?? it.url ?? "")))
+      .when(Boolean(where), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(where)))
+      .when(Boolean(it.status), (el) => el.child(div().flex_none().px(6).h(18).rounded(4).flex().items_center().border_1().border_color(t.border)
+        .text_size(10).text_color(t.muted).child(String(it.status))))
+      .when(Boolean(it.ready), (el) => el.child(div().flex_none().text_size(UI.text.tiny).text_color(t.accent).child("ready")));
+  }
+
+  /** One repo of the «Dónde» list: ★ toggles the favorite, the row picks it. */
+  createRepoRow(r, picked = false) {
+    const t = theme();
+    return h_flex().id(`repo-row-${slug(r.url)}`).h(30).px(8).gap(10).items_center().rounded(UI.radius).cursor_pointer().min_w(0)
+      .bg(picked ? t.selected : t.background).border_1().border_color(picked ? t.accent : t.background)
+      .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.selectRepo(r); this.checkDevcontainer(cx); cx.notify(); })
+      .child(div().id(`repo-fav-${slug(r.url)}`).w(16).flex_none().text_size(13).cursor_pointer()
+        .text_color(r.favorite ? markColor(t, "star") : t.dim).tooltip(r.favorite ? "Quitar de favoritos" : "Añadir a favoritos")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.toggleFavorite(cx, r); })
+        .child(r.favorite ? "★" : r.recent ? "↺" : "☆"))
+      .child(this.hostBadge(r.host))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(String(r.label ?? r.url)))
+      .when(Boolean(r.base), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(r.base)));
+  }
+
+  createWhat() {
+    const t = theme();
+    const lq = (s) => String(s ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
     const has = (text, words) => words.every((w) => String(text).toLowerCase().includes(w));
-    const rq = lq(this.repoQuery.value()).split(/\s+/).filter(Boolean);
-    const iq = lq(this.issueQuery.value()).split(/\s+/).filter(Boolean);
-    const repos = this.issueRepoChoices().filter((g) => has(g.key, rq));
-    const shown = (this.issues ?? [])
-      .filter((it) => `${it.owner}/${it.repo}` === this.issueRepo)
-      .filter((it) => has(`${it.title} #${it.number}`, iq));
-    const withStatus = (el, loading, error, loadingText, tag) => el
-      .when(Boolean(loading), (x) => x.child(div().px(6).py(2).text_size(UI.text.small).text_color(t.dim).child(String(loadingText))))
-      .when(Boolean(error), (x) => x.child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(String(error)))
-        .when(String(error).includes("Ajustes"), (y) => y.child(this.button(`iss-open-settings-${tag}`, "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: this.issueProvider === "jira" ? "jira" : "agents" })))))));
-    const urlRow = h_flex().gap(6).items_center()
-      .child(div().flex_1().child(Input.new(this.fields.issue).h(26).px(8).rounded(UI.radius).border_1()
-        .border_color(e.issue ? t.blocked : t.input).bg(t.background).text_size(11)))
-      .child(this.button("iss-use-url", "Usar URL", "plain", () => this.useIssueUrl()));
-    let panel = null;
-    if (this.issuePanel === "repos") {
-      panel = withStatus(v_flex().id("iss-repos-panel").gap(6).p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-        .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().child(Input.new(this.repoQuery).h(26).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-          .child(this.button("iss-repo-go", this.reposLoading ? "Buscando…" : "Buscar", "plain", (cx) => this.searchReposOn(cx))))
-        .child(v_flex().max_h(170).overflow_y_scrollbar().gap(1)
-          .when(!this.reposLoading && !this.poolLoading && !this.reposError && repos.length === 0, (el) => el.child(
-            div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(rq.length ? "Ningún repo coincide; pulsa Buscar para mirar en GitHub" : "No tienes issues asignadas abiertas")))
-          .children(repos.map((g) => this.repoRow(g))))
-        .child(urlRow),
-        this.reposLoading || this.poolLoading, this.reposError,
-        this.reposLoading ? "Buscando repositorios en GitHub…" : "Buscando tus issues asignadas…", "repos");
-    } else if (this.issuePanel === "issues") {
-      panel = withStatus(v_flex().id("iss-issues-panel").gap(6).p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-        .child(h_flex().gap(6).items_center()
-          .child(this.button("iss-back-repos", "←", "plain", () => { this.issuePanel = "repos"; }))
-          .child(div().text_size(12).font_medium().child(String(this.issueRepo ?? "")))
-          .child(div().flex_1())
-          .child(div().w(220).child(Input.new(this.issueQuery).h(26).px(8).rounded(UI.radius).border_1()
-            .border_color(t.input).bg(t.background).text_size(12))))
-        .child(v_flex().max_h(170).overflow_y_scrollbar().gap(1)
-          .when(!this.issuesLoading && !this.issuesError && shown.length === 0, (el) => el.child(
-            div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(iq.length ? "Ninguna issue coincide" : "Sin issues abiertas en este repo")))
-          .children(shown.map((it) => this.issueRow(it))))
-        .child(urlRow),
-        this.issuesLoading, this.issuesError, "Buscando issues del repo…", "issues");
-    } else if (this.issuePanel === "jira") {
-      const jq = lq(this.jiraQuery.value()).split(/\s+/).filter(Boolean);
-      const jiraIssues = this.jiraResults ?? this.assignedPool ?? [];
-      const shownJira = jiraIssues.filter((it) => has(`${it.key} ${it.title || it.summary}`, jq));
-      panel = withStatus(v_flex().id("iss-jira-panel").gap(6).p(8).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-        .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().child(Input.new(this.jiraQuery).h(26).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-          .child(this.button("iss-jira-go", this.jiraSearching ? "Buscando…" : "Buscar", "plain", (cx) => this.searchJiraOn(cx))))
-        .child(v_flex().max_h(170).overflow_y_scrollbar().gap(1)
-          .when(!this.jiraSearching && !this.poolLoading && !this.reposError && shownJira.length === 0, (el) => el.child(
-            div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(jq.length ? "Ninguna issue de Jira coincide" : "No tienes issues asignadas abiertas en Jira")))
-          .children(shownJira.map((it) => this.issueRow(it))))
-        .child(urlRow),
-        this.jiraSearching || this.poolLoading, this.reposError,
-        this.jiraSearching ? "Buscando issues en Jira Cloud…" : "Buscando tus issues asignadas en Jira…", "jira");
-    }
-    const badge = this.pickedIssue ? (() => {
-      const id = issueTicketId(this.pickedIssue);
-      const text = this.pickedIssue.manual
-        ? `issue enlazada → ${this.pickedIssue.url}`
-        : `issue enlazada → ${id ?? this.pickedIssue.url}${id ? ` · rama feat/${id}` : ""} · ${String(this.pickedIssue.title ?? "")}`;
-      return div().id("iss-picked").px(8).py(5).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-        .text_size(UI.text.tiny).text_color(t.muted).child(text);
-    })() : null;
-
-    // El panel va justo debajo de la fila de Buscar, no al pie del diálogo.
-    const body = [
-      this.field("Título", input("title"), e.title),
-      this.field("Historia de usuario (issue)", h_flex().gap(6).flex_wrap().items_center()
-        .child(this.choice("iss-provider-github", "GitHub", this.issueProvider === "github", () => {
-          if (this.issueProvider !== "github") {
-            this.issueProvider = "github";
-            resetIssueProviderState(this);
-          }
-        }))
-        .child(this.choice("iss-provider-jira", "Jira", this.issueProvider === "jira", () => {
-          if (this.issueProvider !== "jira") {
-            this.issueProvider = "jira";
-            resetIssueProviderState(this);
-          }
-        }))
-        .child(this.button("iss-search", (this.issuesLoading || this.jiraSearching || this.poolLoading) ? "Buscando…" : "Buscar", "plain", (cx) => this.searchIssues(cx)))
-        .when(Boolean(this.pickedIssue), (el) => el.child(this.button("iss-clear", "quitar", "plain", () => this.clearIssue()))), e.issue),
-    ];
-    if (badge) body.push(badge);
-    if (panel) body.push(panel);
-    if (this.pickedIssue && String(this.pickedIssue.body ?? "").trim()) {
-      const row = this.issueBodyRow();
-      if (row) body.push(row);
-    }
-    body.push(this.bondifyRow());
-    body.push(this.dockerRow());
-    body.push(
-      this.field("Dónde trabaja", h_flex().gap(6).flex_wrap()
-        .children(TICKET_MODES.map((m) => this.choice(`mode-${m.id}`, m.label, this.mode === m.id, () => { this.mode = m.id; }))), null),
-      where,
-      h_flex().gap(10)
-        .child(div().flex_1().child(this.field(this.mode === "hub" ? "Rama base del hub" : "Rama base", input("base"), e.base)))
-        .when(CONFIG.costs, (el) => el.child(div().w(90).child(this.field("Tope USD", input("budget"), e.budget))))
-        .child(div().w(90).child(this.field("Timeout min", input("timeout"), e.timeout))),
-      this.field("Agente", h_flex().gap(6).flex_wrap()
-        .children(AGENTS.map((a) => this.choice(`agent-${a}`, a, this.agent === a, () => { this.agent = a; }))), e.agent),
-    );
-    if (this.agent === "pi") {
-      const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
-      if (models.length > 0) {
-        body.push(this.field("Modelo", this.renderModelSelector(models), e.model));
+    const src = (id, label) => this.choice(`src-${id}`, label, this.source === id, () => {
+      if (this.source === id) return;
+      this.source = id;
+      this.issueProvider = id === "jira" ? "jira" : "github";
+      resetIssueProviderState(this);
+      this.choosing = true;
+      this.pickedIssue = null;
+      this.fields.issue.set_value("");
+    });
+    const rows = [h_flex().gap(6).child(src("github", "GitHub")).child(src("jira", "Jira")).child(src("manual", "Escribirla yo"))];
+    if (this.source !== "manual") {
+      if (this.pickedIssue && !this.choosing) {
+        rows.push(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).child(this.createIssueRow(this.pickedIssue, true)))
+          .child(this.button("iss-change", "Cambiar", "plain", () => { this.choosing = true; })));
       } else {
-        body.push(this.field("Modelo", input("model"), e.model));
+        const jira = this.source === "jira";
+        const q = String((jira ? this.jiraQuery : this.issueQuery).value() ?? "").trim();
+        const words = lq(q);
+        const repoKey = !jira && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(q) ? q : null;
+        const looksUrl = /^https:\/\//.test(q);
+        let list = jira ? (this.jiraResults ?? this.assignedPool ?? []) : (this.issuePanel === "issues" ? (this.issues ?? []) : (this.assignedPool ?? []));
+        if (!(jira && this.jiraResults) && !repoKey && !looksUrl) list = list.filter((it) => has(`${it.key ?? `#${it.number}`} ${it.title ?? it.summary ?? ""} ${it.owner ?? ""}/${it.repo ?? ""}`, words));
+        const loading = this.poolLoading || this.jiraSearching || this.issuesLoading;
+        rows.push(h_flex().gap(6).items_center()
+          .child(div().flex_1().child(Input.new(jira ? this.jiraQuery : this.issueQuery).h(28).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .when(jira, (el) => el
+            .child(this.choice("iss-jira-mine", this.jiraMine ? "✓ Asignadas a mí" : "Asignadas a mí", this.jiraMine, (cx) => this.toggleJiraMine(cx)))
+            .child(this.button("iss-jira-go", this.jiraSearching ? "Buscando…" : "Buscar", "plain", (cx) => this.searchJiraOn(cx))))
+          .when(Boolean(repoKey), (el) => el.child(this.button("iss-repo-go", `Issues de ${repoKey}`, "plain", (cx) => this.pickRepo(repoKey, cx))))
+          .when(looksUrl, (el) => el.child(this.button("iss-use-url", "Usar URL", "plain", () => { this.fields.issue.set_value(q); this.useIssueUrl(); this.choosing = false; }))));
+        rows.push(v_flex().id("iss-list").max_h(150).overflow_y_scrollbar().gap(1)
+          .when(loading, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(jira ? "Buscando en Jira…" : "Buscando en GitHub…")))
+          .when(Boolean(this.reposError || this.issuesError), (el) => el.child(h_flex().gap(8).items_center()
+            .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(String(this.reposError || this.issuesError)))
+            .child(this.button("iss-open-settings", "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: jira ? "jira" : "github" }))))))
+          .when(!loading && !this.reposError && list.length === 0, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim)
+            .child(jira ? (this.jiraMine ? "Sin issues asignadas a ti: busca por texto o clave (VEL-123), o quita «Asignadas a mí»" : "Sin issues: busca por texto o clave (VEL-123)") : "Sin issues asignadas: escribe owner/repo o pega la URL de una issue")))
+          .children(list.slice(0, 40).map((it) => this.createIssueRow(it))));
       }
     }
-    if (this.mode !== "repo") {
-      body.push(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
-        .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null));
+    const e = this.errors ?? {};
+    rows.push(h_flex().gap(10).items_start()
+      .child(v_flex().flex_1().gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Título"))
+        .child(Input.new(this.fields.title).h(30).px(9).rounded(UI.radius).border_1().border_color(e.title ? t.blocked : t.input).bg(t.background).text_size(12.5))
+        .when(Boolean(e.title), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(e.title)))));
+    rows.push(v_flex().gap(3)
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(UI.text.small).font_medium().text_color(t.muted).child("Historia (lo que lee el agente; editable)"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child(this.pickedIssue ? `desde ${this.pickedIssue.key ?? (this.pickedIssue.number ? `#${this.pickedIssue.number}` : "la issue")}` : "escrita a mano")))
+      .child(Textarea.new(this.story).h(80).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)));
+    return this.createBlock(1, "Qué", "de dónde sale la historia", rows, e.issue);
+  }
+
+  createWhere() {
+    const t = theme();
+    const e = this.errors ?? {};
+    // Un repo o un hub: se elige igual; si trae hub.toml, el alta lo detecta y pasa a modo hub.
+    const rows = [];
+    {
+      if (this.mode === "list" && this.listRepos.length) {
+        rows.push(h_flex().gap(6).flex_wrap().children(this.listRepos.map((r) => h_flex().id(`list-chip-${slug(r.url)}`).h(24).pl(8).pr(4).gap(6).items_center()
+          .rounded(UI.radius).bg(t.selected).border_1().border_color(t.accent).text_size(12)
+          .child(r.label)
+          .child(div().id(`list-chip-x-${slug(r.url)}`).px(3).cursor_pointer().text_color(t.dim).on_click((_e, cx) => { this.listRepos = this.listRepos.filter((x) => x.url !== r.url); cx.notify(); }).child("✕")))));
+      }
+      if (this.mode !== "list" && this.repoSel && !this.repoChoosing) {
+        const fav = (this.repoSuggest ?? []).find((x) => x.url === this.repoSel.url);
+        rows.push(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).child(this.createRepoRow({ ...this.repoSel, favorite: Boolean(fav?.favorite), recent: Boolean(fav?.recent) }, true)))
+          .child(this.button("repo-change", "Cambiar", "plain", () => { this.repoChoosing = true; })));
+        if (this.hubDetected && this.hubDetected === this.repoSel.url) {
+          const asHub = this.mode === "hub";
+          rows.push(h_flex().id("repo-hub-detected").gap(10).items_center().px(10).py(7).rounded(UI.radius)
+            .bg(asHub ? t.selected : t.raised).border_1().border_color(asHub ? t.accent : t.border)
+            .child(v_flex().flex_1().min_w(0).gap(2)
+              .child(div().text_size(12).font_semibold().text_color(asHub ? t.accent : t.foreground).child(asHub ? "⬡ Tipo hub detectado" : "⬡ Hub detectado, tratado como repo normal"))
+              .child(div().text_size(UI.text.small).text_color(t.dim).child(asHub
+                ? "Trae hub.toml: el ticket trabaja en los repos del hub, un agente por repo (motor en «Opciones»)."
+                : "Trae hub.toml, pero el ticket trabaja solo en este repo.")))
+            .child(this.choice("repo-hub-toggle", asHub ? "Tratarlo como repo normal" : "Usarlo como hub", false, () => {
+              this.hubAsRepo = asHub;
+              this.applyHubMode();
+            })));
+        }
+      } else {
+        const q = String(this.repoQuery.value() ?? "").trim();
+        const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+        const filters = [["todos", "Todos"], ["recientes", "★ Recientes"], ["github", "GitHub"], ["azure", "Azure"]];
+        let list = (this.repoSuggest ?? []).filter((r) => this.repoFilter === "todos"
+          || (this.repoFilter === "recientes" ? r.favorite || r.recent : r.host === this.repoFilter));
+        if (!/^https:\/\//.test(q)) list = list.filter((r) => words.every((w) => `${r.label} ${r.url}`.toLowerCase().includes(w)));
+        if (this.mode === "list") list = list.filter((r) => r.host === "github");
+        const pasted = /^https:\/\/(github\.com|dev\.azure\.com|[A-Za-z0-9_.-]+\.visualstudio\.com)\//.test(q) && !list.some((r) => r.url === q);
+        rows.push(h_flex().gap(6).items_center()
+          .child(div().flex_1().child(Input.new(this.repoQuery).h(28).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .child(h_flex().gap(4).children(filters.map(([id, label]) => this.choice(`rf-${id}`, label, this.repoFilter === id, () => { this.repoFilter = id; })))));
+        const errs = Object.entries(this.repoSuggestErrors ?? {}).map(([k, v]) => `${k === "azure" ? "Azure" : k === "github" ? "GitHub" : "API"}: ${v}`);
+        rows.push(v_flex().id("repo-list").max_h(160).overflow_y_scrollbar().gap(1)
+          .when(pasted, (el) => el.child(this.createRepoRow({ url: q, label: q, host: /github\.com/.test(q) ? "github" : "azure" })))
+          .when(this.repoSuggestLoading && !(this.repoSuggest ?? []).length, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child("Buscando repos…")))
+          .when(errs.length > 0, (el) => el.child(div().px(6).py(2).text_size(UI.text.small).text_color(t.blocked).child(errs.join(" · "))))
+          .when(!this.repoSuggestLoading && list.length === 0 && !pasted, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim)
+            .child(q ? "Ningún repo coincide: prueba otro nombre o pega su URL" : "Sin favoritos ni recientes todavía: busca un repo o pega su URL")))
+          .children(list.slice(0, 40).map((r) => this.createRepoRow(r))));
+        if (this.mode === "list") rows.push(div().text_size(UI.text.small).text_color(t.dim).child("Un hub solo admite repos de GitHub; elige dos o más."));
+      }
     }
-    body.push(div().text_size(UI.text.small).text_color(t.dim).child("El ticket queda en Ready: no arranca hasta que lo lances (D4)."));
-    return this.renderDialog("Nuevo ticket", body, [
-      this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
-      this.button("dlg-create", this.busy ? "Creando…" : "Crear ticket", "primary", (cx) => this.create(cx)),
-    ]);
+    rows.push(h_flex().gap(10).items_center()
+      .child(v_flex().w(220).gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(this.mode === "hub" ? "Rama base del hub" : "Rama base"))
+        .child(Input.new(this.fields.base).h(30).px(9).rounded(UI.radius).border_1().border_color(e.base ? t.blocked : t.input).bg(t.background).text_size(12.5)))
+      .when(Boolean(this.devcontainerRepo), (el) => el.child(div().flex_1().pt(16).text_size(UI.text.small).font_family(UI.fontSans).text_color(t.accent)
+        .child("Este repo trae devcontainer: «Docker en el run» queda marcado."))));
+    return this.createBlock(2, "Dónde", "el repo no tiene por qué ser el de la issue", rows, e.repo || e.repos || e.hub || e.base);
+  }
+
+  createWho() {
+    const t = theme();
+    const e = this.errors ?? {};
+    const icons = { pi: ["icons/pi.svg", true], claude: ["icons/claude.svg", false], codex: ["icons/codex.svg", false], copilot: ["icons/copilot.svg", true], agy: ["icons/antigravity.svg", false] };
+    const agentChip = (a) => {
+      const on = this.agent === a;
+      const ic = icons[a];
+      return h_flex().id(`agent-${a}`).flex_none().h(26).px(10).gap(6).items_center().rounded(UI.radius).border_1()
+        .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface).text_size(12).text_color(on ? t.foreground : t.muted)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.agent = a; cx.notify(); })
+        .when(Boolean(ic), (el) => el.child(ic[1] ? svg(ic[0]).size(13).text_color(t.foreground) : image(ic[0]).w(13).h(13)))
+        .child(a);
+    };
+    const rows = [h_flex().gap(6).flex_wrap().children(AGENTS.map(agentChip))];
+    if (this.agent === "pi") {
+      const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
+      rows.push(this.field("Modelo", models.length > 0 ? this.renderModelSelector(models)
+        : Input.new(this.fields.model).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12.5), e.model));
+    }
+    const summary = [`bondificar ${this.bondify ? "sí" : "no"}`, `Docker ${this.docker ? "sí" : "no"}`, `timeout ${String(this.fields.timeout.value() ?? "")} min`];
+    rows.push(h_flex().id("opts-toggle").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.optionsOpen = !this.optionsOpen; cx.notify(); })
+      .child(div().text_size(12).text_color(t.muted).child(this.optionsOpen ? "▾ Opciones" : "▸ Opciones"))
+      .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
+    if (this.optionsOpen) {
+      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow())
+        .child(h_flex().gap(10)
+          .child(div().w(110).child(this.field("Timeout min", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
+          .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field("Tope USD", Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))
+        .when(this.mode !== "repo", (el) => el.child(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
+          .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null)));
+      rows.push(box);
+    }
+    return this.createBlock(3, "Quién", null, rows, e.agent || (!this.optionsOpen ? e.timeout || e.budget : null));
+  }
+
+  createSummary() {
+    const t = theme();
+    const it = this.pickedIssue;
+    const what = it ? (it.key ?? (it.number ? `#${it.number}` : "issue")) : this.source === "manual" ? "historia a mano" : "sin issue";
+    const where = this.mode === "hub" ? (this.repoSel?.label ? `${this.repoSel.label} (hub)` : String(this.fields.hub.value() ?? "") || "hub sin elegir")
+      : this.mode === "list" ? (this.listRepos.length ? `${this.listRepos.length} repos (hub)` : "repos sin elegir")
+        : this.repoSel?.label ?? (String(this.fields.repo.value() ?? "") || "repo sin elegir");
+    const id = it ? issueTicketId(it) : null;
+    return h_flex().id("create-summary").gap(8).items_center().px(14).py(9).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).text_size(12).min_w(0)
+      .child(div().flex_none().text_color(t.accent).font_semibold().child(what))
+      .child(div().flex_none().text_color(t.dim).child("→"))
+      .when(this.mode !== "list" && Boolean(this.repoSel), (el) => el.child(this.hostBadge(this.repoSel.host)))
+      .child(div().flex_none().child(where))
+      .child(div().flex_none().text_color(t.dim).child("·"))
+      .child(div().flex_none().child(this.agent))
+      .when(Boolean(id), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`rama feat/${id}`)));
+  }
+
+  renderCreate(p) {
+    const t = theme();
+    return v_flex().id("bond-dialog").track_focus(this.handle).on_key_down((ev, cx) => this.key(ev, cx))
+      .size_full().bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(h_flex().h(46).flex_none().px(16).items_center().border_b_1().border_color(t.border)
+        .child(div().flex_1().text_size(UI.text.title + 2).font_family(UI.fontSans).font_semibold().child("Nuevo ticket"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
+      .child(v_flex().id("create-body").flex_1().min_h(0).px(16).py(12).gap(10).overflow_y_scrollbar()
+        .child(this.createWhat()).child(this.createWhere()).child(this.createWho()))
+      .child(v_flex().flex_none().gap(8).px(16).py(12).border_t_1().border_color(t.border)
+        .child(this.createSummary())
+        .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().text_size(UI.text.small).text_color(t.dim).child("El ticket queda en Ready: no arranca hasta que lo lances."))
+          .child(this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)))
+          .child(this.button("dlg-create", this.busy ? "Creando…" : "Crear ticket", "primary", (cx) => this.create(cx)))));
   }
 
   renderPick(p) {

@@ -113,6 +113,24 @@ export class AzureDevOpsClient {
     throw new AzureDevOpsApiError(`Azure DevOps refused the pull request: ${message}`, created.status);
   }
 
+  /**
+   * The organization's repositories (all projects the PAT sees), for the new-ticket repo
+   * search: canonical clone URL, «org / project / repo» and the default branch.
+   */
+  async listRepositories(pat: string, orgUrl: string): Promise<Array<{ url: string; project: string; name: string; default_branch?: string }>> {
+    const res = await this.call(pat, 'GET', `${orgUrl}/_apis/git/repositories?${API}`);
+    if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps repositories: HTTP ${res.status}`, res.status);
+    const rows = (res.data as { value?: Array<{ name?: string; isDisabled?: boolean; defaultBranch?: string; project?: { name?: string } }> } | null)?.value ?? [];
+    const out: Array<{ url: string; project: string; name: string; default_branch?: string }> = [];
+    for (const r of rows) {
+      if (!r?.name || !r.project?.name || r.isDisabled) continue;
+      const url = `${orgUrl}/${encodeURIComponent(r.project.name)}/_git/${encodeURIComponent(r.name)}`;
+      const branch = typeof r.defaultBranch === 'string' ? r.defaultBranch.replace(/^refs\/heads\//, '') : undefined;
+      out.push({ url, project: r.project.name, name: r.name, ...(branch ? { default_branch: branch } : {}) });
+    }
+    return out.sort((a, b) => `${a.project}/${a.name}`.localeCompare(`${b.project}/${b.name}`));
+  }
+
   private async branchSha(pat: string, ref: AzureRepoRef, branch: string): Promise<string | null> {
     const res = await this.call(pat, 'GET', this.repoApi(ref, `/refs?filter=${encodeURIComponent(`heads/${branch}`)}&${API}`));
     if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps refs: HTTP ${res.status}`, res.status);

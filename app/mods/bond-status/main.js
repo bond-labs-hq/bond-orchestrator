@@ -1,12 +1,14 @@
 // bond-status: the bond layout's status bar (P6 criterion 4). At a glance: whether the
-// orchestrator's API answers, the GitHub credential (D20), herdr-app's and hc's versions
-// against the minimums bond-app is tested with, and how many runs are active. Clicking the
-// API or GitHub item opens the Ajustes panel (layout.show of the `settings` node).
-// It only reads: GET /health (no token), /settings/github and /runs, every 5 s. A token
-// problem (no token file, a rotated token: 401) is told apart from the API being down.
+// orchestrator's API answers, the GitHub credential (D20), Azure DevOps and Jira when they
+// are configured, herdr-app's and hc's versions against the minimums bond-app is tested
+// with (and a newer herdr-app waiting for a restart), and how many runs are active.
+// Clicking the API, GitHub, Azure or Jira item opens its section of Ajustes.
+// It only reads: GET /health (no token), /settings/{github,azure-devops,jira} and /runs,
+// every 5 s. A token problem (no token file, a rotated token: 401) is told apart from the
+// API being down.
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, updates, openOverlay } from "herdr";
+import { theme, updates, openOverlay, run, exec, checking } from "herdr";
 import { api, health } from "./api.js";
 import { UI, settingsOverlay } from "./brand.js";
 import { statusSummary, compareVersions, MIN_HERDR_APP, MIN_HC, POLL_MS } from "./model.js";
@@ -14,6 +16,16 @@ import { statusSummary, compareVersions, MIN_HERDR_APP, MIN_HC, POLL_MS } from "
 export default class BondStatus extends View {
   init(_props, cx) {
     this.state = { api: null, github: null, runs: null }; // null: not known yet
+    this.appInstalled = null; // herdr-app on disk, when newer than the running window
+    if (!checking()) {
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec("herdr-app", ["--version"], { on: null, timeout: 5000 });
+          this.appInstalled = /(\d+\.\d+\.\d+)/.exec(String(r?.stdout ?? ""))?.[1] ?? null;
+          cx.notify();
+        } catch {}
+      });
+    }
     this.refresh(cx);
     cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
   }
@@ -27,9 +39,14 @@ export default class BondStatus extends View {
         await health();
         next.api = { ok: true };
         try {
-          const [github, runs] = await Promise.all([api("/settings/github"), api("/runs")]);
+          const [github, runs, azure, jira] = await Promise.all([
+            api("/settings/github"), api("/runs"),
+            api("/settings/azure-devops").catch(() => null), api("/settings/jira").catch(() => null),
+          ]);
           next.github = github ?? { configured: false };
           next.runs = runs ?? [];
+          next.azure = azure;
+          next.jira = jira;
         } catch (e) {
           next.error = String(e?.message ?? e);
         }
@@ -59,7 +76,7 @@ export default class BondStatus extends View {
   render() {
     const t = theme();
     const u = updates();
-    const s = statusSummary(this.state, { app: u?.app?.version ?? null, core: u?.core?.version ?? null });
+    const s = statusSummary(this.state, { app: u?.app?.version ?? null, core: u?.core?.version ?? null, appReady: u?.app?.ready ?? null, appInstalled: this.appInstalled });
     const tone = { ok: t.working, warn: t.bond_blocked ?? t.blocked, bad: t.blocked, unknown: t.dim };
     const version = (name, have, min) => {
       const ok = have && compareVersions(have, min) >= 0;
@@ -69,8 +86,13 @@ export default class BondStatus extends View {
       .border_t(1).border_color(t.border).text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted)
       .child(this.item("st-api", tone[s.api.tone], s.api.text, null, () => this.openSettings("orchestrator")))
       .child(this.item("st-github", tone[s.github.tone], s.github.text, null, () => this.openSettings("github")))
+      .when(Boolean(s.azure), (el) => el.child(this.item("st-azure", tone[s.azure.tone], s.azure.text, null, () => this.openSettings("azure"))))
+      .when(Boolean(s.jira), (el) => el.child(this.item("st-jira", tone[s.jira.tone], s.jira.text, null, () => this.openSettings("jira"))))
       .child(this.item("st-runs", s.runs.active > 0 ? t.bond_running ?? t.working : t.dim, s.runs.text, null, null))
       .child(div().flex_1())
+      .when(Boolean(s.versions.appNewer), (el) => el.child(this.item("st-app-update", t.accent,
+        s.versions.appRestart ? `herdr-app ${s.versions.appNewer}: reiniciar` : `herdr-app ${s.versions.appNewer} instalado: reinicia la app`,
+        t.accent, s.versions.appRestart ? () => run("app.update") : null)))
       .child(version("herdr-app", s.versions.app, MIN_HERDR_APP))
       .child(version("hc", s.versions.core, MIN_HC));
   }

@@ -66,10 +66,28 @@ export function statusSummary(state, versions) {
   const runsItem = runs === null
     ? { active: 0, text: "runs: ?" }
     : { active, text: active === 1 ? "1 run activo" : `${active} runs activos` };
+  // Azure DevOps and Jira are optional: an item only when configured (else nothing to say).
+  const azure = api?.ok && state?.azure?.configured
+    ? { tone: "ok", text: `Azure: ${String(state.azure.org_url ?? "").split("/").filter(Boolean).pop() || "conectado"}` }
+    : null;
+  const jira = api?.ok && state?.jira?.configured
+    ? { tone: "ok", text: `Jira: ${String(state.jira.site ?? "").replace(/^https:\/\//, "").replace(/\.atlassian\.net\/?$/, "") || "conectado"}` }
+    : null;
+  // A newer herdr-app waiting: downloaded by the app (`ready`, a click restarts into it) or
+  // installed on disk while this window still runs the old one (restart it by hand).
+  const appNewer = [versions?.appReady, versions?.appInstalled]
+    .filter((v) => v && versions?.app && compareVersions(v, versions.app) > 0)[0] ?? null;
   return {
     api: apiItem,
     github: githubItem,
+    azure,
+    jira,
     runs: runsItem,
-    versions: { app: versions?.app ?? null, core: versions?.core ?? null },
+    versions: {
+      app: versions?.app ?? null,
+      core: versions?.core ?? null,
+      appNewer,
+      appRestart: Boolean(appNewer && appNewer === versions?.appReady),
+    },
   };
 }

@@ -374,6 +374,11 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
       assert.strictEqual(res.data.issues.length, 1);
       assert.strictEqual(res.data.issues[0].key, 'SEARCH-2');
       assert.strictEqual(res.data.issues[0].summary, 'Searched Issue');
+
+      // «Asignadas a mí» (mine=1): the search keeps only the user's issues (JQL currentUser()).
+      const mine = await callApi('/api/v1/issues/jira/search?q=Searched&mine=1');
+      assert.strictEqual(mine.status, 200);
+      assert.deepStrictEqual(mine.data.issues.map((i: { key: string }) => i.key), ['ASSIGNED-1']);
     });
 
     it('DELETE /api/v1/settings/jira: removes credential, and issues endpoints return 409 jira_not_configured', async () => {

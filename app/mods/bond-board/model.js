@@ -3,11 +3,11 @@
 
 /** Board columns, in order: label and the ticket statuses each one shows (P7: 5 fixed columns). */
 export const COLUMNS = [
-  { id: "ready", label: "Ready", states: ["ready", "queued", "analyzing"] },
-  { id: "running", label: "Running", states: ["running", "verifying"] },
-  { id: "waiting", label: "Waiting", states: ["waiting", "blocked"] },
-  { id: "finished", label: "Finished", states: ["finished", "pr_ready"] },
-  { id: "error", label: "Error", states: ["failed", "error"] },
+  { id: "ready", label: "Listos", states: ["ready", "queued", "analyzing"] },
+  { id: "running", label: "En curso", states: ["running", "verifying"] },
+  { id: "waiting", label: "En espera", states: ["waiting", "blocked"] },
+  { id: "finished", label: "Terminados", states: ["finished", "pr_ready"] },
+  { id: "error", label: "Con error", states: ["failed", "error"] },
 ];
 
 /** Run states that hold a container (and an hc session once running). */
@@ -572,9 +572,10 @@ export async function listRepoIssues(api, owner, repo) {
 }
 
 /** Búsqueda de issues de Jira por texto y/o proyecto */
-export async function searchJiraIssues(api, { q = "", project = "" } = {}) {
+export async function searchJiraIssues(api, { q = "", project = "", mine = false } = {}) {
   const params = new URLSearchParams();
   if (q) params.set("q", q);
+  if (mine) params.set("mine", "1");
   if (project) params.set("project", project);
   return api(`/issues/jira/search?${params.toString()}`);
 }

@@ -201,6 +201,95 @@ describe('Azure Repos (plan bond-app-azure-jira P1)', () => {
     }
   });
 
+  it('alta en tres bloques: repos de la organización, favoritos, recientes y búsqueda de GitHub (con sus errores)', async () => {
+    const h = harness();
+    const calls: Call[] = [];
+    h.orch.azure = new AzureDevOpsClient(fakeFetch((c) => c.url.includes('/_apis/git/repositories')
+      ? { status: 200, json: { value: [
+        { name: 'front end', project: { name: 'Web App' }, defaultBranch: 'refs/heads/develop' },
+        { name: 'api', project: { name: 'Core' }, defaultBranch: 'refs/heads/main' },
+        { name: 'old', project: { name: 'Core' }, isDisabled: true },
+      ] } }
+      : { status: 404 }, calls));
+    try {
+      // Cliente: URL canónica (codificada), rama sin refs/heads/, deshabilitados fuera, ordenados.
+      const listed = await h.orch.azure.listRepositories(PAT, 'https://dev.azure.com/acme');
+      assert.deepStrictEqual(listed, [
+        { url: 'https://dev.azure.com/acme/Core/_git/api', project: 'Core', name: 'api', default_branch: 'main' },
+        { url: 'https://dev.azure.com/acme/Web%20App/_git/front%20end', project: 'Web App', name: 'front end', default_branch: 'develop' },
+      ]);
+      assert.ok(calls[0].headers.Authorization.startsWith('Basic '));
+      await assert.rejects(new AzureDevOpsClient(fakeFetch(() => ({ status: 401 }))).listRepositories(PAT, 'https://dev.azure.com/acme'), /HTTP 401/);
+
+      // Sin credenciales ni tickets: nada.
+      assert.deepStrictEqual(await h.orch.suggestRepos(''), { repos: [], errors: {} });
+
+      // Favoritos primero, luego recientes (sin hubs, sin repetir), luego la organización (en caché).
+      h.settingsRepo.setFavoriteRepos(['https://github.com/org/fav', 'https://github.com/org/fav.git', 'nope']);
+      h.tickets.create({ title: 'viejo', repo_url: 'https://github.com/org/old' });
+      await new Promise((r) => setTimeout(r, 5));
+      h.tickets.create({ title: 'nuevo', repo_url: 'https://dev.azure.com/acme/Core/_git/api' });
+      h.settingsRepo.setAzureDevOpsCredential('https://dev.azure.com/acme', PAT, 'Ana', true);
+      calls.length = 0;
+      const all = await h.orch.suggestRepos('');
+      assert.deepStrictEqual(all.repos.map((r) => [r.label, r.source, r.favorite, r.recent, r.base ?? null]), [
+        ['org/fav', 'favorite', true, false, null],
+        ['acme/Core/api', 'recent', false, true, 'main'],
+        ['org/old', 'recent', false, true, null],
+        ['acme/Web App/front end', 'azure', false, false, 'develop'],
+      ]);
+      assert.ok(new Set(all.repos.map((r) => r.host)).size === 2);
+      await h.orch.suggestRepos('front');
+      assert.strictEqual(calls.length, 1, 'la lista de la organización se pide una vez (caché)');
+
+      // Filtro por palabras en cualquier orden.
+      assert.deepStrictEqual((await h.orch.suggestRepos('end web')).repos.map((r) => r.label), ['acme/Web App/front end']);
+
+      // GitHub solo con 2+ caracteres; su fallo se reporta sin tumbar lo demás.
+      h.settingsRepo.setGitHubCredential('ghp_' + 'x'.repeat(36), 'octo');
+      let searched = 0;
+      h.orch.github.searchRepos = async () => { searched++; return [{ full_name: 'octo/api-gw', url: 'https://github.com/octo/api-gw', default_branch: 'trunk' }]; };
+      await h.orch.suggestRepos('a');
+      assert.strictEqual(searched, 0);
+      const gh = await h.orch.suggestRepos('api');
+      assert.deepStrictEqual(gh.repos.map((r) => [r.label, r.source, r.base ?? null]), [['acme/Core/api', 'recent', 'main'], ['octo/api-gw', 'github', 'trunk']]);
+      h.orch.github.searchRepos = async () => { throw new Error('rate limited'); };
+      const failed = await h.orch.suggestRepos('api');
+      assert.deepStrictEqual([failed.errors, failed.repos.length], [{ github: 'rate limited' }, 1]);
+    } finally {
+      await h.orch.stop();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('API de favoritos: lista, valida y guarda sin duplicados', async () => {
+    const h = harness();
+    const server = createServer(h.orch);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as { port: number }).port;
+    const req = (method: string, p: string, body?: unknown) => new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: { Authorization: 'Bearer tok-123456789012345678', 'Content-Type': 'application/json' } }, (res) => {
+        let raw = ''; res.on('data', (c) => { raw += c; }); res.on('end', () => resolve({ status: res.statusCode || 0, body: raw ? JSON.parse(raw) : null }));
+      });
+      r.on('error', reject);
+      if (body) r.write(JSON.stringify(body));
+      r.end();
+    });
+    try {
+      assert.deepStrictEqual((await req('GET', '/api/v1/repos/favorites')).body, { favorites: [] });
+      assert.strictEqual((await req('PUT', '/api/v1/repos/favorites', { favorites: ['https://gitlab.com/a/b'] })).status, 400);
+      assert.strictEqual((await req('PUT', '/api/v1/repos/favorites', { favorites: 'x' })).status, 400);
+      const ok = await req('PUT', '/api/v1/repos/favorites', { favorites: ['https://github.com/o/r', 'https://github.com/o/r', 'https://dev.azure.com/acme/p/_git/r'] });
+      assert.deepStrictEqual(ok.body, { favorites: ['https://github.com/o/r', 'https://dev.azure.com/acme/p/_git/r'] });
+      const sug = await req('GET', '/api/v1/repos/suggest?q=acme');
+      assert.deepStrictEqual(sug.body.repos.map((r: any) => [r.label, r.favorite]), [['acme/p/r', true]]);
+    } finally {
+      server.close();
+      await h.orch.stop();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('el alta acepta URL de Azure Repos', async () => {
     const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
     const form = { title: 't', agent: 'pi', base: 'main', budget: '1', timeout: '20', mode: 'repo' };

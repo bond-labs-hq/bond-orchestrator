@@ -350,7 +350,7 @@ describe('brand.js and the P6 models', () => {
     assert.strictEqual(s.api.tone, 'unknown');
     s = status.statusSummary({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [{ state: 'running' }, { state: 'blocked' }, { state: 'failed' }] }, { app: '0.1.15', core: '0.1.20' });
     assert.deepStrictEqual([s.api.tone, s.github.text, s.runs.text], ['ok', 'GitHub: octo', '2 runs activos']);
-    assert.deepStrictEqual(s.versions, { app: '0.1.15', core: '0.1.20' });
+    assert.deepStrictEqual(s.versions, { app: '0.1.15', core: '0.1.20', appNewer: null, appRestart: false });
     // Counts waiting and finished-alive runs too (P7 criterion 10)
     s = status.statusSummary({
       api: { ok: true },
@@ -368,6 +368,20 @@ describe('brand.js and the P6 models', () => {
     assert.deepStrictEqual([s.github.tone, s.runs.text], ['warn', '0 runs activos']);
     s = status.statusSummary({ api: { ok: false, error: 'x' }, github: null, runs: null }, {});
     assert.deepStrictEqual([s.api.text, s.github.tone], ['API caída', 'unknown']);
+    // Azure DevOps and Jira: an item only when configured.
+    assert.deepStrictEqual([s.azure, s.jira], [null, null]);
+    s = status.statusSummary({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [],
+      azure: { configured: true, org_url: 'https://dev.azure.com/veltechai' }, jira: { configured: true, site: 'https://corp.atlassian.net' } }, {});
+    assert.deepStrictEqual([s.azure.text, s.jira.text], ['Azure: veltechai', 'Jira: corp']);
+    s = status.statusSummary({ api: { ok: true }, github: null, runs: [], azure: { configured: false }, jira: { configured: false } }, {});
+    assert.deepStrictEqual([s.azure, s.jira], [null, null]);
+    // A newer herdr-app: downloaded (a click restarts into it) or installed on disk (restart by hand).
+    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.16', appReady: '0.1.18' });
+    assert.deepStrictEqual([s.versions.appNewer, s.versions.appRestart], ['0.1.18', true]);
+    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.16', appInstalled: '0.1.18' });
+    assert.deepStrictEqual([s.versions.appNewer, s.versions.appRestart], ['0.1.18', false]);
+    s = status.statusSummary({ api: null, github: null, runs: null }, { app: '0.1.18', appInstalled: '0.1.18' });
+    assert.strictEqual(s.versions.appNewer, null);
     // /health answers but the token is missing or rotated: not «down», and it says why.
     s = status.statusSummary({ api: { ok: true }, github: null, runs: null, error: 'HTTP 401' }, {});
     assert.deepStrictEqual([s.api.tone, s.api.text], ['bad', 'API: HTTP 401']);
