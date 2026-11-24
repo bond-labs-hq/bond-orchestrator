@@ -285,6 +285,11 @@ describe('brand.js and the P6 models', () => {
     const r = board.validateNewTicket({ title: ' ', mode: 'repo', repo: 'git@github.com:org/api.git', agent: 'gpt', budget: '0', timeout: '2.5', base: '-x', verify: Array(21).fill('x').join('\n') });
     assert.strictEqual(r.ok, false);
     assert.deepStrictEqual(Object.keys(r.errors).sort(), ['agent', 'base', 'budget', 'repo', 'timeout', 'title', 'verify']);
+    // Timeout: vacío o 0 es sin timeout (el defecto); negativo o decimal, error.
+    for (const [v, want] of [['', 0], ['0', 0], ['45', 45]] as Array<[string, number]>) {
+      assert.strictEqual(board.validateNewTicket({ title: 't', repo: 'https://github.com/org/api', agent: 'pi', budget: '1', timeout: v }).body.timeout_minutes, want, `timeout '${v}'`);
+    }
+    assert.ok(board.validateNewTicket({ title: 't', repo: 'https://github.com/org/api', agent: 'pi', budget: '1', timeout: '-1' }).errors.timeout);
     const one = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api', budget: '1', timeout: '5' });
     assert.match(one.errors.repos, /al menos dos/);
     const dup = board.validateNewTicket({ title: 't', mode: 'list', repos: 'https://github.com/org/api\nhttps://github.com/org/api.git', budget: '1', timeout: '5' });

@@ -4,6 +4,7 @@
 
 ### Novedades
 
+- **Sin timeout por defecto:** `timeout_minutes = 0` (el defecto) significa que el watchdog no termina nunca el run por tiempo, tampoco en cola; antes, al llegar al timeout se destruía el contenedor aunque el agente siguiera trabajando. En «Nuevo ticket» el campo vale 0 y el resumen dice «sin timeout».
 - **Pantalla principal más limpia:**
   - Todo en español: columnas Listos, En curso, En espera, Terminados y Con error; «Ajustes»; el estado del run.
   - Las columnas se reparten todo el ancho; una vacía enseña solo una línea corta («Nada en espera»), y «Con error» solo aparece si tiene algo.

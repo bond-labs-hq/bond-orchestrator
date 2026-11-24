@@ -281,7 +281,7 @@ El diálogo «Nuevo ticket» tiene tres bloques:
 
 1. **Qué:** el origen de la historia: una issue de GitHub, una de Jira o a mano. En Jira, «Asignadas a mí» (activo por defecto) limita la lista y la búsqueda a tus issues; sin él busca en todo el sitio. La issue elegida rellena el título y la historia, que sigue editable: es lo que lee el agente.
 2. **Dónde:** el repo, siempre aparte de la issue (puede vivir en un repo solo de issues). La lista junta favoritos (★, se marcan ahí mismo y se quitan también en Ajustes → Avanzado), los repos recientes de tus tickets (↺), los de la organización de Azure DevOps configurada y, al escribir, la búsqueda de GitHub; cada uno trae su rama base. Una issue de GitHub precarga su repo si aún no hay uno. Un repo o un hub se eligen igual: si el repo de GitHub trae `hub.toml` en la raíz, el alta enseña «Tipo hub detectado» y el ticket va en modo hub (un agente por repo del hub); «Tratarlo como repo normal» lo deja como un repo más.
-3. **Quién:** el agente y el modelo; «Opciones» (plegadas) lleva bondificar, Docker en el run, timeout, tope USD y motor del equipo.
+3. **Quién:** el agente y el modelo; «Opciones» (plegadas) lleva bondificar, Docker en el run, timeout (0, el defecto, es sin timeout), tope USD y motor del equipo.
 
 El pie resume el ticket (repo, rama y agente) antes de crearlo. La API detrás: `GET /api/v1/repos/suggest?q=` (si una fuente falla, devuelve su error en `errors` y el resto responde) y `GET/PUT /api/v1/repos/favorites`.
 

@@ -387,7 +387,13 @@ export async function approveHubFixes(api, runId) {
 /** "Estimated cost" shown before launching: the run's budget cap and timeout. */
 export function launchSummary(ticket) {
   const budget = Number(ticket?.budget_usd || 0).toFixed(2);
-  return `Coste estimado: hasta $${budget} USD (tope del run) · timeout ${ticket?.timeout_minutes ?? "?"} min · agente ${ticket?.agent ?? "pi"}`;
+  return `Coste estimado: hasta $${budget} USD (tope del run) · ${timeoutLabel(ticket?.timeout_minutes)} · agente ${ticket?.agent ?? "pi"}`;
+}
+
+/** «sin timeout» for 0 or nothing (the default), «timeout N min» otherwise. */
+export function timeoutLabel(minutes) {
+  const n = Number(minutes);
+  return Number.isFinite(n) && n > 0 ? `timeout ${n} min` : "sin timeout";
 }
 
 // ---- P6: header counters, filters and the new-ticket form ----
@@ -537,8 +543,10 @@ export function validateNewTicket(form) {
   const budget = Number(String(f.budget ?? "").replace(",", "."));
   if (!Number.isFinite(budget) || budget <= 0 || budget > 1000) errors.budget = "Tope en USD: un número mayor que 0 y hasta 1000";
   else body.budget_usd = budget;
-  const timeout = Number(f.timeout);
-  if (!Number.isInteger(timeout) || timeout <= 0 || timeout > 1440) errors.timeout = "Minutos: un entero entre 1 y 1440";
+  // Empty or 0: no timeout (the default, decision 2026-11-24); otherwise whole minutes.
+  const timeoutText = String(f.timeout ?? "").trim();
+  const timeout = timeoutText === "" ? 0 : Number(timeoutText);
+  if (!Number.isInteger(timeout) || timeout < 0 || timeout > 1440) errors.timeout = "Minutos: un entero entre 0 (sin timeout) y 1440";
   else body.timeout_minutes = timeout;
 
   const description = String(f.description ?? "").trim();
