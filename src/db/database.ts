@@ -37,7 +37,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       base_branch TEXT NOT NULL DEFAULT 'main',
       target_branch TEXT NOT NULL,
       budget_usd REAL NOT NULL DEFAULT 1.0,
-      timeout_minutes INTEGER NOT NULL DEFAULT 20,
+      timeout_minutes INTEGER NOT NULL DEFAULT 0,
       agent TEXT NOT NULL DEFAULT 'pi',
       model TEXT,
       prompt TEXT,

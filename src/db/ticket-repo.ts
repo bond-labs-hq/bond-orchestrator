@@ -208,9 +208,10 @@ export class TicketRepository {
       throw new Error("Field 'budget_usd' must be a positive finite number");
     }
 
-    const timeoutMinutes = input.timeout_minutes !== undefined ? Number(input.timeout_minutes) : 20;
-    if (isNaN(timeoutMinutes) || timeoutMinutes <= 0 || !isFinite(timeoutMinutes)) {
-      throw new Error("Field 'timeout_minutes' must be a positive finite number");
+    // 0 (the default) means no timeout: the watchdog never terminates the run on time.
+    const timeoutMinutes = input.timeout_minutes !== undefined ? Number(input.timeout_minutes) : 0;
+    if (Number.isNaN(timeoutMinutes) || timeoutMinutes < 0 || !Number.isFinite(timeoutMinutes)) {
+      throw new Error("Field 'timeout_minutes' must be a finite number >= 0 (0 = no timeout)");
     }
 
     const agent = input.agent || 'pi';
@@ -365,8 +366,8 @@ export class TicketRepository {
     }
     if (updates.timeout_minutes !== undefined) {
       const t = Number(updates.timeout_minutes);
-      if (isNaN(t) || t <= 0 || !isFinite(t)) {
-        throw new Error("Field 'timeout_minutes' must be a positive finite number");
+      if (Number.isNaN(t) || t < 0 || !Number.isFinite(t)) {
+        throw new Error("Field 'timeout_minutes' must be a finite number >= 0 (0 = no timeout)");
       }
     }
     if (updates.bondify !== undefined && typeof updates.bondify !== 'boolean') {

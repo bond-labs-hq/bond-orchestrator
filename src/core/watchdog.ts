@@ -71,14 +71,13 @@ export class Watchdog {
         return true;
       }
 
-      // 2. Queued timeout check (M-D, P3 criterion 4): timeout measured strictly from created_at
-      if (run.state === 'queued') {
+      // 2. Queued timeout check (M-D, P3 criterion 4): timeout measured strictly from created_at.
+      // timeout_minutes <= 0 means no timeout at all: a queued run is never terminated by
+      // the watchdog; it stays queued until budget or an explicit action ends it.
+      if (run.state === 'queued' && ticket.timeout_minutes > 0) {
         const queuedAt = new Date(run.created_at).getTime();
         const queuedElapsedMs = Date.now() - queuedAt;
-        const maxQueuedMs =
-          ticket.timeout_minutes > 0
-            ? Math.min(ticket.timeout_minutes * 60 * 1000, 120_000)
-            : 120_000;
+        const maxQueuedMs = Math.min(ticket.timeout_minutes * 60 * 1000, 120_000);
         if (queuedElapsedMs > maxQueuedMs) {
           await this.terminateViaOrchestrator(run.id, 'timeout');
           return true;
@@ -87,6 +86,7 @@ export class Watchdog {
 
       // 3. Execution timeout check (Criterion 4, P7)
       // Wall-clock timeout counts only time in running/verifying/analyzing (pause it in waiting, blocked and finished).
+      // timeout_minutes <= 0 disables it entirely.
       if (
         run.started_at &&
         ticket.timeout_minutes > 0 &&
