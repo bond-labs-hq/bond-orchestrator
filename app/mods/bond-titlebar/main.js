@@ -10,7 +10,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
 import { run, theme, layout, window as win, shared, setShared, openOverlay } from "herdr";
-import { logo, UI, stateColor, isDark } from "./brand.js";
+import { logo, UI, stateColor, isDark, settingsOverlay } from "./brand.js";
 import { VERSION } from "./version.js";
 
 const ICONS = "mods/bond-titlebar";
@@ -75,6 +75,20 @@ export default class BondTitlebar extends View {
         .hover((s) => s.bg(danger ? t.blocked : t.hover).text_color(danger ? t.solid_foreground : t.foreground))
         .on_click(() => run(command))
         .child(svg(`${ICONS}/${icon}.svg`).size(14)),
+    );
+  }
+
+  /** Settings opens the Ajustes dialog (a modal, not a block of the layout any more). */
+  settingsButton() {
+    const t = theme();
+    return own(
+      h_flex().id("bt-settings").flex_none().h(26).px(8).gap(5).rounded(UI.radius).items_center().cursor_pointer()
+        .text_size(UI.text.small).font_family(UI.fontSans).font_medium()
+        .bg(t.raised).text_color(t.muted).border_1().border_color(t.border)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click(() => openOverlay(settingsOverlay()))
+        .child(svg(`${ICONS}/settings.svg`).size(13))
+        .child("Settings"),
     );
   }
 
@@ -207,7 +221,7 @@ export default class BondTitlebar extends View {
             )
           )
           // Settings button
-          .child(this.panelButton("bt-settings", "settings", "Settings", "settings"))
+          .child(this.settingsButton())
           // Agentes button (keeps layout.toggle agents)
           .child(this.panelButton("bt-agents", "agents", "Agentes", "agents"))
       )

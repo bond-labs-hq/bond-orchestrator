@@ -28,7 +28,7 @@ import {
   columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, needsWizard,
 } from "./model.js";
-import { stateColor, UI } from "./brand.js";
+import { stateColor, UI, settingsOverlay } from "./brand.js";
 
 const REFRESH_KEY = "bond.board.refresh";
 // The board's repo/agent filter: a picker popup of this mod sets it, the board reads it.
@@ -202,10 +202,7 @@ export default class BondBoard extends View {
         const state = await api("/setup");
         if (!needsWizard(state)) return;
         wizardOffered = true;
-        openOverlay({
-          mod: "bond-settings", kind: "dialog", modal: true, width: 560, height: 0.92,
-          props: { view: "wizard", step: 1 },
-        });
+        openOverlay(settingsOverlay({ view: "wizard", step: 1 }));
       } catch {
         // no API: the board already shows its own «sin conexión» card.
       }
@@ -1382,7 +1379,7 @@ export default class BondBoard extends View {
       .when(Boolean(loading), (x) => x.child(div().px(6).py(2).text_size(UI.text.small).text_color(t.dim).child(String(loadingText))))
       .when(Boolean(error), (x) => x.child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(String(error)))
-        .when(String(error).includes("Ajustes"), (y) => y.child(this.button(`iss-open-settings-${tag}`, "Abrir Ajustes", "plain", () => run("layout.toggle", { id: "settings" }))))));
+        .when(String(error).includes("Ajustes"), (y) => y.child(this.button(`iss-open-settings-${tag}`, "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: "agents" })))))));
     const urlRow = h_flex().gap(6).items_center()
       .child(div().flex_1().child(Input.new(this.fields.issue).h(26).px(8).rounded(UI.radius).border_1()
         .border_color(e.issue ? t.blocked : t.input).bg(t.background).text_size(11)))

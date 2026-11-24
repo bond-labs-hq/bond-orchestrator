@@ -751,7 +751,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(!nonPi.includes('model-selector') && !nonPi.includes('model-choice-default'), 'selector oculto con agente no-pi');
   });
 
-  it('wizard W-P2: cuatro pasos (agentes, credenciales, gh, imagen con rebuild por agentes), «Configuración» editable y disparador (2026-11-19)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+  it('Ajustes P1 (2026-11-24): diálogo modal con secciones y marcas; el asistente recorre las mismas secciones (Agentes → GitHub → Imagen)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync('herdr-app', ['check', dir, '--print-spec'], {
         env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') },
@@ -759,7 +759,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         stdio: 'pipe',
         timeout: 60_000,
       });
-    const settings = (name: string, replacements: Array<[string, string]>) => {
+    const settings = (name: string, fixedProps: Record<string, unknown>, replacements: Array<[string, string]>) => {
       const dir = path.join(scratch, `bond-settings-${name}`);
       fs.cpSync(path.join(modsDir, 'bond-settings'), dir, {
         recursive: true,
@@ -767,126 +767,102 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       });
       const main = path.join(dir, 'main.js');
       let patched = fs.readFileSync(main, 'utf8');
-      for (const [find, replace] of replacements) {
+      patched = patched.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(fixedProps)}; }\n`;
+      for (const [find, replace] of [['    this.load(cx);\n    cx.timer.every(1000', '    cx.timer.every(1000'], ...replacements]) {
         assert.ok(patched.includes(find), `bond-settings ${name}: '${find}' found`);
         patched = patched.replace(find, replace);
       }
       fs.writeFileSync(main, patched);
-      return dir;
+      return checkSpec(dir);
     };
     const SETUP = (over: Record<string, unknown> = {}) => JSON.stringify({
       complete: false,
       setup_done: false,
       agents_selected: ['pi', 'claude'],
-      agents: [
-        { agent: 'pi', configured: true },
-        { agent: 'claude', configured: false },
-        { agent: 'codex', configured: false },
-        { agent: 'copilot', configured: false },
-        { agent: 'agy', configured: false },
-      ],
+      agents: ['pi', 'claude', 'codex', 'copilot', 'agy'].map((agent) => ({ agent, configured: agent === 'pi' })),
       github: { configured: false },
       image: { present: false },
       ...over,
     });
     const CREDS_PI = JSON.stringify([{ agent: 'pi', provider: 'anthropic', configured: true, updated_at: '2026-11-01T10:00:00Z' }]);
-    const forceSetup = (json: string): [string, string] => ['this.setup = null; // W-P2', `this.setup = ${json}; //`];
-    const toWizard = (step: number): Array<[string, string]> => [
-      ['this.view = p.view ?? "panel";', 'this.view = "wizard"; //'],
-      ['Number(p.step) || 1', String(step)],
-      ['      this.loadWizard(cx);\n      cx.timer.every(2000, (cx) => this.loadWizard(cx));\n', ''],
-    ];
+    const withSetup = (json: string): [string, string] => ['this.setup = null; // W-P2', `this.setup = ${json}; //`];
+    const withCreds = (json: string): [string, string] => ['    this.creds = [];', `    this.creds = ${json};`];
+    const withConn = (state: string): [string, string] => ['this.conn = null;', `this.conn = { state: "${state}", detail: "x" };`];
 
-    // 1. Paso 1: multiselección de los cinco agentes del script de la imagen (D-W3),
-    //    con lo ya guardado en GET /setup marcado.
-    const s1 = checkSpec(settings('wizard-step1', [forceSetup(SETUP()), ...toWizard(1)]));
-    assert.match(s1, /check passed/);
-    assert.ok(s1.includes('PASO 1 DE 4'), 'cabecera del paso');
-    for (const a of ['pi', 'claude', 'codex', 'copilot', 'agy']) assert.ok(s1.includes(`wiz-agent-${a}`), `agente ${a}`);
-    assert.ok(s1.includes('[x]') && s1.includes('[ ]'), 'la selección guardada viene marcada');
-    assert.ok(s1.includes('las credenciales son en el siguiente paso'), 'pista del siguiente paso');
+    // 1. Ajustes: cabecera, las cinco secciones y la sección pedida.
+    const agents = settings('dlg-agents', { view: 'settings', section: 'agents' }, [withSetup(SETUP()), withCreds(CREDS_PI), withConn('ok')]);
+    assert.match(agents, /check passed/);
+    assert.ok(agents.includes('"Ajustes"') && agents.includes('bond-settings-dialog'));
+    for (const id of ['orchestrator', 'agents', 'github', 'image', 'advanced']) assert.ok(agents.includes(`nav-${id}`), `sección ${id}`);
+    assert.ok(!/W-P\d|\(D\d+\)/.test(agents), 'sin códigos internos en pantalla');
+    // Agentes: solo los elegidos, con estado y una acción; el resto para añadir.
+    assert.ok(agents.includes('agent-row-pi') && agents.includes('agent-row-claude') && !agents.includes('agent-row-codex'));
+    assert.ok(agents.includes('"anthropic"') && agents.includes('sin credencial · sus tickets se bloquean'), 'estado por agente');
+    assert.ok(agents.includes('"Configurar"') && agents.includes('"Conectar"'));
+    for (const a of ['codex', 'copilot', 'agy']) assert.ok(agents.includes(`agent-add-${a}`), `añadir ${a}`);
+    assert.ok(agents.includes('modelo local / OpenAI-compatible'), 'pi ofrece el formulario');
+    // Marcas: Agentes (claude sin credencial), GitHub e Imagen pendientes; Orquestador bien.
+    assert.ok(agents.includes('nav-mark-agents') && agents.includes('nav-mark-github') && agents.includes('nav-mark-image'));
+    assert.ok(!agents.includes('nav-mark-orchestrator'));
 
-    // 2. Paso 2: por agente elegido, estado («sin credencial» / «credencial · proveedor ·
-    //    fecha») y el diálogo de credencial existente; con uno con credencial, el paso colar.
-    const s2 = checkSpec(settings('wizard-step2', [forceSetup(SETUP()), ['this.creds = [];', `this.creds = ${CREDS_PI};`], ...toWizard(2)]));
-    assert.match(s2, /check passed/);
-    assert.ok(s2.includes('PASO 2 DE 4') && s2.includes('wiz-cred-pi') && s2.includes('wiz-cred-claude'));
-    assert.ok(s2.includes('credencial · anthropic · 2026-11-01') && s2.includes('sin credencial'), 'estado por agente');
-    assert.ok(!s2.includes('Finalizar exige al menos un agente con credencial'), 'con una credencial no hay aviso');
+    // 2. Imagen desfasada: faltan agentes elegidos → ⟳ en la navegación, aviso en la fila y en la sección.
+    const stale = SETUP({ agents_selected: ['pi', 'codex'], image: { present: true, agents: ['pi', 'claude'] } });
+    const img = settings('dlg-image', { view: 'settings', section: 'image' }, [withSetup(stale), withConn('ok')]);
+    assert.match(img, /check passed/);
+    assert.ok(img.includes('"Construida"') && img.includes('image-agent-pi') && img.includes('image-agent-claude'));
+    assert.ok(img.includes('⟳ Faltan codex: reconstruye para poder usarlos.'));
+    assert.ok(img.includes('También lleva claude, que no tienes elegidos.'));
+    assert.ok(img.includes('"⟳"') && img.includes('"Reconstruir"'));
+    const staleRow = settings('dlg-agents-stale', { view: 'settings', section: 'agents' }, [withSetup(stale), withConn('ok')]);
+    assert.ok(staleRow.includes('agent-noimage-codex') && !staleRow.includes('agent-noimage-pi'));
 
-    // 2b. Nadie con credencial: el aviso de «Finalizar exige…» a la vista.
-    const s2b = checkSpec(settings('wizard-step2-none', [
-      forceSetup(SETUP({ agents: [{ agent: 'codex', configured: false }] })),
-      ...toWizard(2),
-    ]));
-    assert.match(s2b, /check passed/);
-    assert.ok(s2b.includes('Finalizar exige al menos un agente con credencial'));
+    // 3. GitHub: un solo estado; con sesión local, «Usar la sesión de gh».
+    const gh = settings('dlg-github', { view: 'settings', section: 'github' }, [withSetup(SETUP()), withConn('ok'),
+      ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" };']]);
+    assert.match(gh, /check passed/);
+    assert.ok(gh.includes('"Sin conectar"') && gh.includes('Usar la sesión de gh (octo-cat)'));
+    const ghOk = settings('dlg-github-ok', { view: 'settings', section: 'github' }, [withSetup(SETUP()), withConn('ok'),
+      ['this.github = null;', 'this.github = { configured: true, login: "octo-cat" };'],
+      ['this.ghLocal = null;', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" };']]);
+    assert.ok(ghOk.includes('Conectado como octo-cat') && ghOk.includes('"Quitar"') && !ghOk.includes('Usar la sesión de gh'), 'sin estados contradictorios');
 
-    // 3. Paso 3: el bloque gh actual, tal cual (criterio 4).
-    const s3 = checkSpec(settings('wizard-step3', [
-      forceSetup(SETUP()),
-      ['this.ghLocal = null; //', 'this.ghLocal = { installed: true, ok: true, login: "octo-cat" }; //'],
-      ...toWizard(3),
-    ]));
-    assert.match(s3, /check passed/);
-    assert.ok(s3.includes('GITHUB (D20)') && s3.includes('Usar mi sesión de gh'), 'gh con sesión local lista');
-    assert.ok(s3.includes('puedes conectarlo luego desde Ajustes'));
+    // 4. Orquestador caído: marca, «Arrancar» y el diagnóstico.
+    const down = settings('dlg-orch', { view: 'settings', section: 'orchestrator' }, [withSetup(SETUP()), withConn('down')]);
+    assert.match(down, /check passed/);
+    assert.ok(down.includes('"No responde"') && down.includes('"Arrancar"') && down.includes('nav-mark-orchestrator'));
 
-    // 4. Paso 4: estado de la imagen y rebuild ya con la lista de agentes (image plan P2).
-    const s4 = checkSpec(settings('wizard-step4', [forceSetup(SETUP()), ...toWizard(4)]));
-    assert.match(s4, /check passed/);
-    assert.ok(s4.includes('PASO 4 DE 4') && s4.includes('imagen ausente'));
-    assert.ok(s4.includes('Rebuild instalará en la imagen: pi, claude'), 'el rebuild lleva los agentes elegidos');
+    // 5. Asistente: tres pasos con las mismas secciones y botones de paso.
+    const w1 = settings('wiz-1', { view: 'wizard', step: 1 }, [withSetup(SETUP()), withCreds(CREDS_PI)]);
+    assert.match(w1, /check passed/);
+    assert.ok(w1.includes('Configuración inicial') && w1.includes('Paso 1 de 3') && w1.includes('bond-wizard'));
+    assert.ok(w1.includes('1  Agentes') && w1.includes('2  GitHub') && w1.includes('3  Imagen') && !w1.includes('nav-advanced'));
+    assert.ok(w1.includes('agent-row-pi') && w1.includes('"Siguiente"') && !w1.includes('"Atrás"'));
+    const w3 = settings('wiz-3', { view: 'wizard', step: 3 }, [withSetup(SETUP())]);
+    assert.ok(w3.includes('Paso 3 de 3') && w3.includes('"Finalizar"') && w3.includes('"Atrás"') && w3.includes('"Construir"'));
+    assert.ok(w3.includes('Al finalizar quedará pendiente: GitHub · imagen del runner'));
+    assert.ok(w3.includes('"✓"'), 'pasos anteriores marcados');
 
-    const s4none = checkSpec(settings('wizard-step4-noagents', [
-      forceSetup(SETUP({ agents_selected: [] })),
-      ...toWizard(4),
-    ]));
-    assert.ok(s4none.includes('imagen mínima'), 'sin agentes elegidos: aviso de rebuild mínimo (pi)');
-    assert.ok(s4.includes('Al finalizar quedará pendiente') && s4.includes('Finalizar'));
+    // 6. Comportamiento en el código: la selección se guarda con cada clic, Esc cierra sin
+    //    perder nada, y Agentes exige selección y una credencial para seguir.
+    const src = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
+    assert.ok(src.includes('this.setup = await api("/setup", { method: "PUT", body: { agents_selected: sel } });'), 'cada clic guarda la selección');
+    assert.match(src, /if \(e\.key === "escape"\) \{\n\s*closeOverlay\(props\(\)\.overlay\);/);
+    assert.ok(src.includes('Añade al menos un agente para continuar.') && src.includes('Conecta al menos un agente'));
+    assert.ok(src.includes('body: agents.length ? { agents } : {}'), 'el rebuild lleva los agentes elegidos');
 
-    const s4b = checkSpec(settings('wizard-step4-image', [
-      forceSetup(SETUP({ complete: true, agents_selected: ['pi', 'copilot'], github: { configured: true, login: 'octo' }, image: { present: true, agents: ['pi', 'claude'] } })),
-      ...toWizard(4),
-    ]));
-    assert.match(s4b, /check passed/);
-    assert.ok(s4b.includes('imagen presente · agentes en la imagen: pi, claude'), 'manifiesto de la imagen');
-    assert.ok(s4b.includes('Rebuild instalará en la imagen: pi, copilot'), 'el rebuild lleva los agentes elegidos');
-    assert.match(s4b, /check passed/);
-    assert.ok(s4b.includes('imagen presente · agentes en la imagen: pi, claude'), 'manifiesto de la imagen');
-    assert.ok(!s4b.includes('Al finalizar quedará pendiente'), 'nada pendiente: sin aviso');
-
-    // 5. Esc cierra sin perder lo guardado (todo vive en el orquestador; D-W2) y la
-    //    selección se guarda con cada clic, no al finalizar (criterio 2).
-    const setSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'main.js'), 'utf8');
-    assert.ok(setSrc.includes('this.setup = await api("/setup", { method: "PUT", body: { agents_selected: sel } });'), 'cada clic guarda la selección');
-    assert.ok(setSrc.includes('id("bond-wizard").track_focus(this.handle).on_key_down'), 'el wizard escucha Esc');
-    assert.match(setSrc, /if \(e\.key === "escape"\) \{\n\s*closeOverlay\(props\(\)\.overlay\);/);
-    assert.ok(setSrc.includes('Esc cierra sin perder lo guardado'), 'lo dice en pantalla');
-
-    // 6. Disparador en bond-board: una vez por sesión, decide con needsWizard y abre el wizard.
+    // 7. Quién lo abre: la barra de título, la de estado y el aviso del tablero, como diálogo;
+    //    y el tablero ofrece el asistente una vez por sesión.
+    const brandSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'brand.js'), 'utf8');
+    assert.match(brandSrc, /export function settingsOverlay/);
+    assert.match(fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8'), /openOverlay\(settingsOverlay\(\)\)/);
+    assert.match(fs.readFileSync(path.join(modsDir, 'bond-status', 'main.js'), 'utf8'), /openOverlay\(settingsOverlay\(/);
     const boardSrc = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
     assert.match(boardSrc, /let wizardOffered = false/, 'una vez por sesión');
-    assert.match(boardSrc, /if \(wizardOffered\) return;/);
     assert.match(boardSrc, /needsWizard\(state\)/);
-    assert.match(boardSrc, /this\.checkSetup\(cx\);/, 'el tablero lo comprueba al cargar');
-    assert.match(boardSrc, /view: "wizard", step: 1/, 'abre la vista wizard de bond-settings');
-
-    // 7. Panel «Configuración» de Ajustes: estado pendiente y «Reabrir asistente» siempre.
-    const noLoad: [string, string] = ['    this.load(cx);\n', ''];
-    const panelPending = checkSpec(settings('panel-setup-pending', [forceSetup(SETUP()), noLoad]));
-    assert.match(panelPending, /check passed/);
-    assert.ok(panelPending.includes('Pendiente: GitHub · imagen del runner'), 'los huecos concretos');
-    assert.ok(panelPending.includes('Agentes elegidos: pi ✓  claude ✗'), 'elección con estado por agente');
-    assert.ok(panelPending.includes('Asistente: sin terminar') && panelPending.includes('Reabrir asistente'));
-
-    const panelDone = checkSpec(settings('panel-setup-done', [
-      forceSetup(SETUP({ complete: true, setup_done: true, github: { configured: true, login: 'octo' }, image: { present: true } })),
-      noLoad,
-    ]));
-    assert.match(panelDone, /check passed/);
-    assert.ok(panelDone.includes('Configuración completa') && panelDone.includes('Asistente: terminado'));
-    assert.ok(panelDone.includes('Reabrir asistente'), 'el botón no depende del estado (D-W2)');
+    assert.match(boardSrc, /settingsOverlay\(\{ view: "wizard", step: 1 \}\)/);
+    for (const m of ['bond-board', 'bond-status', 'bond-titlebar', 'bond-agents', 'bond-tabs']) {
+      assert.ok(!fs.readFileSync(path.join(modsDir, m, 'main.js'), 'utf8').includes('id: "settings"'), `${m} ya no alterna un bloque settings`);
+    }
   });
 
   it('the launch dialog has no token field and settings never keep the gh token (D20)', () => {
@@ -998,10 +974,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       { agent: 'agy', configured: true, provider: 'oauth', email: 'a@b.c' },
       { agent: 'claude', configured: true, provider: 'setup-token', updated_at: '2026-11-24T10:00:00Z', expires_at: '2027-11-24T10:00:00Z' },
     ];
-    const panel = settings('claude-panel', {}, [['this.creds = [];', `this.creds = ${JSON.stringify(creds)};`], ['    this.load(cx);\n', '']]);
+    const setup = { complete: true, setup_done: true, agents_selected: ['agy', 'claude'], agents: [{ agent: 'agy', configured: true }, { agent: 'claude', configured: true }], github: { configured: true }, image: { present: true, agents: ['agy', 'claude'] } };
+    const panel = settings('claude-panel', { view: 'settings', section: 'agents' }, [['this.creds = [];', `this.creds = ${JSON.stringify(creds)};`],
+      ['this.setup = null; // W-P2', `this.setup = ${JSON.stringify(setup)}; //`], ['    this.load(cx);\n    cx.timer.every(1000', '    cx.timer.every(1000']]);
     assert.match(panel, /check passed/);
-    assert.ok(panel.includes('Login con Claude…'), 'botón de login de claude');
-    assert.ok(panel.includes('Login OAuth…'), 'agy sigue con el suyo');
+    assert.ok(panel.includes('agent-cred-claude') && panel.includes('Login con Claude en un contenedor efímero'), 'login de claude');
+    assert.ok(panel.includes('Login OAuth de agy en un contenedor efímero'), 'agy sigue con el suyo');
     assert.ok(panel.includes('caduca el 2027-11-24'), 'caducidad del token');
 
     const dialog = settings('claude-dialog', { view: 'agy-login', overlay: 'o1', agent: 'claude' },
@@ -1143,7 +1121,9 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     for (const m of mods) {
       assert.ok(SHIPPED_MODS.has(m) || fs.existsSync(path.join(modsDir, m, 'main.js')), `mod ${m} exists`);
     }
-    assert.ok(mods.includes('bond-board') && mods.includes('bond-settings') && mods.includes('bond-titlebar'));
+    assert.ok(mods.includes('bond-board') && mods.includes('bond-titlebar'));
+    // Plan bond-app-ajustes-imagen P1: Ajustes is a modal dialog now, not a layout block.
+    assert.ok(!mods.includes('bond-settings') && !ids.includes('settings'), 'Ajustes no es un bloque del layout');
     assert.ok(hasTab, 'a tab block, so peeked/kept run terminals have a place');
     assert.strictEqual(layout.preview, 'layouts/bond.svg');
     // Own title bar on top, body, status bar below (P6 criterion 4).
@@ -1159,7 +1139,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // P6: bond's themes follow the system's appearance; fonts are the ones herdr-app ships.
     assert.deepStrictEqual(layout.theme, { light: 'bond-light', dark: 'bond-dark' });
     for (const name of ['bond-light', 'bond-dark']) assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'themes', `${name}.json`)), name);
-    // Settings fold away (hidden at first, toggled by id); the board and the session get the room.
+    // The board and the session get the room (Ajustes is a modal dialog, plan bond-app-ajustes-imagen P1).
     const find = (n: Record<string, unknown>, id: string): Record<string, unknown> | null => {
       if (n.id === id) return n;
       for (const c of (n.children as Array<Record<string, unknown>> | undefined) ?? []) {
@@ -1168,9 +1148,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       }
       return null;
     };
-    const settings = find(layout, 'settings');
-    assert.deepStrictEqual(settings?.content, { mod: 'bond-settings' });
-    assert.strictEqual(settings?.hidden, true);
+    assert.strictEqual(find(layout, 'settings'), null);
     assert.deepStrictEqual(find(layout, 'agents')?.content, { mod: 'bond-agents' });
     assert.deepStrictEqual((find(layout, 'board')?.size as { weight: number }).weight, 3);
     // El bloque board admite encogerse hasta 38 px para la barra de sesión (P1).
@@ -1185,7 +1163,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.strictEqual(bodyNode.resizable, true, 'body row is resizable');
     assert.ok(bodyNode.divider, 'body row has divider');
     const titlebar = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
-    for (const id of ['settings', 'agents']) assert.ok(titlebar.includes(`"${id}")`), `the title bar toggles ${id}`);
+    assert.ok(titlebar.includes('"agents")'), 'the title bar toggles agents');
+    assert.match(titlebar, /openOverlay\(settingsOverlay\(\)\)/, 'and opens the Ajustes dialog');
     assert.match(titlebar, /run\("layout\.toggle", \{ id: node \}\)/);
     assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'layouts', 'bond.svg')));
   });
@@ -1663,7 +1642,7 @@ describe('panel Agentes: el icono de cada agente (2026-11-23)', () => {
   it('el programa que detecta herdr manda; si no, el icono del tipo (agy -> antigravity); si no, nada', () => {
     assert.deepStrictEqual(m.agentIcon({ icon: 'icons/claude.svg', tint: false }, 'pi'), { icon: 'icons/claude.svg', tint: false });
     assert.deepStrictEqual(m.agentIcon(null, 'agy'), { icon: 'icons/antigravity.svg', tint: false });
-    assert.deepStrictEqual(m.agentIcon(null, 'pi'), { icon: 'icons/pi.svg', tint: false });
+    assert.deepStrictEqual(m.agentIcon(null, 'pi'), { icon: 'icons/pi.svg', tint: true }, 'blanco: se tiñe');
     assert.deepStrictEqual(m.agentIcon(null, 'copilot'), { icon: 'icons/copilot.svg', tint: true });
     assert.strictEqual(m.agentIcon(null, 'npm'), null);
     assert.strictEqual(m.agentIcon(null, ''), null);

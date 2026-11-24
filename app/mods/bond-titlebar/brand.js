@@ -86,3 +86,12 @@ export function logo(t) {
     wordmarkRatio: 398 / 108,
   };
 }
+
+/**
+ * Ajustes as a modal dialog (plan bond-app-ajustes-imagen P1): what every bond-* mod passes
+ * to herdr's openOverlay to open it. `section` picks the section (orchestrator, agents,
+ * github, image, advanced); `{ view: "wizard", step }` opens the first-launch walk.
+ */
+export function settingsOverlay(props = {}) {
+  return { mod: "bond-settings", kind: "dialog", modal: true, width: 820, height: 0.7, props: { view: "settings", ...props } };
+}

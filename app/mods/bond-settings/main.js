@@ -22,14 +22,19 @@
 // PUT /setup { suggestions_model } and the orchestrator injects it per run as
 // ~/.pi/agent/supi/config.json next to the models.json.
 //
-// Props: none (the panel), or { view: "credential", agent, provider } /
-// { view: "rebuild" } / { view: "wizard", step } when this mod is opened as a
-// dialog or overlay by itself or by bond-board.
-import { View, div } from "gpui-kit";
+// Plan bond-app-ajustes-imagen P1: Ajustes is no longer a side panel of the layout but a
+// modal dialog with a section list on the left (Orquestador · Agentes · GitHub · Imagen ·
+// Avanzado), each with a mark when something needs the person. The wizard is the same
+// dialog walked step by step (Agentes → GitHub → Imagen): one interface, not two.
+//
+// Props: { view: "settings", section? } (the dialog, the default), { view: "wizard", step }
+// (first launch), { view: "credential", agent, provider } or { view: "agy-login", agent }
+// for the dialogs each agent row opens on top.
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
 import { api, diagnose, health, resetToken, startCommand, apiUrl } from "./api.js";
-import { UI } from "./brand.js";
+import { UI, stateColor } from "./brand.js";
 import { buildPiModelsDoc, validateConfigJson, normalizeBaseUrl, parseModelIds, suggestSuggestionModel, suggestDefaultModel, toggleModelLine } from "./pi-models.js";
 
 const RELOAD_KEY = "bond.settings.reload";
@@ -71,10 +76,59 @@ const LOGIN_TEXT = {
 /** « · caduca el AAAA-MM-DD» for credentials with a known expiry (claude's setup-token). */
 const expiryText = (iso) => (iso ? ` · caduca el ${String(iso).slice(0, 10)}` : "");
 
+/** The dialog's sections, in order; the wizard walks WIZARD_STEPS of them. */
+export const SECTIONS = [
+  { id: "orchestrator", label: "Orquestador" },
+  { id: "agents", label: "Agentes" },
+  { id: "github", label: "GitHub" },
+  { id: "image", label: "Imagen" },
+  { id: "advanced", label: "Avanzado" },
+];
+export const WIZARD_STEPS = ["agents", "github", "image"];
+
+/** Agents whose tickets block without a credential (their login is driven here). */
+const BLOCKING = new Set(["agy", "claude"]);
+const DAY = 86400000;
+
+/** Program icon of an agent (herdr's icons), as in the Agentes panel; null → initials. */
+const AGENT_ICONS = { pi: true, antigravity: false, claude: false, codex: false, crush: false, copilot: true, opencode: true };
+const ICON_ALIASES = { agy: "antigravity" };
+function agentIcon(agent) {
+  const name = ICON_ALIASES[agent] ?? agent;
+  return Object.prototype.hasOwnProperty.call(AGENT_ICONS, name) ? { icon: `icons/${name}.svg`, tint: AGENT_ICONS[name] } : null;
+}
+
+/** Selected agents the image does not carry (the image needs a rebuild to run them). */
+export function missingInImage(setup) {
+  const img = setup?.image;
+  if (!img?.present || !Array.isArray(img.agents)) return [];
+  return (setup.agents_selected ?? []).filter((a) => !img.agents.includes(a));
+}
+
+/** «⚠ n» / «⟳» marks of each section from the loaded state; null when nothing is pending. */
+export function sectionMarks({ conn, setup, creds, now = Date.now() }) {
+  const marks = {};
+  if (conn && conn.state !== "ok") marks.orchestrator = { mark: "⚠", tone: "error" };
+  if (setup) {
+    const byAgent = new Map((creds ?? []).map((c) => [c.agent, c]));
+    const pending = (setup.agents_selected ?? []).filter((a) => {
+      const st = (setup.agents ?? []).find((x) => x.agent === a);
+      const exp = byAgent.get(a)?.expires_at;
+      return !st?.configured || (exp && Date.parse(exp) - now < 30 * DAY);
+    }).length + missingInImage(setup).length;
+    if (!(setup.agents_selected ?? []).length) marks.agents = { mark: "⚠", tone: "error" };
+    else if (pending) marks.agents = { mark: `⚠ ${pending}`, tone: "waiting" };
+    if (!setup.github?.configured) marks.github = { mark: "⚠", tone: "error" };
+    if (!setup.image?.present) marks.image = { mark: "⚠", tone: "error" };
+    else if (missingInImage(setup).length) marks.image = { mark: "⟳", tone: "waiting" };
+  }
+  return marks;
+}
+
 export default class BondSettings extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    this.view = p.view ?? "panel";
+    this.view = p.view ?? "settings";
     this.busy = false;
     this.error = null;
     this.handle = cx.focus_handle();
@@ -150,7 +204,6 @@ export default class BondSettings extends View {
       else this.piName.focus();
       return;
     }
-    if (this.view === "rebuild") return;
     if (this.view === "agy-login") {
       this.loginAgent = p.agent === "claude" ? "claude" : "agy";
       this.agyStatus = "starting";
@@ -175,17 +228,14 @@ export default class BondSettings extends View {
     this.setup = null; // W-P2 «Configuración»: el agregado de GET /setup
     this.conn = null; // «Orquestador»: { state, detail } de diagnose()
     this.connBusy = null; // "reconnect" | "restart" | "start" mientras dura la acción
-    if (this.view === "wizard") {
-      // W-P2: the four wizard steps. Every piece of progress lives in the orchestrator
-      // (selection, credentials, gh), so Esc never loses anything: it reopens from
-      // Ajustes showing the real state (D-W2).
-      this.step = Math.min(4, Math.max(1, Number(p.step) || 1));
-      this.wizSelection = null; // what the user ticked in step 1; null until they touch it
-      this.rbBusy = false;
-      this.loadWizard(cx);
-      cx.timer.every(2000, (cx) => this.loadWizard(cx));
-      return;
-    }
+    // Every piece of progress lives in the orchestrator (selection, credentials, gh), so
+    // Esc never loses anything: the dialog reopens showing the real state (D-W2).
+    this.wizSelection = null; // the selection while its PUT /setup is in flight
+    this.rbBusy = false;
+    // Wizard: steps 1..3 over WIZARD_STEPS; settings: the asked section, else the first
+    // one with something pending once the state arrives (null until then).
+    this.step = Math.min(WIZARD_STEPS.length, Math.max(1, Number(p.step) || 1));
+    this.section = SECTIONS.some((x) => x.id === p.section) ? p.section : null;
     this.seenReload = shared(RELOAD_KEY) ?? null;
     this.load(cx);
     cx.timer.every(1000, (cx) => {
@@ -195,38 +245,27 @@ export default class BondSettings extends View {
         this.load(cx);
       }
     });
-    cx.timer.every(15000, (cx) => this.load(cx));
+    cx.timer.every(5000, (cx) => this.load(cx));
   }
 
+  // Re-reads everything the dialog shows (the aggregate, the credential dates, gh), so a
+  // credential saved in its own dialog on top shows up here without reopening.
   load(cx) {
     cx.spawn(async (cx) => {
       if (!this.connBusy) this.conn = await diagnose();
       try {
         this.creds = (await api("/settings/credentials")) ?? [];
         this.github = (await api("/settings/github")) ?? { configured: false };
-        this.setup = (await api("/setup")) ?? null;
+        if (!this.wizSelection) this.setup = (await api("/setup")) ?? null;
         this.loadError = null;
       } catch (e) {
         this.loadError = String(e?.message ?? e);
       }
       this.ghLocal = await this.ghSession();
-      cx.notify();
-    });
-  }
-
-  // W-P2: the wizard re-reads everything it shows (the aggregate, the credential dates,
-  // gh), so a credential saved in its own dialog shows up here without reopening.
-  loadWizard(cx) {
-    cx.spawn(async (cx) => {
-      try {
-        this.setup = (await api("/setup")) ?? null;
-        this.creds = (await api("/settings/credentials")) ?? [];
-        this.github = (await api("/settings/github")) ?? { configured: false };
-        this.loadError = null;
-      } catch (e) {
-        this.loadError = String(e?.message ?? e);
+      if (!this.section) {
+        const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds });
+        this.section = ["orchestrator", "agents", "github", "image"].find((id) => marks[id]) ?? "agents";
       }
-      this.ghLocal = await this.ghSession();
       cx.notify();
     });
   }
@@ -282,32 +321,6 @@ export default class BondSettings extends View {
   ghLogin() {
     // A herdr-app terminal with gh's own browser login; then «Usar mi sesión de gh».
     run("tab.new", { name: "gh auth login", argv: ["gh", "auth", "login", "--web"] });
-  }
-
-  githubSection() {
-    const t = theme();
-    const gh = this.github;
-    const local = this.ghLocal;
-    const stored = gh?.configured
-      ? `credencial guardada${gh.login ? ` · ${gh.login}` : ""}`
-      : "sin credencial: lanzar un run no funcionará";
-    const localLine = !local
-      ? "comprobando gh…"
-      : !local.installed
-        ? "gh no está instalado en este equipo"
-        : local.ok
-          ? `sesión de gh: ${local.login ?? "activa"}`
-          : "gh no tiene sesión";
-    return v_flex().gap(4)
-      .child(div().pt(8).text_size(11).font_semibold().text_color(t.muted).child("GITHUB (D20)"))
-      .child(div().text_size(11.5).text_color(gh?.configured ? t.working : t.blocked).child(stored))
-      .child(div().text_size(11).text_color(t.dim).child(localLine))
-      .child(h_flex().gap(6).flex_wrap()
-        .when(Boolean(local?.ok), (el) => el.child(this.button("gh-use", this.ghBusy ? "Guardando…" : "Usar mi sesión de gh", true, (cx) => this.useGhSession(cx))))
-        .when(Boolean(local?.installed) && !local?.ok, (el) => el.child(this.button("gh-login", "Iniciar sesión", true, () => this.ghLogin())))
-        .when(Boolean(gh?.configured), (el) => el.child(this.button("gh-remove", "Quitar", false, (cx) => this.removeGithub(cx)))))
-      .child(div().text_size(11).text_color(t.dim)
-        .child("El token sale de `gh auth token` y lo guarda el orquestador; llega a cada run por stdin, nunca a la imagen."));
   }
 
   saveCredential(cx) {
@@ -516,25 +529,6 @@ export default class BondSettings extends View {
     });
   }
 
-  rebuild(cx) {
-    if (this.busy) return;
-    const p = props();
-    this.busy = true;
-    this.error = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        const res = await api("/system/rebuild", { method: "POST", body: {} });
-        notify({ title: "Imagen reconstruida", body: String(res?.image ?? ""), level: "success" });
-        closeOverlay(p.overlay);
-      } catch (e) {
-        this.error = String(e?.message ?? e);
-        this.busy = false;
-        cx.notify();
-      }
-    });
-  }
-
   // ---- W-P2: wizard (D-W1) -----------------------------------------------------------
 
   // What the orchestrator is missing; empty when complete. Used by the panel section and
@@ -588,47 +582,22 @@ export default class BondSettings extends View {
     cx.notify();
   }
 
+  /** Agentes needs a selection and one credential; GitHub and Imagen can stay pending. */
   wizNext(cx) {
     if (this.busy || !this.setup) return;
-    if (this.step === 1) {
-      const sel = this.selectedAgents();
-      if (sel.length === 0) {
-        this.error = "Elige al menos un agente para continuar.";
+    if (WIZARD_STEPS[this.step - 1] === "agents") {
+      if (!this.selectedAgents().length) {
+        this.error = "Añade al menos un agente para continuar.";
         cx.notify();
         return;
       }
-      // Criterio 2: la selección ya se guardó con cada clic; si alguno falló,
-      // se reintenta aquí antes de colar al paso 2.
-      if (this.wizSelection === null) {
-        this.step = 2;
-        this.error = null;
+      if (!this.anyCredential()) {
+        this.error = "Conecta al menos un agente: sin credencial ningún ticket puede arrancar.";
         cx.notify();
         return;
       }
-      this.busy = true;
-      this.error = null;
-      cx.notify();
-      cx.spawn(async (cx) => {
-        try {
-          this.setup = await api("/setup", { method: "PUT", body: { agents_selected: sel } });
-          this.wizSelection = null;
-          this.step = 2;
-        } catch (e) {
-          this.error = String(e?.message ?? e);
-        }
-        this.busy = false;
-        cx.notify();
-      });
-      return;
     }
-    if (this.step === 2 && !this.anyCredential()) {
-      // criterion 3: «Finalizar» exige al menos un agente con credencial; no dejar
-      // colar eso tan tarde.
-      this.error = "Finalizar exige al menos un agente con credencial: guarda una arriba.";
-      cx.notify();
-      return;
-    }
-    this.step = Math.min(4, this.step + 1);
+    this.step = Math.min(WIZARD_STEPS.length, this.step + 1);
     this.error = null;
     cx.notify();
   }
@@ -645,10 +614,9 @@ export default class BondSettings extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        // criterion 5: setup_done only via this explicit write (W-P1); the wizard never
-        // bothers again, Ajustes keeps showing and editing the state.
+        // setup_done only via this explicit write (W-P1); the wizard never bothers again.
         this.setup = await api("/setup", { method: "PUT", body: { setup_done: true } });
-        notify({ title: "Configuración guardada", body: "Ajustes siempre muestra y edita el estado.", level: "success" });
+        notify({ title: "Configuración guardada", body: "Puedes cambiarla cuando quieras en Ajustes.", level: "success" });
         setShared(RELOAD_KEY, Date.now());
         closeOverlay(props().overlay);
       } catch (e) {
@@ -659,23 +627,17 @@ export default class BondSettings extends View {
     });
   }
 
-  // Step 4 rebuild (image plan P2): carries the agents chosen in step 1 so the image is
-  // built with runner/setup.sh installing exactly those; it keeps the wizard open to
-  // finish after.
-  wizRebuild(cx) {
+  /** Rebuilds the runner image with the chosen agents (the orchestrator falls back to the
+   *  same selection when the list is empty). Credentials are never touched. */
+  rebuildImage(cx) {
     if (this.rbBusy) return;
     const agents = this.selectedAgents();
-    if (!agents.length) {
-      this.error = "Elige al menos un agente en el paso 1 antes de reconstruir.";
-      cx.notify();
-      return;
-    }
     this.rbBusy = true;
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await api("/system/rebuild", { method: "POST", body: { agents } });
+        const res = await api("/system/rebuild", { method: "POST", body: agents.length ? { agents } : {} });
         notify({ title: "Imagen reconstruida", body: String(res?.image ?? ""), level: "success" });
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -686,6 +648,293 @@ export default class BondSettings extends View {
       } catch {}
       cx.notify();
     });
+  }
+
+  /** Opens the credential or login dialog of an agent on top of this one. */
+  openCredential(agent) {
+    const c = (this.creds ?? []).find((x) => x.agent === agent);
+    openOverlay({
+      mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
+      props: LOGIN_TEXT[agent] ? { view: "agy-login", agent } : { view: "credential", agent, provider: c?.provider ?? "" },
+    });
+  }
+
+  // ---- Plan bond-app-ajustes-imagen P1: the dialog ------------------------------------
+
+  tone(t, name) {
+    if (name === "ok") return stateColor(t, "running");
+    if (name === "waiting") return stateColor(t, "waiting");
+    if (name === "error") return t.blocked;
+    return t.dim;
+  }
+
+  /** A small «● text» status line. */
+  status(id, text, color) {
+    return h_flex().id(id).gap(6).items_center()
+      .child(div().w(7).h(7).rounded(4).bg(color))
+      .child(div().text_size(UI.text.body).font_semibold().text_color(color).child(text));
+  }
+
+  sectionTitle(title, subtitle) {
+    const t = theme();
+    return v_flex().gap(2)
+      .child(div().text_size(UI.text.title + 3).font_family(UI.fontSans).font_semibold().text_color(t.foreground).child(title))
+      .when(Boolean(subtitle), (el) => el.child(div().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.muted).child(subtitle)));
+  }
+
+  note(text) {
+    return div().text_size(UI.text.small).font_family(UI.fontSans).text_color(theme().dim).child(text);
+  }
+
+  tipButton(id, text, primary, tip, action) {
+    return this.button(id, text, primary, action).tooltip(tip);
+  }
+
+  agentBadge(agent, size = 22) {
+    const t = theme();
+    const pic = agentIcon(agent);
+    const box = div().w(size).h(size).flex_none().rounded(6).bg(t.raised).border_1().border_color(t.border)
+      .flex().items_center().justify_center();
+    if (!pic) return box.child(div().text_size(UI.text.tiny).font_semibold().text_color(t.muted).child(agent.slice(0, 2)));
+    const s = Math.round(size * 0.62);
+    return box.child(pic.tint ? svg(pic.icon).size(s).text_color(t.foreground) : image(pic.icon).w(s).h(s));
+  }
+
+  orchestratorSection() {
+    const t = theme();
+    const c = this.conn;
+    const labels = { ok: "Conectado", down: "No responde", "no-token": "Sin fichero de token", "bad-token": "El token no es de este orquestador", error: "Error al hablar con la API" };
+    const busy = { reconnect: "Reconectando…", restart: "Reiniciando…", start: "Arrancando…" }[this.connBusy];
+    const text = busy ?? (!c ? "Comprobando…" : labels[c.state] ?? c.state);
+    const color = busy || !c ? t.dim : this.tone(t, c.state === "ok" ? "ok" : "error");
+    const canRestart = c?.state === "ok" || c?.state === "error";
+    const needsStart = c?.state === "down" || c?.state === "no-token";
+    return v_flex().gap(12)
+      .child(this.sectionTitle("Orquestador", "El proceso local que lanza los runs y guarda credenciales."))
+      .child(v_flex().gap(4)
+        .child(this.status("conn-status", text, color))
+        .child(div().text_size(UI.text.small).text_color(t.muted).child(apiUrl())))
+      .when(Boolean(c?.detail) && c?.state !== "ok" && !busy, (el) => el.child(this.note(c.detail)))
+      .when(c?.state === "bad-token", (el) => el.child(this.note("Reinstala apuntando a su token: npm run app:install -- --token-file <data-dir>/token")))
+      .child(h_flex().gap(6)
+        .when(needsStart, (el) => el.child(this.button("conn-start", "Arrancar", true, (cx) => this.startOrchestrator(cx))))
+        .child(this.tipButton("conn-reconnect", "Reconectar", false, "Vuelve a leer el token y comprueba la conexión", (cx) => this.reconnect(cx)))
+        .when(canRestart, (el) => el.child(this.tipButton("conn-restart", "Reiniciar", false,
+          "Para y arranca el orquestador con el mismo comando. Los runs con contenedor vivo siguen y se reconcilian al volver.",
+          (cx) => this.restartOrchestrator(cx)))));
+  }
+
+  /** One row of the Agentes section: icon, name, credential state and one action. */
+  agentRow(name) {
+    const t = theme();
+    const s = this.setup;
+    const configured = Boolean((s?.agents ?? []).find((a) => a.agent === name)?.configured);
+    const c = (this.creds ?? []).find((x) => x.agent === name);
+    const exp = c?.expires_at ? Date.parse(c.expires_at) : null;
+    const expired = exp !== null && exp < Date.now();
+    const soon = exp !== null && !expired && exp - Date.now() < 30 * DAY;
+    const inImage = !missingInImage(s).includes(name);
+    let text;
+    let color;
+    if (!configured) {
+      text = BLOCKING.has(name) ? "sin credencial · sus tickets se bloquean" : "sin credencial";
+      color = this.tone(t, BLOCKING.has(name) ? "error" : "waiting");
+    } else if (expired) {
+      text = `caducó el ${String(c.expires_at).slice(0, 10)}`;
+      color = this.tone(t, "error");
+    } else {
+      text = (c?.email || c?.provider || "credencial guardada") + expiryText(c?.expires_at);
+      color = soon ? this.tone(t, "waiting") : t.muted;
+    }
+    const action = name === "pi" ? (configured ? "Configurar" : "Conectar") : (configured ? "Renovar" : "Conectar");
+    return h_flex().id(`agent-row-${name}`).gap(10).items_center().px(10).py(8).rounded(UI.radius)
+      .border_1().border_color(t.border).bg(t.background)
+      .child(this.agentBadge(name))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child(name))
+        .child(div().text_size(UI.text.small).text_color(color).truncate().child(text))
+        .when(!inImage, (el) => el.child(div().id(`agent-noimage-${name}`).text_size(UI.text.small).text_color(this.tone(t, "waiting"))
+          .cursor_pointer().on_click((_e, cx) => { this.goTo(cx, "image"); })
+          .child("⟳ no está en la imagen: reconstrúyela en Imagen"))))
+      .child(this.button(`agent-cred-${name}`, action, !configured || expired, () => this.openCredential(name))
+        .tooltip(name === "pi"
+          ? "Abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional); los modelos se cargan del provider."
+          : LOGIN_TEXT[name] ? `${LOGIN_TEXT[name].title} en un contenedor efímero` : "Pega la config del agente tras iniciar sesión"))
+      .child(div().id(`agent-remove-${name}`).w(22).h(22).rounded(UI.radius).flex().items_center().justify_center()
+        .text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
+        .tooltip("Quitar de tus agentes (la credencial se conserva)")
+        .on_click((_e, cx) => this.toggleAgent(cx, name)).child("✕"));
+  }
+
+  agentsSection() {
+    const t = theme();
+    const s = this.setup;
+    if (!s) return v_flex().gap(12).child(this.sectionTitle("Agentes")).child(this.note("Cargando…"));
+    const sel = this.selectedAgents();
+    const others = (s.agents ?? []).map((a) => a.agent).filter((a) => !sel.includes(a));
+    return v_flex().gap(12)
+      .child(this.sectionTitle("Agentes", "Los agentes que pueden trabajar en tus tickets."))
+      .when(sel.length === 0, (el) => el.child(this.note("Aún no has elegido ninguno: añade al menos uno.")))
+      .child(v_flex().gap(6).children(sel.map((name) => this.agentRow(name))))
+      .when(others.length > 0, (el) => el.child(v_flex().gap(6)
+        .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("Añadir agente"))
+        .child(h_flex().gap(6).flex_wrap().children(others.map((name) =>
+          h_flex().id(`agent-add-${name}`).gap(6).items_center().h(UI.button).pl(4).pr(10).rounded(UI.radius)
+            .border_1().border_color(t.border).bg(t.raised).cursor_pointer()
+            .hover((st) => st.bg(t.hover))
+            .on_click((_e, cx) => this.toggleAgent(cx, name))
+            .child(this.agentBadge(name, 18))
+            .child(div().text_size(UI.text.small).text_color(t.foreground).child(`+ ${name}`)))))))
+      .child(this.note("Las credenciales se guardan en el orquestador y llegan a cada run por stdin; nunca van en la imagen."));
+  }
+
+  githubSection() {
+    const t = theme();
+    const gh = this.github;
+    const local = this.ghLocal;
+    const stored = Boolean(gh?.configured);
+    const localLine = !local
+      ? "Comprobando gh en este equipo…"
+      : !local.installed
+        ? "gh no está instalado en este equipo."
+        : local.ok
+          ? `gh en este equipo: sesión de ${local.login ?? "GitHub"}.`
+          : "gh en este equipo no tiene sesión.";
+    const canUse = Boolean(local?.ok) && (!stored || (local.login && local.login !== gh?.login));
+    return v_flex().gap(12)
+      .child(this.sectionTitle("GitHub", "Para clonar los repos de los tickets, crear ramas y abrir PR."))
+      .child(v_flex().gap(4)
+        .child(this.status("gh-status", stored ? `Conectado${gh.login ? ` como ${gh.login}` : ""}` : "Sin conectar",
+          this.tone(t, stored ? "ok" : "error")))
+        .when(!stored, (el) => el.child(this.note("Sin GitHub no se pueden lanzar tickets.")))
+        .child(this.note(localLine)))
+      .child(h_flex().gap(6).flex_wrap()
+        .when(canUse, (el) => el.child(this.tipButton("gh-use", this.ghBusy ? "Guardando…" : `Usar la sesión de gh${local?.login ? ` (${local.login})` : ""}`, true,
+          "Lee `gh auth token` y lo guarda el orquestador; llega a cada run por stdin, nunca a la imagen.", (cx) => this.useGhSession(cx))))
+        .when(Boolean(local?.installed) && !local?.ok, (el) => el.child(this.button("gh-login", "Iniciar sesión en gh", !stored, () => this.ghLogin())))
+        .when(stored, (el) => el.child(this.button("gh-remove", "Quitar", false, (cx) => this.removeGithub(cx)))));
+  }
+
+  imageSection() {
+    const t = theme();
+    const s = this.setup;
+    const img = s?.image ?? {};
+    const missing = missingInImage(s);
+    const extra = (img.agents ?? []).filter((a) => !this.selectedAgents().includes(a));
+    const needs = !img.present || missing.length > 0;
+    return v_flex().gap(12)
+      .child(this.sectionTitle("Imagen del runner", "La imagen Docker en la que corre cada run, con los agentes elegidos."))
+      .child(v_flex().gap(6)
+        .child(this.status("image-status", !s ? "Comprobando…" : img.present ? "Construida" : "No hay imagen",
+          !s ? t.dim : this.tone(t, img.present ? "ok" : "error")))
+        .when(Boolean(img.present && img.agents?.length), (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
+          .child(div().text_size(UI.text.small).text_color(t.muted).child("Lleva:"))
+          .children(img.agents.map((a) => h_flex().id(`image-agent-${a}`).gap(4).items_center()
+            .child(this.agentBadge(a, 18)).child(div().text_size(UI.text.small).text_color(t.foreground).child(a))))))
+        .when(missing.length > 0, (el) => el.child(div().id("image-stale").text_size(UI.text.small).text_color(this.tone(t, "waiting"))
+          .child(`⟳ Faltan ${missing.join(", ")}: reconstruye para poder usarlos.`)))
+        .when(extra.length > 0, (el) => el.child(this.note(`También lleva ${extra.join(", ")}, que no tienes elegidos.`))))
+      .child(h_flex().gap(6).items_center()
+        .child(this.button("image-rebuild", this.rbBusy ? "Reconstruyendo…" : (img.present ? "Reconstruir" : "Construir"), needs && !this.rbBusy, (cx) => this.rebuildImage(cx)))
+        .when(this.rbBusy, (el) => el.child(this.note("Puede tardar unos minutos."))))
+      .child(this.note("Reconstruir trae las versiones fijadas de bond, hc y los agentes. No toca las credenciales."));
+  }
+
+  advancedSection() {
+    const t = theme();
+    const s = this.setup;
+    const row = (label, value) => h_flex().gap(10).items_start()
+      .child(div().w(150).flex_none().text_size(UI.text.small).text_color(t.muted).child(label))
+      .child(div().flex_1().min_w(0).text_size(UI.text.small).text_color(t.foreground).child(value));
+    return v_flex().gap(12)
+      .child(this.sectionTitle("Avanzado"))
+      .child(v_flex().gap(8)
+        .child(row("API", apiUrl()))
+        .child(row("Asistente", s ? (s.setup_done ? "terminado" : "sin terminar") : "—"))
+        .child(row("Credenciales", "En el orquestador, 0600; llegan a cada run por stdin.")))
+      .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
+        this.view = "wizard";
+        this.step = 1;
+        this.error = null;
+        cx.notify();
+      })));
+  }
+
+  goTo(cx, id) {
+    if (this.view === "wizard") {
+      const i = WIZARD_STEPS.indexOf(id);
+      if (i >= 0) this.step = i + 1;
+    } else {
+      this.section = id;
+    }
+    this.error = null;
+    cx.notify();
+  }
+
+  /** The section shown: the wizard's step, or the chosen one (agents until loaded). */
+  currentSection() {
+    return this.view === "wizard" ? WIZARD_STEPS[this.step - 1] : (this.section ?? "agents");
+  }
+
+  navItem(id, label, active, mark, onClick) {
+    const t = theme();
+    return h_flex().id(`nav-${id}`).h(30).px(10).gap(8).items_center().rounded(UI.radius).cursor_pointer()
+      .bg(active ? t.selected : t.popover)
+      .hover((st) => st.bg(active ? t.selected : t.hover))
+      .on_click((_e, cx) => onClick(cx))
+      .child(div().flex_1().min_w(0).truncate().text_size(UI.text.body).font_family(UI.fontSans)
+        .font_weight(active ? 600 : 400).text_color(active ? t.foreground : t.muted).child(label))
+      .when(Boolean(mark), (el) => el.child(div().id(`nav-mark-${id}`).text_size(UI.text.small).font_semibold()
+        .text_color(this.tone(t, mark.tone)).child(mark.mark)));
+  }
+
+  renderSettings() {
+    const t = theme();
+    const wizard = this.view === "wizard";
+    const current = this.currentSection();
+    const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds });
+    const nav = wizard
+      ? WIZARD_STEPS.map((id, i) => {
+        const label = SECTIONS.find((x) => x.id === id).label;
+        const mark = i + 1 < this.step ? { mark: "✓", tone: "ok" } : marks[id] ?? null;
+        return this.navItem(id, `${i + 1}  ${label}`, current === id, mark, (cx) => this.goTo(cx, id));
+      })
+      : SECTIONS.map((x) => this.navItem(x.id, x.label, current === x.id, marks[x.id] ?? null, (cx) => this.goTo(cx, x.id)));
+    const body = {
+      orchestrator: () => this.orchestratorSection(),
+      agents: () => this.agentsSection(),
+      github: () => this.githubSection(),
+      image: () => this.imageSection(),
+      advanced: () => this.advancedSection(),
+    }[current]();
+    const actions = [];
+    if (wizard) {
+      if (this.step > 1) actions.push(this.button("wiz-back", "Atrás", false, (cx) => this.wizBack(cx)));
+      actions.push(this.step < WIZARD_STEPS.length
+        ? this.button("wiz-next", "Siguiente", true, (cx) => this.wizNext(cx))
+        : this.button("wiz-finish", this.busy ? "Guardando…" : "Finalizar", true, (cx) => this.wizFinish(cx)));
+    }
+    const pending = wizard && this.step === WIZARD_STEPS.length && this.setup && !this.setup.complete ? this.pendingParts(this.setup) : [];
+    return v_flex().id(wizard ? "bond-wizard" : "bond-settings-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .size_full().bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground)
+      .font_family("JetBrains Mono").overflow_hidden()
+      .child(h_flex().h(46).flex_none().px(16).gap(10).items_center().border_b_1().border_color(t.border)
+        .child(div().flex_1().text_size(UI.text.title + 2).font_family(UI.fontSans).font_semibold()
+          .child(wizard ? "Configuración inicial" : "Ajustes"))
+        .when(wizard, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(`Paso ${this.step} de ${WIZARD_STEPS.length}`)))
+        .child(div().id("settings-close").w(24).h(24).rounded(UI.radius).flex().items_center().justify_center()
+          .text_color(t.muted).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
+          .tooltip("Cerrar (Esc). Lo guardado no se pierde.")
+          .on_click(() => closeOverlay(props().overlay)).child("✕")))
+      .child(h_flex().flex_1().min_h(0).items_start()
+        .child(v_flex().id("settings-nav").w(176).flex_none().h_full().p(8).gap(2).border_r_1().border_color(t.border).children(nav))
+        .child(v_flex().id("settings-body").flex_1().min_w(0).h_full().p(20).gap(14).overflow_y_scrollbar()
+          .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
+          .child(body)
+          .when(Boolean(this.error), (el) => el.child(div().id("settings-error").text_size(UI.text.small).text_color(t.blocked).child(this.error)))
+          .when(pending.length > 0, (el) => el.child(this.note(`Al finalizar quedará pendiente: ${pending.join(" · ")}. Podrás completarlo en Ajustes.`)))))
+      .when(wizard, (el) => el.child(h_flex().h(52).flex_none().px(16).gap(8).items_center().justify_end().border_t_1().border_color(t.border)
+        .children(actions)));
   }
 
   key(e, cx) {
@@ -704,33 +953,6 @@ export default class BondSettings extends View {
       .border_color(primary ? t.solid : t.border).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(UI.text.small).font_family("JetBrains Mono").font_medium()
       .cursor_pointer().hover((s) => s.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
-  }
-
-  // «Orquestador»: why the mods can't talk to it and the way out. «Reconectar» forgets the
-  // cached token and checks again; «Reiniciar» asks the orchestrator to stop like Ctrl+C
-  // and start again with the same command and environment (POST /system/restart);
-  // «Arrancar», when it does not answer, opens a tab with the command app:install wrote.
-  orchestratorSection() {
-    const t = theme();
-    const c = this.conn;
-    const labels = { ok: "Conectado", down: "No responde", "no-token": "Sin fichero de token", "bad-token": "El token no es de este orquestador", error: "Error al hablar con la API" };
-    const busy = { reconnect: "Reconectando…", restart: "Reiniciando…", start: "Arrancando…" }[this.connBusy];
-    const status = busy ?? (!c ? "Comprobando…" : labels[c.state] ?? c.state);
-    const tone = busy || !c ? t.dim : c.state === "ok" ? t.working : t.blocked;
-    const canRestart = c?.state === "ok" || c?.state === "error";
-    const needsStart = c?.state === "down" || c?.state === "no-token";
-    return v_flex().gap(4)
-      .child(div().text_size(11).font_semibold().text_color(t.muted).child("ORQUESTADOR"))
-      .child(div().id("conn-status").text_size(11.5).font_semibold().text_color(tone).child(status))
-      .when(Boolean(c?.detail) && !busy, (el) => el.child(div().text_size(11).text_color(t.dim).child(c.detail)))
-      .child(h_flex().gap(6).pt(2)
-        .child(this.button("conn-reconnect", "Reconectar", false, (cx) => this.reconnect(cx)))
-        .when(canRestart, (el) => el.child(this.button("conn-restart", "Reiniciar orquestador", false, (cx) => this.restartOrchestrator(cx))))
-        .when(needsStart, (el) => el.child(this.button("conn-start", "Arrancar orquestador", true, (cx) => this.startOrchestrator(cx)))))
-      .when(c?.state === "bad-token", (el) => el.child(div().text_size(11).text_color(t.dim)
-        .child("Reinstala apuntando a su token: npm run app:install -- --token-file <data-dir>/token")))
-      .child(div().text_size(11).text_color(t.dim)
-        .child("Reiniciar no para los runs: los que tienen el contenedor vivo siguen y el orquestador los reconcilia al volver."));
   }
 
   reconnect(cx) {
@@ -797,33 +1019,6 @@ export default class BondSettings extends View {
       this.load(cx);
       cx.notify();
     });
-  }
-
-  // W-P2: «Configuración» in the Ajustes panel: the aggregated state at a glance, with
-  // «Reabrir asistente» always visible (D-W2). Each piece is edited by the sections below.
-  setupSection() {
-    const t = theme();
-    const s = this.setup;
-    const pend = this.pendingParts(s);
-    const mark = (name) => {
-      const a = s?.agents?.find((x) => x.agent === name);
-      return `${name}${a?.configured ? " ✓" : " ✗"}`;
-    };
-    return v_flex().gap(4)
-      .child(div().text_size(11).font_semibold().text_color(t.muted).child("CONFIGURACIÓN (W-P2)"))
-      .child(div().id("setup-status").text_size(11.5).font_semibold()
-        .text_color(!s ? t.dim : s.complete ? t.working : t.blocked)
-        .child(!s ? "Sin datos del orquestador" : s.complete ? "Configuración completa" : `Pendiente: ${pend.join(" · ")}`))
-      .when(Boolean(s), (el) => el
-        .child(div().text_size(11).text_color(t.dim)
-          .child(`Agentes elegidos: ${s.agents_selected.length ? s.agents_selected.map(mark).join("  ") : "ninguno"}`))
-        .child(div().text_size(11).text_color(t.dim).child(`Asistente: ${s.setup_done ? "terminado" : "sin terminar"}`)))
-      .child(h_flex().pt(2)
-        .child(this.button("wiz-reopen", "Reabrir asistente", false, () => openOverlay({
-          mod: "bond-settings", kind: "dialog", modal: true, width: 560, height: 0.92,
-          props: { view: "wizard", step: 1 },
-        }))))
-      .child(div().text_size(11).text_color(t.dim).child("Cada pieza se edita abajo: gh, credenciales y rebuild."));
   }
 
   startAgyLogin(cx) {
@@ -947,6 +1142,7 @@ export default class BondSettings extends View {
       try {
         await api(`/settings/${this.loginAgent ?? "agy"}/login/finish`, { method: "POST" });
       } catch {}
+      setShared(RELOAD_KEY, Date.now());
       if (p.overlay) {
         closeOverlay(p.overlay);
       }
@@ -1025,44 +1221,6 @@ export default class BondSettings extends View {
     return this.renderDialog(L.title, children, actions, true);
   }
 
-  renderPanel() {
-    const t = theme();
-    const row = (c) => {
-      const login = LOGIN_TEXT[c.agent];
-      const statusText = c.configured
-        ? (c.email ? c.email : `credencial${c.provider ? ` · ${c.provider}` : ""}`) + expiryText(c.expires_at)
-        : "sin credencial";
-      const btnText = login ? login.button : (c.configured ? "Renovar" : "Iniciar");
-      return h_flex().id(`cred-${c.agent}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
-        .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(c.agent))
-        .child(div().flex_1().text_size(UI.text.small).text_color(c.configured ? t.working : t.dim).truncate()
-          .child(statusText))
-        .child(this.button(`renew-${c.agent}`, btnText, false, () => openOverlay({
-          mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
-          props: login ? { view: "agy-login", agent: c.agent } : { view: "credential", agent: c.agent, provider: c.provider ?? "" },
-        })));
-    };
-    return v_flex().id("bond-settings").size_full().p(10).gap(8).bg(t.chrome).text_color(t.foreground).font_family("JetBrains Mono").overflow_y_scrollbar()
-      .child(h_flex().items_center()
-        .child(div().flex_1().text_size(UI.text.title).font_semibold().child("Ajustes"))
-        .child(div().id("settings-close").w(24).h(22).rounded(UI.radius).flex().items_center().justify_center()
-          .text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("layout.toggle", { id: "settings" })).child("✕")))
-      .child(this.orchestratorSection())
-      .child(this.setupSection())
-      .child(this.githubSection())
-      .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("CREDENCIALES DE AGENTES (D7)"))
-      .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
-      .children(this.creds.map(row))
-      .child(div().text_size(UI.text.small).text_color(t.dim)
-        .child("Sin credencial, los tickets de agy y claude quedan bloqueados (los demás arrancan igual); si una caduca, renuévala aquí."))
-      .child(div().pt(8).text_size(UI.text.small).font_semibold().text_color(t.muted).child("IMAGEN DEL RUNNER"))
-      .child(this.button("rebuild", "Rebuild…", false, () => openOverlay({
-        mod: "bond-settings", kind: "dialog", modal: true, width: 420, props: { view: "rebuild" },
-      })))
-      .child(div().text_size(UI.text.small).text_color(t.dim).child("El rebuild no toca ni renueva las credenciales."));
-  }
-
   renderDialog(title, body, actions, fit = false) {
     const t = theme();
     // W-P5: con `fit` el diálogo ocupa la altura acotada del overlay (height: 0.92)
@@ -1080,93 +1238,6 @@ export default class BondSettings extends View {
       .child(h_flex().pt(8).gap(8).justify_end().children(actions));
   }
 
-  // ---- W-P2: the wizard itself ---------------------------------------------------------
-
-  wizardStepBody() {
-    const t = theme();
-    if (!this.setup) return div().text_size(UI.text.small).text_color(t.muted).child("Comprobando estado de la configuración…");
-    if (this.step === 1) {
-      const sel = this.selectedAgents();
-      const rows = (this.setup.agents ?? []).map((a) =>
-        h_flex().id(`wiz-agent-${a.agent}`).gap(8).items_center().px(4).py(4).rounded(UI.radius).cursor_pointer()
-          .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => this.toggleAgent(cx, a.agent))
-          .child(div().w(30).text_size(UI.text.body).text_color(sel.includes(a.agent) ? t.working : t.dim)
-            .child(sel.includes(a.agent) ? "[x]" : "[ ]"))
-          .child(div().text_size(UI.text.body).text_color(t.foreground).child(a.agent)));
-      return v_flex().gap(6)
-        .child(div().text_size(11.5).text_color(t.muted).child("Con qué agentes vas a trabajar. La imagen del runner soporta estos cinco; los demás entrarán cuando la imagen los soporte."))
-        .children(rows)
-        .child(div().text_size(11).text_color(t.dim).child("Aquí solo se guarda la selección; las credenciales son en el siguiente paso."));
-    }
-    if (this.step === 2) {
-      const s = this.setup;
-      const rows = (s.agents_selected ?? []).map((name) => {
-        const state = (s.agents ?? []).find((a) => a.agent === name);
-        const c = this.creds.find((x) => x.agent === name);
-        const configured = Boolean(state?.configured);
-        const bits = [c?.provider, c?.updated_at ? String(c.updated_at).slice(0, 10) : null].filter(Boolean);
-        const login = LOGIN_TEXT[name];
-        const status = configured ? (c?.email ? c.email : ["credencial", ...bits].join(" · ")) + expiryText(c?.expires_at) : "sin credencial";
-        const btnLabel = login ? login.button : (configured ? "Renovar" : "Iniciar");
-        return h_flex().id(`wiz-cred-row-${name}`).gap(8).items_center().py(4).font_family("JetBrains Mono")
-          .child(div().w(70).text_size(UI.text.body).text_color(t.foreground).child(name))
-          .child(div().flex_1().text_size(UI.text.small).text_color(configured ? t.working : t.dim).truncate().child(status))
-          .child(this.button(`wiz-cred-${name}`, btnLabel, false, () => openOverlay({
-            mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
-            props: login ? { view: "agy-login", agent: name } : { view: "credential", agent: name, provider: c?.provider ?? "" },
-          })));
-      });
-      return v_flex().gap(6)
-        .child(div().text_size(11.5).text_color(t.muted).child("Inicia sesión con cada agente y pega aquí su config (D7). Hace falta al menos un agente con credencial para poder finalizar."))
-        .child(div().text_size(11).text_color(t.dim).child("pi no necesita escribir JSON: «Iniciar» abre el formulario «modelo local / OpenAI-compatible» (nombre, URL, clave opcional); al salir del campo URL se cargan los modelos del provider para marcarlos con checkboxes, y entre ellos se elige el de sugerencias. El paquete supi aún no está en la imagen del runner (P2 del plan de la imagen, pendiente): la elección se guarda y queda inactiva hasta que lo incluya. La config completa se sigue pudiendo pegar en «modo avanzado»."))
-        .when(rows.length === 0, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child("No hay agentes elegidos: vuelve atrás y elige al menos uno.")))
-        .children(rows)
-        .when(!this.anyCredential(), (el) => el.child(div().text_size(11).text_color(t.blocked).child("Finalizar exige al menos un agente con credencial.")));
-    }
-    if (this.step === 3) {
-      return v_flex().gap(6)
-        .child(this.githubSection())
-        .child(div().text_size(11).text_color(t.dim).child("Sin GitHub no se podrán clonar los repos al lanzar tickets; puedes conectarlo luego desde Ajustes."));
-    }
-    const img = this.setup.image ?? {};
-    return v_flex().gap(6)
-      .child(div().text_size(11.5).text_color(t.muted).child("La imagen del runner se construye con «Rebuild», con las versiones fijadas de bond, hc y los agentes elegidos en el paso 1."))
-      .child(div().id("wiz-image-state").text_size(UI.text.small).font_semibold()
-        .text_color(img.present ? t.working : t.blocked)
-        .child(img.present ? `imagen presente${img.agents?.length ? ` · agentes en la imagen: ${img.agents.join(", ")}` : ""}` : "imagen ausente: «Rebuild» la construye"))
-      .child(div().text_size(11).text_color(t.dim)
-        .child(this.selectedAgents().length
-          ? `Rebuild instalará en la imagen: ${this.selectedAgents().join(", ")} (más gh y la CLI de Azure DevOps).`
-          : "Aún no has elegido agentes: «Rebuild» construiría la imagen mínima (pi)."))
-      .child(h_flex().gap(6)
-        .child(this.button("wiz-rebuild", this.rbBusy ? "Reconstruyendo…" : "Rebuild", false, (cx) => this.wizRebuild(cx))))
-      .when(!this.setup.complete, (el) => el.child(div().text_size(11).text_color(t.dim).child(`Al finalizar quedará pendiente: ${this.pendingParts(this.setup).join(" · ")}. Podrás arreglarlo desde Ajustes.`)));
-  }
-
-  renderWizard() {
-    const t = theme();
-    const titles = ["agentes", "credenciales", "GitHub", "imagen"];
-    const steps = h_flex().gap(10).items_center()
-      .children(titles.map((title, i) => div().id(`wiz-step-${i + 1}`).text_size(UI.text.tiny).font_semibold()
-        .text_color(this.step === i + 1 ? t.accent : t.dim).child(`${i + 1} ${title}`)));
-    const actions = [];
-    if (this.step > 1) actions.push(this.button("wiz-back", "Atrás", false, (cx) => this.wizBack(cx)));
-    actions.push(this.step < 4
-      ? this.button("wiz-next", this.busy && this.step === 1 ? "Guardando…" : "Siguiente", true, (cx) => this.wizNext(cx))
-      : this.button("wiz-finish", this.busy ? "Guardando…" : "Finalizar", true, (cx) => this.wizFinish(cx)));
-    return v_flex().id("bond-wizard").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().h_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
-      .child(h_flex().items_center().child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child("Asistente de configuración"))
-        .child(div().text_size(UI.text.small).text_color(t.dim).child(`PASO ${this.step} DE 4 · Esc`)))
-      .child(steps)
-      .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().gap(10).child(this.wizardStepBody()))
-      .when(Boolean(this.loadError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(`API: ${this.loadError}`)))
-      .when(Boolean(this.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(this.error)))
-      .child(h_flex().pt(8).gap(8).justify_end().children(actions))
-      .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Esc cierra sin perder lo guardado; «Reabrir asistente» en Ajustes abre de nuevo cuando quieras."));
-  }
-
   // W-P3: the pi credential dialog, built from the four fields (pi-models.js makes the
   // models.json); «modo avanzado» swaps to the full-JSON paste from W-P2.
   renderPiCredential(p) {
@@ -1175,7 +1246,7 @@ export default class BondSettings extends View {
     const input = (state) => Input.new(state).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5);
     if (this.advanced) {
       return this.renderDialog(`Credencial de ${p.agent}`, [
-        div().text_size(11.5).text_color(t.dim).child("Modo avanzado: pega el models.json completo del agente (D7). Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),
+        div().text_size(11.5).text_color(t.dim).child("Modo avanzado: pega el models.json completo del agente. Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),
         Input.new(this.provider).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
         Textarea.new(this.config).h(150).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
       ], [
@@ -1279,11 +1350,10 @@ export default class BondSettings extends View {
   render() {
     const t = theme();
     const p = props() ?? {};
-    if (this.view === "wizard") return this.renderWizard();
     if (this.view === "credential" && this.isPi) return this.renderPiCredential(p);
     if (this.view === "credential") {
       return this.renderDialog(`Credencial de ${p.agent}`, [
-        div().text_size(11.5).text_color(t.dim).child("Pega la config del agente tras iniciar sesión (D7). Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),
+        div().text_size(11.5).text_color(t.dim).child("Pega la config del agente tras iniciar sesión. Se guarda en el orquestador y llega a cada run por stdin; no va en la imagen."),
         Input.new(this.provider).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
         Textarea.new(this.config).h(150).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12),
       ], [
@@ -1292,14 +1362,6 @@ export default class BondSettings extends View {
       ], true);
     }
     if (this.view === "agy-login") return this.renderAgyLogin(p);
-    if (this.view === "rebuild") {
-      return this.renderDialog("¿Reconstruir la imagen del runner?", [
-        div().text_size(12.5).text_color(t.muted).child("Trae las versiones fijadas de bond, hc y los agentes. Puede tardar minutos. No toca las credenciales."),
-      ], [
-        this.button("rb-back", "Volver", false, () => closeOverlay(p.overlay)),
-        this.button("rb-go", this.busy ? "Reconstruyendo…" : "Rebuild", true, (cx) => this.rebuild(cx)),
-      ]);
-    }
-    return this.renderPanel();
+    return this.renderSettings();
   }
 }

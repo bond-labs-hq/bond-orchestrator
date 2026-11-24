@@ -10,14 +10,18 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   lanzar y cancelar runs, selección de tarjeta para enfocar la consola inferior de herdr-app
   con la sesión activa (`terminal.show`), crear tickets con historia enlazada (GitHub issue),
   diálogo de borrado con comprobación de integración de rama remota, contadores y filtros.
-  `bond-settings` es el panel plegable de Ajustes: sección «Orquestador» (diagnóstico de la
-  conexión y «Reconectar», «Reiniciar orquestador» con `POST /api/v1/system/restart`, que
-  se relanza con el mismo comando y entorno, y «Arrancar orquestador» si no responde), panel «Configuración» (estado del setup,
-  «Reabrir asistente»), credenciales de agentes, GitHub y «Rebuild», y la vista del asistente
-  de primera configuración (`view: "wizard"`, W-P2).
+  `bond-settings` es el diálogo modal de Ajustes (botón Settings de la barra de título, la
+  barra de estado o `herdr-app do mod.open --name bond-settings`), con las secciones a la
+  izquierda y una marca ⚠ o ⟳ en las que piden algo: **Orquestador** (conexión,
+  «Reconectar», «Reiniciar» con `POST /api/v1/system/restart`, que se relanza con el mismo
+  comando y entorno, y «Arrancar» si no responde), **Agentes** (solo los elegidos, con su
+  credencial y caducidad, una acción por agente, «Añadir agente» y aviso si la imagen no lo
+  lleva), **GitHub** (un único estado), **Imagen** (qué agentes lleva, cuáles faltan y
+  «Reconstruir») y **Avanzado**. El asistente de primera configuración es el mismo diálogo
+  recorrido paso a paso: Agentes → GitHub → Imagen (`view: "wizard"`).
   `bond-pane` es la cabecera de cada panel, como la de herdr-app (icono, agente y terminal,
   carpeta, estado, botones dividir, ampliar y cerrar); en un agente de run, cerrar oculta.
-  `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Ajustes,
+  `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Settings,
   arrastrable, con minimizar, maximizar y cerrar en Linux y Windows. `bond-status` es la barra
   de estado: API, GitHub, versiones y runs activos. Todo vive en `app/` y se instala con un
   comando.
@@ -80,9 +84,9 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
 `gh auth token` (base SQLite 0600, como las credenciales de agentes; la API solo dice si
 hay credencial y su login). Lanzar un run no pide token: usa ese, que llega al contenedor
 por stdin. Sin credencial, el lanzamiento se rechaza y el diálogo lo dice. Si gh no tiene
-sesión, «Iniciar sesión» abre una pestaña con `gh auth login --web`.
+sesión, «Iniciar sesión en gh» abre una pestaña con `gh auth login --web`.
 
-**Login agy (OAuth):** en Ajustes, la fila agy ofrece «Login OAuth…». El orquestador arranca
+**Login agy (OAuth):** en Ajustes → Agentes, la fila agy ofrece «Conectar» o «Renovar». El orquestador arranca
 un contenedor efímero con la imagen runner y pilota la TUI de `agy` mediante tmux para obtener
 la URL de autenticación Google OAuth (flujo OOB). El usuario abre la URL en su navegador,
 autoriza la cuenta y pega el código de verificación en el diálogo de `bond-settings`.
@@ -103,8 +107,8 @@ a `agy` de forma no interactiva con `--dangerously-skip-permissions -i <prompt>`
 **Claude (`claude setup-token`):** claude corre en los runs con un token de un año de tu
 suscripción, solo para inferencia y sin renovación. No se usa la sesión de `claude auth login`
 porque su `refreshToken` rota y es de un solo uso: el primer run que renovase dejaría sin sesión
-a los demás. En Ajustes, «Login con Claude…» (`/api/v1/settings/claude/login/*`, igual que el de
-agy) arranca `claude setup-token` en un contenedor efímero de la imagen runner, enseña la URL,
+a los demás. En Ajustes → Agentes, «Conectar» o «Renovar» en la fila de claude
+(`/api/v1/settings/claude/login/*`, igual que el de agy) arranca `claude setup-token` en un contenedor efímero de la imagen runner, enseña la URL,
 recibe el código (lleva un `#` en medio) y guarda el token como credencial de claude: nunca sale
 por la API ni a los logs. Cada run lo recibe por stdin en `~/.claude/oauth-token` (0600, `runner`), y
 un envoltorio de la imagen (el `claude` del PATH) arranca la CLI con `CLAUDE_CODE_OAUTH_TOKEN`
@@ -112,8 +116,8 @@ solo en su proceso: nunca en `docker -e`, en argumentos ni en la imagen. La imag
 onboarding, la confianza en `/workspace`, `/workspace/repo` y `/workspace/hub`, el bypass sin
 confirmación, el auto-update desactivado y las sugerencias de prompt apagadas
 (`promptSuggestionEnabled: false`: el texto gris que claude propone en su caja de entrada lo
-leería como real quien mire la pantalla, como pi al delegar). Para usarlo: elige claude en el
-asistente, «Rebuild…» y «Login con Claude…»; la fila de claude enseña «caduca el AAAA-MM-DD». Sin token, el run queda **Blocked** con «sin sesión
+leería como real quien mire la pantalla, como pi al delegar). Para usarlo: en Ajustes → Agentes,
+«+ claude» y «Conectar»; en Imagen, «Reconstruir». La fila de claude enseña «caduca el AAAA-MM-DD». Sin token, el run queda **Blocked** con «sin sesión
 claude: haz «Login con Claude» en Ajustes», y si claude dice que no tiene sesión válida durante
 el run, también. El token caduca al año (`expires_at` en las credenciales) y se revoca en
 claude.ai/settings/claude-code.
@@ -133,14 +137,11 @@ credenciales por aquí. El agregado no contiene secretos (D13).
 
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
 `!complete && !setup_done`, `bond-board` abre una vez por sesión el overlay del asistente en
-`bond-settings`: paso 1 multiselección de los cinco agentes (se guarda con `PUT /setup`),
-paso 2 credenciales por agente elegido (el diálogo existente; «Finalizar» exige al menos una),
-paso 3 el bloque de gh tal cual, paso 4 estado de la imagen y rebuild — plano, anotado en
-pantalla, porque `/system/rebuild` aún no acepta la lista de agentes (P2 del plan de la
-imagen, no aceptada); al aceptarse, el paso enviará la selección. «Finalizar» escribe
-`setup_done` y el asistente no vuelve a salir; Esc lo cierra sin perder nada (todo vive en el
-orquestador). Ajustes muestra la sección «Configuración» con los huecos concretos y el botón
-«Reabrir asistente» siempre visible (D-W2).
+`bond-settings`, que es el mismo diálogo de Ajustes recorrido en tres pasos: **Agentes**
+(añadir y conectar; para seguir hace falta al menos uno elegido y uno con credencial),
+**GitHub** e **Imagen** (estado y «Construir», con la selección). Cada cambio se guarda al
+momento (`PUT /setup`); «Finalizar» escribe `setup_done` y el asistente no vuelve a salir; Esc
+lo cierra sin perder nada. Ajustes → Avanzado lo vuelve a abrir.
 
 **Modelos y sugerencias en el asistente (W-P4):** en el formulario de pi nadie teclea ids de
 modelos: «Cargar del provider» pide al orquestador hacer de proxy —`POST /setup/models

@@ -112,7 +112,8 @@ export function isAgentRow(row) {
  * has not detected the terminal's program (its `program.icon` wins).
  */
 const AGENT_ICONS = {
-  pi: false, antigravity: false, claude: false, codex: false, crush: false, gemini: false,
+  // pi's icon is plain white: tinted like copilot and opencode so it shows on the light theme.
+  pi: true, antigravity: false, claude: false, codex: false, crush: false, gemini: false,
   copilot: true, opencode: true,
 };
 const ICON_ALIASES = { agy: "antigravity", "claude-code": "claude", "github-copilot": "copilot", "gemini-cli": "gemini" };

@@ -6,9 +6,9 @@
 // problem (no token file, a rotated token: 401) is told apart from the API being down.
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, updates, run } from "herdr";
+import { theme, updates, openOverlay } from "herdr";
 import { api, health } from "./api.js";
-import { UI } from "./brand.js";
+import { UI, settingsOverlay } from "./brand.js";
 import { statusSummary, compareVersions, MIN_HERDR_APP, MIN_HC, POLL_MS } from "./model.js";
 
 export default class BondStatus extends View {
@@ -43,8 +43,8 @@ export default class BondStatus extends View {
     });
   }
 
-  openSettings() {
-    run("layout.show", { id: "settings" });
+  openSettings(section) {
+    openOverlay(settingsOverlay(section ? { section } : {}));
   }
 
   item(id, dot, text, color, onClick) {
@@ -67,8 +67,8 @@ export default class BondStatus extends View {
     };
     return h_flex().id("bond-status").size_full().px(8).gap(4).items_center().bg(t.chrome)
       .border_t(1).border_color(t.border).text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted)
-      .child(this.item("st-api", tone[s.api.tone], s.api.text, null, () => this.openSettings()))
-      .child(this.item("st-github", tone[s.github.tone], s.github.text, null, () => this.openSettings()))
+      .child(this.item("st-api", tone[s.api.tone], s.api.text, null, () => this.openSettings("orchestrator")))
+      .child(this.item("st-github", tone[s.github.tone], s.github.text, null, () => this.openSettings("github")))
       .child(this.item("st-runs", s.runs.active > 0 ? t.bond_running ?? t.working : t.dim, s.runs.text, null, null))
       .child(div().flex_1())
       .child(version("herdr-app", s.versions.app, MIN_HERDR_APP))

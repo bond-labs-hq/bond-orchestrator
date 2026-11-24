@@ -118,19 +118,6 @@
           "content": {
             "mod": "bond-agents"
           }
-        },
-        {
-          "id": "settings",
-          "type": "block",
-          "hidden": true,
-          "size": {
-            "px": 320
-          },
-          "min": 260,
-          "max": 520,
-          "content": {
-            "mod": "bond-settings"
-          }
         }
       ]
     },

@@ -53,6 +53,15 @@
 
 ### Novedades
 
+- **Ajustes en un diálogo:** el botón Settings abre un diálogo modal en lugar del panel
+  lateral de 320 px. Secciones a la izquierda (Orquestador, Agentes, GitHub, Imagen,
+  Avanzado), con ⚠ o ⟳ en las que piden algo. Agentes enseña solo los elegidos, con su
+  icono, credencial, caducidad y una acción, más «Añadir agente» y el aviso si la imagen no
+  lo lleva. GitHub tiene un único estado, sin el «gh no tiene sesión» contradictorio. Imagen
+  dice qué agentes lleva y cuáles faltan. Fuera los códigos internos (D7, W-P2) y los párrafos
+  fijos, que pasan a tooltips. El asistente de primera configuración es el mismo diálogo en
+  tres pasos (Agentes → GitHub → Imagen). El bloque `settings` sale del layout.
+- **Icono de pi en el tema claro:** era blanco sobre blanco; ahora se tiñe como copilot.
 - **Claude en los runs (Ajustes y asistente):** «Login con Claude…» en la fila de claude de
   Ajustes y del asistente, con el mismo diálogo que agy (enlace, código, éxito o error), cómo
   revocar el token y «caduca el AAAA-MM-DD» en la fila. Probado con runs reales: claude como
