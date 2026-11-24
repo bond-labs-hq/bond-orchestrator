@@ -17,7 +17,7 @@
 //
 // Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge" | "approve"
 // | "create" | "pick", ... } when this mod is opened as a dialog or popup by the board.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
 import { run, spaces, props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec } from "herdr";
 import { api, hcGet, apiUrl } from "./api.js";
@@ -940,171 +940,65 @@ export default class BondBoard extends View {
       .children(col.cards.map((c) => this.card(c)));
   }
 
+  /** The main action of a card's state, shown as the one primary button of the session
+   *  header (the rest goes to its «⋯» menu): [id, label, action] or null. */
+  primaryAction(card) {
+    if (card.canNudge) return ["nudge", "Desbloquear…", () => this.openNudge(card)];
+    if (card.canApprove) return ["approve", "Aprobar…", () => this.openApprove(card)];
+    if (card.canDeliver) return ["deliver", "Entregar…", () => this.openDeliver(card)];
+    if (card.canLaunch) return ["launch", "Lanzar…", () => this.openLaunch(card)];
+    return null;
+  }
+
+  /** Session header (one line, 2026-11-23): back · state + title + short branch · Shell, the
+   *  state's main action and «⋯» (Terminado, PR, copy docker exec, Cancelar, Borrar). The
+   *  title's tooltip carries the full title, repo and branch. */
   renderSessionBar(card) {
     const t = theme();
     const colColor = stateColor(t, card.column);
+    const primary = this.primaryAction(card);
+    const repo = card.hub
+      ? String(card.hub.label || card.hub.url || "hub").replace(/^hub\s+/i, "")
+      : String(card.repo || "");
+    const tip = [String(card.title || card.id), repo && `repo: ${repo}`, card.branch && `rama: ${card.branch}`].filter(Boolean).join("\n");
+    const iconBtn = (id, label, tooltip, action) => div().id(id).flex_none().size(26).rounded(UI.radius)
+      .flex().items_center().justify_center().text_size(UI.text.body).text_color(t.muted).cursor_pointer()
+      .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(tooltip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(label);
     return h_flex()
       .id("bond-session-bar")
       .size_full()
-      .px(10)
+      .min_w(0)
+      .px(8)
       .gap(8)
       .items_center()
       .bg(t.chrome)
       .border_b(1)
       .border_color(t.border)
       .text_color(t.foreground)
-      .font_family("JetBrains Mono")
-      .child(
-        h_flex()
-          .id("btn-back-to-kanban")
-          .h(26)
-          .px(8)
-          .gap(4)
-          .items_center()
-          .rounded(UI.radius)
-          .bg(t.raised)
-          .border_1()
-          .border_color(t.border)
-          .text_size(UI.text.small)
-          .font_family(UI.fontSans)
-          .font_semibold()
-          .text_color(t.accent)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.backToKanban(cx))
-          .child("← Volver al kanban")
+      .child(iconBtn("btn-back-to-kanban", "←", "Volver al kanban", (cx) => this.backToKanban(cx)))
+      .child(div().w(1).h(16).flex_none().bg(t.border))
+      // State, title and short branch: the only part that shrinks
+      .child(h_flex().flex_1().min_w(0).items_center().gap(8)
+        .child(div().flex_none().font_family("JetBrains Mono").text_size(UI.text.tiny).font_semibold().text_color(colColor)
+          .child(spanishStateLabel(card.column, card.status)))
+        .child(div().id(`session-title-${card.id}`).flex_1().min_w(0).truncate().tooltip(tip)
+          .font_semibold().text_size(UI.text.body).font_family(UI.fontSans).text_color(t.foreground)
+          .child(String(card.title || card.id)))
+        .when(Boolean(card.branch), (el) => el.child(h_flex().flex_none().max_w(180).items_center().gap(4).text_color(t.dim)
+          .child(svg("mods/bond-board/branch.svg").size(12).flex_none())
+          .child(div().min_w(0).truncate().font_family("JetBrains Mono").text_size(UI.text.tiny).child(String(card.branch).replace(/^feat\//, "")))))
       )
-      .child(div().w(1).h(16).bg(t.border))
-      .child(
-        h_flex()
-          .gap(6)
-          .items_center()
-          .child(div().size(7).rounded(4).bg(colColor))
-          .child(
-            div()
-              .font_semibold()
-              .text_size(UI.text.body)
-              .font_family(UI.fontSans)
-              .text_color(t.foreground)
-              .truncate()
-              .child(String(card.title || card.id))
-          )
-      )
-      .when(Boolean(card.branch), (el) =>
-        el.child(
-          div()
-            .px(5)
-            .py(1)
-            .rounded(UI.radius)
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.border)
-            .text_size(UI.text.tiny)
-            .font_family("JetBrains Mono")
-            .text_color(t.muted)
-            .truncate()
-            .child(String(card.branch))
-        )
-      )
-      .when(Boolean(card.repo), (el) => {
-        let repoText = "";
-        if (card.hub) {
-          const raw = (card.hub && Array.isArray(card.hub.repos)) ? card.hub.repos : [];
-          const rawLabel = String(card.hub.label || card.hub.url || (typeof card.hub === "string" ? card.hub : "hub"));
-          const chips = cleanRepoChips(raw, rawLabel);
-          repoText = chips.length > 0 ? `· repos: ${chips.join(", ")}` : `· hub: ${rawLabel.replace(/^hub\s+/i, "")}`;
-        } else {
-          repoText = `· repo: ${String(card.repo)}`;
-        }
-        return el.child(
-          div()
-            .text_size(UI.text.small)
-            .font_family("JetBrains Mono")
-            .text_color(t.dim)
-            .truncate()
-            .child(repoText)
-        );
-      })
-      // Copyable docker exec command pill (D23)
-      .when(Boolean(card.containerCommand), (el) =>
-        el.child(
-          h_flex()
-            .id(`session-docker-cmd-${card.id}`)
-            .items_center()
-            .gap(5)
-            .px(6)
-            .h(24)
-            .rounded(UI.radius)
-            .bg(t.raised)
-            .border_1()
-            .border_color(t.border)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              this.copyToClipboard(String(card.containerCommand), cx);
-            })
-            .child(
-              div()
-                .font_family("JetBrains Mono")
-                .text_size(UI.text.tiny)
-                .text_color(t.muted)
-                .truncate()
-                .child(String(card.containerCommand))
-            )
-            .child(
-              div()
-                .text_size(UI.text.tiny)
-                .text_color(t.dim)
-                .flex_none()
-                .child("📋")
-            )
-        )
-      )
-      .child(div().flex_1())
-      // Action buttons in session bar
-      .when(Boolean(card.canShell), (el) =>
-        el.child(this.button(`session-shell-${card.id}`, "Shell del contenedor", "plain", (cx) => this.openContainerShell(card, cx), true))
-      )
-      .when(Boolean(card.canLaunch), (el) =>
-        el.child(this.button(`session-launch-${card.id}`, "Lanzar…", "primary", () => this.openLaunch(card), true))
-      )
-      .when(Boolean(card.canDeliver), (el) =>
-        el.child(this.button(`session-deliver-${card.id}`, "Entregar…", "primary", () => this.openDeliver(card), true))
-      )
-      .when(Boolean(card.canNudge), (el) =>
-        el.child(this.button(`session-nudge-${card.id}`, "Desbloquear…", "primary", () => this.openNudge(card), true))
-      )
-      .when(Boolean(card.canFinish), (el) =>
-        el.child(this.button(`session-finish-${card.id}`, "Terminado…", "plain", () => this.openFinish(card), true))
-      )
-      .when(Boolean(card.canApprove), (el) =>
-        el.child(this.button(`session-approve-${card.id}`, "Aprobar…", "primary", () => this.openApprove(card), true))
-      )
-      .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) =>
-        el.child(this.button(`session-pr-${card.id}`, "Abrir PR", "plain", () => this.openPr(card), true))
-      )
-      .children((card.deliveries || []).filter((d) => d.prUrl).map((d) =>
-        this.button(`session-pr-${card.id}-${d.name}`, `PR ${d.name}`, "plain", () => this.openPr({ ...card, prUrl: d.prUrl, prNumber: d.prNumber }), true)))
-      .when(Boolean(card.canCancel), (el) =>
-        el.child(this.button(`session-cancel-${card.id}`, "Cancelar…", "danger", () => this.openCancel(card), true))
-      )
-      .child(this.button(`session-delete-${card.id}`, "Borrar…", "danger", () => this.openDelete(card), true))
-      // State chip
-      .child(
-        div()
-          .px(6)
-          .py(2)
-          .rounded(UI.radius)
-          .bg(t.raised)
-          .border_1()
-          .border_color(colColor)
-          .text_size(UI.text.tiny)
-          .font_family("JetBrains Mono")
-          .font_semibold()
-          .text_color(colColor)
-          .child(spanishStateLabel(card.column, card.status))
-      );
+      // Actions: Shell, the state's main action, «⋯»
+      .child(h_flex().flex_none().items_center().gap(6)
+        .when(Boolean(card.canShell), (el) => el.child(this.button(`session-shell-${card.id}`, "Shell", "plain", (cx) => this.openContainerShell(card, cx), true)))
+        .when(Boolean(primary), (el) => el.child(this.button(`session-${primary[0]}-${card.id}`, primary[1], "primary", () => primary[2](), true)))
+        .child(iconBtn(`session-more-${card.id}`, "⋯", "Más acciones", () => openOverlay({
+          mod: "bond-board", kind: "popup", width: 220,
+          props: { view: "card-menu", cardId: card.id, card, session: true },
+        }))));
   }
 
   // El orquestador nunca respondió: tarjeta centrada que explica cómo arreglarlo y permite
@@ -1596,6 +1490,9 @@ export default class BondBoard extends View {
   renderCardMenu(p) {
     const t = theme();
     const card = p.card ?? (this.tickets && this.runs ? buildCards(this.tickets, this.runs, this.agentStatus).find((c) => c.id === p.cardId) : null) ?? {};
+    // From the session header: no «Abrir sesión», Shell nor the main action (already shown there).
+    const inSession = Boolean(p.session);
+    const shown = inSession ? this.primaryAction(card)?.[0] ?? null : null;
     const item = (id, label, icon, danger, action, keep = false) =>
       h_flex()
         .id(id)
@@ -1629,25 +1526,25 @@ export default class BondBoard extends View {
       .border_1()
       .border_color(t.border)
       .text_color(t.foreground)
-      .when(Boolean(card.canOpen), (el) =>
+      .when(Boolean(card.canOpen) && !inSession, (el) =>
         el.child(item(`menu-open-${card.id}`, "Abrir sesión", "→", false, (cx) => this.selectCard(card, cx)))
       )
-      .when(Boolean(card.canShell), (el) =>
+      .when(Boolean(card.canShell) && !inSession, (el) =>
         el.child(item(`menu-shell-${card.id}`, "Shell del contenedor", "", false, (cx) => this.openContainerShell(card, cx)))
       )
-      .when(Boolean(card.canLaunch), (el) =>
+      .when(Boolean(card.canLaunch) && shown !== "launch", (el) =>
         el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card), true))
       )
-      .when(Boolean(card.canDeliver), (el) =>
+      .when(Boolean(card.canDeliver) && shown !== "deliver", (el) =>
         el.child(item(`menu-deliver-${card.id}`, "Entregar…", "↑", false, () => this.openDeliver(card), true))
       )
-      .when(Boolean(card.canNudge), (el) =>
+      .when(Boolean(card.canNudge) && shown !== "nudge", (el) =>
         el.child(item(`menu-nudge-${card.id}`, "Desbloquear…", "💬", false, () => this.openNudge(card), true))
       )
       .when(Boolean(card.canFinish), (el) =>
         el.child(item(`menu-finish-${card.id}`, "Terminado…", "✓", false, () => this.openFinish(card), true))
       )
-      .when(Boolean(card.canApprove), (el) =>
+      .when(Boolean(card.canApprove) && shown !== "approve", (el) =>
         el.child(item(`menu-approve-${card.id}`, "Aprobar arreglos…", "✓", false, () => this.openApprove(card), true))
       )
       .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) =>

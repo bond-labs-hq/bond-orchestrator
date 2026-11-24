@@ -50,6 +50,10 @@
 
 ### Novedades
 
+- **Cabecera de sesión en una línea:** «←» para volver, el estado, el título (recortado, con el
+  título completo, el repo y la rama en el tooltip) y la rama corta; a la derecha solo «Shell»,
+  la acción principal del estado (Desbloquear, Aprobar, Entregar o Lanzar) y «⋯» con el resto:
+  Terminado, PR, copiar el `docker exec`, Cancelar y Borrar (estos dos, solo dentro del menú).
 - **Panel Agentes rediseñado (lista compacta):** sin tarjetas anidadas. Cabecera del run con
   el título en dos líneas, la rama, el estado y un conmutador segmentado Pestañas | Paneles; un
   único aviso «gru te necesita» con la pregunta y «Responder →»; una fila por agente con su

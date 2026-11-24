@@ -1668,3 +1668,24 @@ describe('panel Agentes · lista compacta (2026-11-23)', () => {
     assert.ok(!src.includes('Esperando respuesta:"'), 'la pregunta ya no se repite dentro de la fila');
   });
 });
+
+describe('cabecera de sesión en una línea (2026-11-23)', () => {
+  const src = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
+  const bar = src.slice(src.indexOf('  renderSessionBar(card) {'), src.indexOf('  // El orquestador nunca respondió'));
+  it('a la vista solo volver, estado, título, rama, Shell, la acción principal y «⋯»', () => {
+    assert.match(bar, /iconBtn\("btn-back-to-kanban", "←", "Volver al kanban"/);
+    assert.match(bar, /\.when\(Boolean\(primary\), \(el\) => el\.child\(this\.button\(`session-\$\{primary\[0\]\}-\$\{card\.id\}`/);
+    assert.match(bar, /props: \{ view: "card-menu", cardId: card\.id, card, session: true \}/);
+    for (const gone of ['"danger"', 'session-delete-', 'session-cancel-', 'Terminado…', 'containerCommand)', '📋']) {
+      assert.ok(!bar.includes(gone), `la cabecera ya no lleva ${gone} (va en el menú «⋯»)`);
+    }
+    assert.match(bar, /\.tooltip\(tip\)/, 'título completo, repo y rama en el tooltip');
+  });
+  it('acción principal por prioridad y el menú de sesión no la repite', () => {
+    const prim = src.slice(src.indexOf('  primaryAction(card) {'), src.indexOf('  renderSessionBar(card) {'));
+    const order = ['canNudge', 'canApprove', 'canDeliver', 'canLaunch'].map((k) => prim.indexOf(k));
+    assert.deepStrictEqual([...order].sort((a, b) => a - b), order);
+    assert.match(src, /\.when\(Boolean\(card\.canNudge\) && shown !== "nudge"/);
+    assert.match(src, /\.when\(Boolean\(card\.canOpen\) && !inSession/);
+  });
+});
