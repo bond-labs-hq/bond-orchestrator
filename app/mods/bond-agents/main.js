@@ -13,6 +13,12 @@ import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATE
 // file is never rewritten: both modes are native spaces, tabs and splits.
 const PANELS_KEY = "bond.agents.panels";
 
+/** A run's state in the board's words (the session header and the cards say the same). */
+const RUN_STATE_ES = {
+  ready: "LISTO", queued: "EN COLA", analyzing: "ANALIZANDO", running: "EN CURSO", verifying: "VERIFICANDO",
+  waiting: "EN ESPERA", blocked: "EN ESPERA", finished: "TERMINADO", pr_ready: "PR LISTA", failed: "ERROR", error: "ERROR",
+};
+
 export default class BondAgents extends View {
   init(_props, cx) {
     this.runs = [];
@@ -313,8 +319,7 @@ export default class BondAgents extends View {
     const color = stateColor(t, s.state) ?? t.foreground;
     const waitColor = stateColor(t, "waiting");
     const title = String(s.title ?? s.run?.id ?? s.ticket?.id ?? "Run");
-    const stateText = String(s.state ?? "").toUpperCase();
-    const branch = String(s.ticket?.target_branch || s.rows.find((r) => r.branch)?.branch || "");
+    const stateText = RUN_STATE_ES[s.state] ?? String(s.state ?? "").toUpperCase();
     const hiddenSet = readHidden(shared(HIDDEN_KEY));
     const isHidden = (r) => String(r.pane ?? "").includes("/") && hiddenSet.has(String(r.pane));
     const shown = s.rows.filter((r) => !isHidden(r));
@@ -335,15 +340,11 @@ export default class BondAgents extends View {
       .child(label);
 
     return v_flex().id(`agents-section-${s.run?.id ?? s.ticket?.id ?? "run"}`).w_full().min_w(0).gap(8)
-      // Run header
+      // Run header: the title and branch are in the session header beside it; here only the
+      // run's state (its title as tooltip) and the PESTAÑAS | PANELES switch.
       .child(v_flex().w_full().min_w(0).gap(5)
-        .child(div().id("agents-run-title").w_full().max_h(36).overflow_hidden().tooltip(title)
-          .text_size(UI.text.body).font_semibold().font_family(UI.fontSans).text_color(t.foreground).child(title))
-        .child(h_flex().w_full().min_w(0).items_center().gap(6)
-          .child(h_flex().flex_1().min_w(0).items_center().gap(4).text_color(t.dim)
-            .when(Boolean(branch), (el) => el
-              .child(svg("mods/bond-agents/branch.svg").size(12).flex_none())
-              .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny)).child(branch))))
+        .child(h_flex().id("agents-run-state").w_full().min_w(0).items_center().gap(6).tooltip(title)
+          .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).text_color(t.dim)).child("Run"))
           .child(mono(h_flex().flex_none().items_center().gap(4).text_size(UI.text.tiny).font_semibold().text_color(color))
             .child(div().size(6).rounded(3).bg(color))
             .child(stateText)))

@@ -4,6 +4,21 @@
 
 ### Novedades
 
+- **Pantalla principal más limpia:**
+  - Todo en español: columnas Listos, En curso, En espera, Terminados y Con error; «Ajustes»; el estado del run.
+  - Las columnas se reparten todo el ancho; una vacía enseña solo una línea corta («Nada en espera»), y «Con error» solo aparece si tiene algo.
+  - Los contadores de la barra de título llevan nombre («1 listo», «2 en curso») y filtran el tablero: queda solo esa columna, con sus tarjetas en rejilla y «Ver todas las columnas».
+  - Tarjeta compacta:
+    - estado y chip de la issue (VEL-123 o #42), que la abre;
+    - título en dos líneas;
+    - host, repo y rama;
+    - agente y tiempo;
+    - la acción principal (Lanzar, Entregar, Desbloquear…) al pasar el ratón.
+  - Fuera de la tarjeta, el «Haz clic para…», la historia y las etiquetas «repo:» y «hub:».
+  - La barra de estado enseña Azure DevOps y Jira cuando están configurados, y avisa si hay un herdr-app más nuevo esperando a reiniciar.
+  - Las pestañas sin nombre se llaman por su agente («gru · pi»), no por su posición.
+  - El panel de Agentes ya no repite el título y la rama de la cabecera.
+- **Modo claro:** el botón del sol cambia la apariencia de herdr-app (`appearance` en su settings.json, al momento), que es lo que elige entre `bond-light` y `bond-dark`; antes no hacía nada. Los colores fijos de los mods (insignias de GitHub y Azure, estrella de favoritos, sol) salen ahora de una paleta con versión clara y oscura.
 - **Alta de ticket en tres bloques (Qué · Dónde · Quién):** el diálogo «Nuevo ticket» se
   rehace. *Qué*: el origen (issue de GitHub, issue de Jira o a mano) con sus issues
   asignadas y su buscador; al elegir una se pliega y su texto queda como historia editable

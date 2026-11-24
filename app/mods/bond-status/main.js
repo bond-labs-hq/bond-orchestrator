@@ -10,7 +10,7 @@ import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, updates, openOverlay, run, exec, checking } from "herdr";
 import { api, health } from "./api.js";
-import { UI, settingsOverlay } from "./brand.js";
+import { UI, settingsOverlay, stateColor } from "./brand.js";
 import { statusSummary, compareVersions, MIN_HERDR_APP, MIN_HC, POLL_MS } from "./model.js";
 
 export default class BondStatus extends View {
@@ -77,7 +77,7 @@ export default class BondStatus extends View {
     const t = theme();
     const u = updates();
     const s = statusSummary(this.state, { app: u?.app?.version ?? null, core: u?.core?.version ?? null, appReady: u?.app?.ready ?? null, appInstalled: this.appInstalled });
-    const tone = { ok: t.working, warn: t.bond_blocked ?? t.blocked, bad: t.blocked, unknown: t.dim };
+    const tone = { ok: stateColor(t, "running"), warn: t.bond_blocked ?? t.blocked, bad: t.blocked, unknown: t.dim };
     const version = (name, have, min) => {
       const ok = have && compareVersions(have, min) >= 0;
       return this.item(`st-${name}`, null, `${name} ${have ?? "?"}${ok ? "" : ` (mín. ${min})`}`, ok ? t.dim : t.blocked);
@@ -88,7 +88,7 @@ export default class BondStatus extends View {
       .child(this.item("st-github", tone[s.github.tone], s.github.text, null, () => this.openSettings("github")))
       .when(Boolean(s.azure), (el) => el.child(this.item("st-azure", tone[s.azure.tone], s.azure.text, null, () => this.openSettings("azure"))))
       .when(Boolean(s.jira), (el) => el.child(this.item("st-jira", tone[s.jira.tone], s.jira.text, null, () => this.openSettings("jira"))))
-      .child(this.item("st-runs", s.runs.active > 0 ? t.bond_running ?? t.working : t.dim, s.runs.text, null, null))
+      .child(this.item("st-runs", s.runs.active > 0 ? stateColor(t, "running") : t.dim, s.runs.text, null, null))
       .child(div().flex_1())
       .when(Boolean(s.versions.appNewer), (el) => el.child(this.item("st-app-update", t.accent,
         s.versions.appRestart ? `herdr-app ${s.versions.appNewer}: reiniciar` : `herdr-app ${s.versions.appNewer} instalado: reinicia la app`,

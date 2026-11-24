@@ -18,6 +18,7 @@ export const UI = {
   button: 26,
   folded: 34, // width of a folded (empty) board column
   columnWidth: 270, // fixed column width
+  columnMax: 560, // an open board column is never wider than this
   fontFamily: "JetBrains Mono",
   fontSans: "Geist",
 };

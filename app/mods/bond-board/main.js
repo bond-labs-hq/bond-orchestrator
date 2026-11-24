@@ -12,7 +12,7 @@
 //
 // P6: bond's look. A header with a counter per state, filters (repo, agent, text) and
 // «Nuevo ticket» (a dialog with validation; the ticket lands in Ready, D4); each column
-// in its state's color; empty columns folded to a narrow strip. Colors come from the
+// in its state's color; empty columns keep their width with a short line. Colors come from the
 // theme through brand.js (stateColor), never as literals here.
 //
 // Props: none (the board), or { view: "launch" | "cancel" | "deliver" | "nudge" | "approve"
@@ -25,7 +25,7 @@ import { CONFIG } from "./config.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
-  columnCounts, filterOptions, filterCards, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
+  columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
@@ -55,6 +55,9 @@ function spanishStateLabel(col, status) {
 
 /** Height of an empty column's placeholder: one for all five, subtitle or not. */
 const EMPTY_COLUMN_H = 132;
+
+/** The line an empty column shows under its header. */
+const EMPTY_LINE = { ready: "Nada pendiente", running: "Nada en curso", waiting: "Nada en espera", finished: "Nada terminado", error: "Sin errores" };
 
 export default class BondBoard extends View {
   init(_props, cx) {
@@ -783,145 +786,89 @@ export default class BondBoard extends View {
 
   card(card) {
     const t = theme();
-    const dim = (text) => div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.dim).truncate().child(String(text ?? ""));
-    const money = card.run ? `$${(card.costUsd || 0).toFixed(2)}` : "$0.00";
-    const budget = `/$${(card.budgetUsd || 0).toFixed(2)}`;
-    const time = card.elapsed ? `⏱ ${card.elapsed}` : "";
+    const mono = (el) => el.font_family("JetBrains Mono");
     const color = stateColor(t, card.column);
     const isSelected = this.selectedCardId === card.id;
     // The state's color goes on the card's border for the columns that ask for attention
-    // (running, waiting, error); ready and finished stay neutral. No separate accent bar: a
-    // child strip is not clipped to the rounded corners and showed past them.
+    // (running, waiting, error); ready and finished stay neutral.
     const attention = ["running", "waiting", "error"].includes(card.column) || card.status === "waiting";
     const cardBorder = isSelected ? t.ring : (attention ? color : t.border);
+    const hovered = this.hoveredCard === card.id;
+    const action = this.primaryAction(card);
+    const chip = issueChip(card.issueUrl, card.repoKeys?.[0]);
+    const azure = /dev\.azure\.com|visualstudio\.com/.test(String(card.repoUrl ?? ""));
+    const hubLabel = card.hub ? String(card.hub.label || card.hub.url || "hub").replace(/^hub\s+/i, "") : "";
+    const hubRepos = card.hub ? cleanRepoChips(Array.isArray(card.hub.repos) ? card.hub.repos : [], hubLabel) : [];
+    const money = card.run ? `$${(card.costUsd || 0).toFixed(2)}` : "$0.00";
 
-    const hubLabel = card.hub ? String(card.hub.label || card.hub.url || (typeof card.hub === "string" ? card.hub : "hub")) : "";
-    const rawRepos = (card.hub && Array.isArray(card.hub.repos)) ? card.hub.repos : [];
-    const hubRepos = cleanRepoChips(rawRepos, hubLabel);
-
-    const body = v_flex().flex_1().min_w(0).p(8).gap(4)
-      // Top row: status chip + branch + open session link
-      .child(
-        h_flex().items_center().justify_between().gap(4)
-          .child(
-            // min_w(0): the branch chip shrinks and truncates inside the card, not past its edge.
-            h_flex().flex_1().min_w(0).overflow_hidden().items_center().gap(4)
-              .child(
-                div().flex_none().px(6).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(color)
-                  .text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold().text_color(color)
-                  .child(spanishStateLabel(card.column, card.status))
-              )
-              .when(Boolean(card.branch), (el) =>
-                el.child(
-                  div().min_w(0).px(5).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
-                    .text_size(UI.text.tiny).font_family("JetBrains Mono").text_color(t.muted).truncate().child(String(card.branch))
-                )
-              )
-          )
-          .child(
-            // No «Abrir sesión →» here: the footer already says it, and the branch needs the room.
-            h_flex().flex_none().items_center().gap(4)
-              .child(
-                div().id(`card-menu-btn-${card.id}`).px(4).py(0.5).rounded(UI.radius)
-                  .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted).cursor_pointer()
-                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                  .on_click((_e, cx) => {
-                    cx.stop_propagation();
-                    this.openCardMenu(card);
-                  })
-                  .child("⋯")
-              )
-          )
-      )
-      // Ticket title in sans UI font
-      .child(div().text_size(UI.text.title).font_semibold().font_family(UI.fontSans).text_color(t.foreground).child(String(card.title || card.id || "")))
-      // Hub and Repositories
-      .when(Boolean(card.hub), (el) =>
-        el.child(
-          v_flex().gap(2).font_family("JetBrains Mono").text_size(UI.text.small)
-            .child(
-              h_flex().gap(4).items_center().truncate()
-                .child(div().text_color(t.dim).child("hub:"))
-                .child(div().text_color(t.accent).truncate().child(hubLabel.replace(/^hub\s+/i, "")))
-            )
-            .when(hubRepos.length > 0, (sub) =>
-              sub.child(
-                h_flex().gap(3).items_center().truncate()
-                  .child(div().text_color(t.dim).child("repos:"))
-                  .children(hubRepos.map((r) =>
-                    div().px(4).py(0.5).rounded(4).bg(t.raised).border_1().border_color(t.border).text_color(t.muted).text_size(UI.text.tiny).child(r)
-                  ))
-              )
-            )
-        )
-      )
-      .when(!card.hub && Boolean(card.repo), (el) =>
-        el.child(
-          h_flex().gap(4).items_center().font_family("JetBrains Mono").text_size(UI.text.small).truncate()
-            .child(div().text_color(t.dim).child("repo:"))
-            .child(div().text_color(t.muted).truncate().child(String(card.repo)))
-        )
-      )
-      // Agent & state
-      .child(dim(`${card.agent || "agente"} · ${card.agentState || "listo"}`))
-      // Metrics bar: Cost + Time. Los costes están desactivados por defecto
-      // (CONFIG.costs); el tiempo se sigue mostrando si hay run.
-      .when(CONFIG.costs || Boolean(time), (bar) => bar.child(
-        h_flex().items_center().justify_between().p(5).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).font_family("JetBrains Mono").text_size(UI.text.small)
-          .when(CONFIG.costs, (el) => el.child(
-            h_flex().gap(3).items_center()
-              .child(div().text_color(t.dim).child("Gasto:"))
-              .child(div().font_semibold().text_color(t.working).child(money))
-              .child(div().text_color(t.dim).text_size(UI.text.tiny).child(budget))
-          ))
-          .when(Boolean(time), (el) =>
-            el.child(
-              div().text_color(stateColor(t, "waiting")).font_medium().child(String(time))
-            )
-          )
-      ))
-      // Diagnostic box with motivo: and bond hub check:
+    const body = v_flex().flex_1().min_w(0).p(8).gap(5)
+      // 1. State, issue and, on hover, the state's main action; «⋯» always.
+      .child(h_flex().items_center().gap(4).min_w(0)
+        .child(mono(div().flex_none().px(6).py(1).rounded(UI.radius).bg(t.raised).border_1().border_color(color)
+          .text_size(UI.text.tiny).font_semibold().text_color(color)).child(spanishStateLabel(card.column, card.status)))
+        .when(Boolean(chip), (el) => el.child(mono(div().id(`card-issue-${card.id}`).flex_none().px(5).py(1).rounded(UI.radius)
+          .bg(t.raised).border_1().border_color(t.border).text_size(UI.text.tiny).text_color(markColor(t, chip.host)).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).tooltip(`Abrir ${chip.url}`)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); exec("xdg-open", [chip.url]).catch(() => {}); }))
+          .child(chip.label)))
+        .child(div().flex_1())
+        .when(hovered && Boolean(action), (el) => el.child(this.button(`card-act-${card.id}`, action[1], "primary", () => action[2](), true)))
+        .child(mono(div().id(`card-menu-btn-${card.id}`).flex_none().px(4).rounded(UI.radius)
+          .text_size(UI.text.small).text_color(t.muted).cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.openCardMenu(card); }))
+          .child("⋯")))
+      // 2. Title, two lines at most (the full one in its tooltip).
+      .child(div().id(`card-title-${card.id}`).max_h(36).overflow_hidden().tooltip(String(card.title || card.id || ""))
+        .text_size(UI.text.title).font_semibold().font_family(UI.fontSans).text_color(t.foreground)
+        .child(String(card.title || card.id || "")))
+      // 3. Where: host, repo (or hub and its repos) and branch.
+      .child(mono(h_flex().gap(5).items_center().min_w(0).text_size(UI.text.small))
+        .when(Boolean(card.hub), (el) => el
+          .child(div().flex_none().text_color(t.accent).child("⬡"))
+          .child(div().flex_none().max_w(140).truncate().text_color(t.muted).child(hubLabel))
+          .when(hubRepos.length > 0, (sub) => sub.child(div().flex_none().text_color(t.dim).child(`${hubRepos.length} repos`))))
+        .when(!card.hub && Boolean(card.repo), (el) => el
+          .child(div().flex_none().text_size(UI.text.tiny).text_color(markColor(t, azure ? "azure" : "github")).child(azure ? "AZ" : "GH"))
+          .child(div().flex_none().max_w(160).truncate().text_color(t.muted).child(String(card.repo))))
+        .when(Boolean(card.branch), (el) => el
+          .child(div().flex_none().text_color(t.dim).child("·"))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(String(card.branch)))))
+      // 4. Who and how long.
+      .child(mono(h_flex().gap(6).items_center().text_size(UI.text.small).text_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().child(`${card.agent || "agente"} · ${card.agentState || "listo"}`))
+        .when(CONFIG.costs, (el) => el.child(div().flex_none().text_color(t.working).child(money)))
+        .when(Boolean(card.elapsed), (el) => el.child(div().flex_none().text_color(t.muted).child(`⏱ ${card.elapsed}`))))
+      // Why it stopped, and a hub's check.
       .when(Boolean(card.failureReason) || Boolean(card.hub && card.analysis), (el) =>
-        el.child(
-          v_flex().p(6).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).gap(3).font_family("JetBrains Mono").text_size(UI.text.tiny)
-            .when(Boolean(card.failureReason), (sub) =>
-              sub.child(
-                h_flex().items_center().justify_between().gap(4)
-                  .child(div().font_semibold().text_color(color).flex_none().child("motivo:"))
-                  .child(div().text_color(t.foreground).truncate().child(String(card.failureReason)))
-              )
-            )
-            .when(Boolean(card.hub), (sub) => {
-              const analysisReady = !card.analysis || card.analysis.status === "ready" || card.analysis.status === "ok" || (card.analysis.fixable === 0 && !card.hubBlocked);
-              const analysisLabel = analysisReady ? "análisis: listo" : (card.analysis?.fixable ? `${card.analysis.fixable} arreglos pendientes` : "análisis: revisión");
-              const analysisColor = analysisReady ? t.working : (stateColor(t, "waiting"));
-              return sub.child(
-                h_flex().items_center().justify_between().gap(4)
-                  .child(div().text_color(t.dim).child("bond hub check:"))
-                  .child(div().font_medium().text_color(analysisColor).child(analysisLabel))
-              );
-            })
-        )
-      )
-      .when(Boolean(card.story), (el) => el.child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.muted).truncate().child(`historia: ${String(card.story)}`)))
-      .when(Boolean(card.issueUrl) && !card.story, (el) => el.child(dim(`issue: ${String(card.issueUrl).split("/").slice(-3).join("/")}`)))
-      .children((card.deliveries || []).filter((d) => d.prUrl).map((d) => div().text_size(UI.text.small).font_family("JetBrains Mono").truncate()
-        .text_color(d.status === "failed" ? t.blocked : t.accent)
-        .child(String(`${d.name}: PR #${d.prNumber} · ${d.prUrl}`))))
+        el.child(mono(v_flex().p(6).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).gap(3).text_size(UI.text.tiny))
+          .when(Boolean(card.failureReason), (sub) => sub.child(h_flex().items_center().gap(4)
+            .child(div().font_semibold().text_color(color).flex_none().child("motivo:"))
+            .child(div().text_color(t.foreground).truncate().child(String(card.failureReason)))))
+          .when(Boolean(card.hub), (sub) => {
+            const ready = !card.analysis || card.analysis.status === "ready" || card.analysis.status === "ok" || (card.analysis.fixable === 0 && !card.hubBlocked);
+            return sub.child(h_flex().items_center().justify_between().gap(4)
+              .child(div().text_color(t.dim).child("bond hub check:"))
+              .child(div().font_medium().text_color(ready ? t.working : stateColor(t, "waiting"))
+                .child(ready ? "análisis: listo" : (card.analysis?.fixable ? `${card.analysis.fixable} arreglos pendientes` : "análisis: revisión"))));
+          })))
+      .children((card.deliveries || []).filter((d) => d.prUrl).map((d) => mono(div().text_size(UI.text.small).truncate()
+        .text_color(d.status === "failed" ? t.blocked : t.accent)).child(String(`${d.name}: PR #${d.prNumber}`))))
+      .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.accent).truncate()).child(`PR #${card.prNumber}`)))
       .when(card.verifyFailures > 0 && card.status !== "pr_ready" && card.status !== "finished",
-        (el) => el.child(dim(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
-      .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) => el.child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.accent).truncate().child(String(`PR #${card.prNumber} · ${card.prUrl}`))))
-      // Footer
-      .child(
-        div().pt(2).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).text_right()
-          .child(card.run ? "Haz clic para abrir sesión y consola" : "Haz clic para lanzar")
-      );
+        (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.dim)).child(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)));
 
     return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radiusLg).overflow_hidden()
       .bg(isSelected ? t.selected : t.surface)
       .border_1().border_color(cardBorder)
       .cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip(card.run ? "Abrir la sesión" : "Lanzar el ticket")
+      .on_hover((h, cx) => {
+        const next = h ? card.id : (this.hoveredCard === card.id ? null : this.hoveredCard);
+        if (next !== this.hoveredCard) { this.hoveredCard = next; cx.notify(); }
+      })
       .on_click((_e, cx) => this.selectCard(card, cx))
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
@@ -930,7 +877,7 @@ export default class BondBoard extends View {
       .child(body);
   }
 
-  // An empty column placeholder matching design
+  // An empty column placeholder matching design (only «Listos» on a board with no ticket)
   emptyColumnPlaceholder(colId) {
     const t = theme();
     const conf = {
@@ -963,32 +910,38 @@ export default class BondBoard extends View {
       );
   }
 
-  column(col) {
+  /** One column. All of them share the board's width evenly; an empty one shows a short line
+   *  under its header (the full hint only in «Listos» while the board has no ticket). With a
+   *  column chosen in the title bar's counters it is the only one, its cards in a grid, and its
+   *  header offers going back to every column. */
+  column(col, only = null) {
     const t = theme();
     const color = stateColor(t, col.id);
     const count = col.cards.length;
-    // A waiting column does not frame itself in red (it read as an error): its cards and its
-    // count already carry the waiting color.
+    const alone = only === col.id;
     const colBorder = t.border;
-    // The five columns share the board's width evenly (flex_1 + min_w(0) in a row without
-    // sideways scroll: a scroll container gives flex_1 no bound); cards truncate inside.
+    const header = h_flex().items_center().justify_between().gap(6).p(4).border_b(1).border_color(colBorder)
+      .child(h_flex().items_center().gap(6).min_w(0)
+        .child(div().size(8).rounded(4).flex_none().bg(count > 0 ? color : t.dim))
+        .child(div().truncate().text_size(UI.text.small).font_bold().font_family(UI.fontSans).text_color(count > 0 ? color : t.muted).child(col.label.toUpperCase())))
+      .child(h_flex().items_center().gap(6).flex_none()
+        .when(alone, (el) => el.child(div().id("col-show-all").px(6).py(1).rounded(UI.radius).cursor_pointer()
+          .text_size(UI.text.tiny).text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { setShared(FILTER_KEY, { ...(shared(FILTER_KEY) ?? {}), column: null }); cx.notify(); })
+          .child("Ver todas las columnas")))
+        .child(div().px(7).py(1).rounded(12).bg(t.raised).border_1().border_color(count > 0 ? color : t.border)
+          .text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold().text_color(count > 0 ? color : t.dim).child(String(count))));
+    const empty = count === 0 && (col.id !== "ready" || this.boardHasCards)
+      ? div().w_full().py(14).text_center().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.dim).child(EMPTY_LINE[col.id] ?? "Vacía")
+      : this.emptyColumnPlaceholder(col.id);
     return v_flex().id(`col-${col.id}`).flex_1().min_w(0).h_full().gap(6).p(8).bg(t.chrome).rounded(UI.radiusLg)
       .border_1().border_color(colBorder)
       .overflow_y_scrollbar()
-      .child(
-        h_flex().items_center().justify_between().p(4).border_b(1).border_color(colBorder)
-          .child(
-            h_flex().items_center().gap(6)
-              .child(div().size(8).rounded(4).flex_none().bg(color))
-              .child(div().text_size(UI.text.small).font_bold().font_family(UI.fontSans).text_color(color).child(col.label.toUpperCase()))
-          )
-          .child(
-            div().px(7).py(1).rounded(12).bg(t.raised).border_1().border_color(count > 0 ? color : t.border)
-              .text_size(UI.text.tiny).font_family("JetBrains Mono").font_semibold().text_color(count > 0 ? color : t.dim).child(String(count))
-          )
-      )
-      .when(count === 0, (el) => el.child(this.emptyColumnPlaceholder(col.id)))
-      .children(col.cards.map((c) => this.card(c)));
+      .child(header)
+      .when(count === 0, (el) => el.child(empty))
+      .when(alone && count > 0, (el) => el.child(h_flex().w_full().flex_wrap().gap(8).items_start()
+        .children(col.cards.map((c) => div().w(UI.columnWidth + 70).flex_none().child(this.card(c))))))
+      .when(!alone, (el) => el.children(col.cards.map((c) => this.card(c))));
   }
 
   /** The main action of a card's state, shown as the one primary button of the session
@@ -1140,7 +1093,12 @@ export default class BondBoard extends View {
     }
 
     const shown = filterCards(cards, { repo: filter.repo, agent: filter.agent, text: searchVal });
-    const columns = groupByColumn(shown);
+    // A column chosen in the title bar's counters is shown alone; «Con error» goes away
+    // while it has nothing.
+    const only = COLUMNS.some((c) => c.id === filter.column) ? filter.column : null;
+    this.boardHasCards = shown.length > 0;
+    const columns = groupByColumn(shown)
+      .filter((col) => (only ? col.id === only : (col.id !== "error" || col.cards.length > 0)));
 
     return v_flex().id("bond-board").size_full().p(10).gap(8).bg(t.canvas).text_color(t.foreground)
       // La API cae tras haber cargado: se conserva el último kanban; el aviso no lleva el crudo.
@@ -1148,7 +1106,7 @@ export default class BondBoard extends View {
         .text_size(UI.text.small).font_family("JetBrains Mono").text_color(t.blocked)
         .child(`Sin respuesta del orquestador (${apiUrl()}); se reintenta cada 3 s`)))
       .child(h_flex().id("bond-columns").w_full().min_w(0).flex_1().min_h(0).gap(8).items_stretch()
-        .children(columns.map((col) => this.column(col))));
+        .children(columns.map((col) => this.column(col, only))));
   }
 
   renderDialog(title, body, actions) {

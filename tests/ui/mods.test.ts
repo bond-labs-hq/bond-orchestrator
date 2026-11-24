@@ -341,7 +341,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
          ['    this.refresh(cx);\n    cx.timer', '    cx.timer'],
          ['    this.checkSetup(cx);\n', '']]],
       // P6: the new-ticket dialog (each mode, and with errors shown), the filter picker,
-      // and the board filtered with folded columns.
+      // and the board filtered to one column.
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo', []],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo-docker',
         [['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']]],
@@ -653,6 +653,71 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(barUpSpec.includes('3 tickets'), 'stats render');
     assert.ok(!barUpSpec.includes('$1.50'), 'costes ocultos por defecto (CONFIG.costs)');
     assert.ok(!/text "—"/.test(barUpSpec), 'no dashes with stats');
+  });
+
+  it('pantalla principal (2026-11-24): columnas en español y a todo el ancho, tarjeta compacta, contadores con nombre, Azure/Jira en la barra de estado', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const specOf = (mod: string, name: string, fixedProps: Record<string, unknown>, patches: Array<[string, string]>) => {
+      const dir = path.join(scratch, `${mod}-${name}`);
+      fs.cpSync(path.join(modsDir, mod), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
+      const main = path.join(dir, 'main.js');
+      let out = fs.readFileSync(main, 'utf8');
+      out = out.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify(fixedProps)}; }\n`;
+      for (const [a, b] of patches) {
+        assert.ok(out.includes(a), `${mod} ${name}: '${a}' found`);
+        out = out.replace(a, b);
+      }
+      fs.writeFileSync(main, out);
+      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+    };
+    const withJira = [...tickets, { id: 'jira-corp-vel-7', title: 'Arreglar el zip', repo_url: 'https://dev.azure.com/acme/P/_git/api', target_branch: 'feat/jira-corp-vel-7', agent: 'pi', budget_usd: 1, timeout_minutes: 20, status: 'ready', issue_url: 'https://corp.atlassian.net/browse/VEL-7' }];
+    const BOARD: Array<[string, string]> = [
+      ['this.tickets = [];', `this.tickets = ${JSON.stringify(withJira)};`],
+      ['this.runs = [];', `this.runs = ${JSON.stringify(runs)};`],
+      ['this.loaded = false;', 'this.loaded = true;'],
+      ['    this.refresh(cx);\n    cx.timer', '    cx.timer'],
+      ['    this.checkSetup(cx);\n', ''],
+    ];
+    const board = specOf('bond-board', 'main-board', {}, BOARD);
+    assert.match(board, /check passed/);
+    for (const label of ['LISTOS', 'EN CURSO', 'CON ERROR']) assert.ok(board.includes(label), label);
+    assert.ok(!/"READY"|"RUNNING"|"WAITING"|"FINISHED"/.test(board), 'sin columnas en inglés');
+    // En espera y Terminados, vacías: abiertas con una línea corta, sin el hueco punteado.
+    assert.ok(board.includes('col-waiting') && board.includes('Nada en espera') && board.includes('Nada terminado') && !board.includes('Ninguna tarea finalizada hoy'));
+    // Tarjeta: chip de la issue (Jira), host AZ/GH, rama; fuera las etiquetas y el pie de siempre.
+    assert.ok(board.includes('card-issue-jira-corp-vel-7') && board.includes('"VEL-7"') && board.includes('"AZ"') && board.includes('"GH"'));
+    assert.ok(!board.includes('Haz clic para') && !board.includes('"repo:"') && !board.includes('historia:'));
+    assert.ok(board.includes('"acme/P/api"'), 'repo de Azure abreviado, no la URL');
+    // La acción principal aparece al pasar el ratón.
+    const hover = specOf('bond-board', 'main-hover', {}, [...BOARD, ['this.boardMode = "kanban";', 'this.boardMode = "kanban"; this.hoveredCard = "t-ready";']]);
+    assert.ok(hover.includes('card-act-t-ready') && hover.includes('Lanzar…'));
+    // Filtrar por columna (contadores de la barra de título): solo esa, con la vuelta a todas.
+    const only = specOf('bond-board', 'main-only', {}, [...BOARD, ['this.loaded = true;', 'this.loaded = true; setShared("bond.board.filter", { column: "running" });']]);
+    assert.ok(only.includes('card-t-run') && !only.includes('card-t-ready') && !only.includes('col-ready') && only.includes('col-show-all') && only.includes('Ver todas las columnas'));
+    // Tablero sin tickets: «Listos» abierta con su pista (no «arrastra»).
+    const empty = specOf('bond-board', 'main-empty', {}, [['this.loaded = false;', 'this.loaded = true;'], ['    this.refresh(cx);\n    cx.timer', '    cx.timer'], ['    this.checkSetup(cx);\n', '']]);
+    assert.ok(empty.includes('Sin tareas pendientes') && empty.includes('+ Nuevo ticket') && !empty.includes('arrastra'));
+
+    // Barra de título: «Ajustes», singular, contadores con nombre y filtro.
+    const STATS = (column: string | null) => [['this.seenStats = null;', `this.seenStats = null; setShared("bond.board_stats", ${JSON.stringify({ total: 1, counts: { ready: 1, running: 0, waiting: 0, finished: 0, error: 0 } })}); setShared("bond.board.filter", ${JSON.stringify({ column })});`]] as Array<[string, string]>;
+    const bar = specOf('bond-titlebar', 'main-bar', {}, STATS(null));
+    assert.ok(bar.includes('"Ajustes"') && !bar.includes('"Settings"') && bar.includes('1 ticket"') && bar.includes('1 listo') && bar.includes('0 en curso'));
+    assert.ok(!bar.includes(' wait') && !bar.includes('count-error'), 'sin «wait»; «con error» solo si hay');
+    assert.ok(specOf('bond-titlebar', 'main-bar-f', {}, STATS('ready')).includes('Quitar el filtro'));
+
+    // Barra de estado: Azure y Jira configurados.
+    const st = specOf('bond-status', 'main-status', {}, [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo' }, runs: [], azure: { configured: true, org_url: 'https://dev.azure.com/acme' }, jira: { configured: true, site: 'https://corp.atlassian.net' } })}; return;`]]);
+    assert.ok(st.includes('st-azure') && st.includes('Azure: acme') && st.includes('st-jira') && st.includes('Jira: corp'));
+
+    // Pestañas sin nombre: el agente y su terminal, no la posición.
+    const tabsSrc = fs.readFileSync(path.join(modsDir, 'bond-tabs', 'main.js'), 'utf8');
+    assert.match(tabsSrc, /c\.named === false/);
+    // Panel de Agentes: sin el título ni la rama repetidos; estado en español.
+    const agentsSrc = fs.readFileSync(path.join(modsDir, 'bond-agents', 'main.js'), 'utf8');
+    assert.ok(!agentsSrc.includes('agents-run-title') && agentsSrc.includes('running: "EN CURSO"'));
+    // Ningún color fijo en los mods: todos salen del tema o de markColor/stateColor.
+    for (const m of ['bond-board', 'bond-titlebar', 'bond-agents', 'bond-status', 'bond-tabs', 'bond-settings', 'bond-pane']) {
+      assert.ok(!/"#[0-9a-fA-F]{6}"/.test(fs.readFileSync(path.join(modsDir, m, 'main.js'), 'utf8')), `${m} sin hex fijos`);
+    }
   });
 
   it('alta en tres bloques (Qué · Dónde · Quién, 2026-11-24): origen, historia editable, repo aparte, opciones plegadas y resumen', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {

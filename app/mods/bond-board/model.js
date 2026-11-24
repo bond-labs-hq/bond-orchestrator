@@ -18,8 +18,17 @@ export const POLL_MS = 3000;
 
 /** `https://github.com/org/repo(.git)` -> `org/repo`. */
 export function shortRepo(url) {
-  const m = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(String(url ?? ""));
-  return m ? m[1] : String(url ?? "");
+  const u = String(url ?? "");
+  const m = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(u);
+  if (m) return m[1];
+  // Azure Repos: «org/project/repo» (dev.azure.com or <org>.visualstudio.com).
+  const az = /dev\.azure\.com\/([^/]+)\/([^/]+)\/_git\/([^/]+?)\/?$/.exec(u)
+    ?? /\/\/(?:[^@/]+@)?([^./]+)\.visualstudio\.com\/(?:DefaultCollection\/)?([^/]+)\/_git\/([^/]+?)\/?$/.exec(u);
+  if (az) {
+    const dec = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+    return `${az[1]}/${dec(az[2])}/${dec(az[3]).replace(/\.git$/, "")}`;
+  }
+  return u;
 }
 
 /**
@@ -225,6 +234,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       column: cardColumn(status, run, hcInfo),
       story: t.story ?? null,
       issueUrl: t.issue_url ?? null,
+      repoUrl: t.repo_url ?? null,
       run,
       runState: run?.state ?? null,
       failureReason: run?.failure_reason ?? null,
@@ -255,6 +265,19 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       prNumber: run?.pr_number ?? null,
     };
   });
+}
+
+/**
+ * The card's issue chip: «VEL-123» for Jira, «#42» for GitHub (with its repo when it is not
+ * the ticket's), null without an issue.
+ */
+export function issueChip(issueUrl, repoKey = null) {
+  const url = String(issueUrl ?? "");
+  const jira = /\/browse\/([A-Z][A-Z0-9]+-\d+)/.exec(url);
+  if (jira) return { label: jira[1], host: "jira", url };
+  const gh = /github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)/.exec(url);
+  if (gh) return { label: repoKey && `${gh[1]}/${gh[2]}`.toLowerCase() !== String(repoKey).toLowerCase() ? `${gh[2]}#${gh[3]}` : `#${gh[3]}`, host: "github", url };
+  return null;
 }
 
 /** hc's agent status: `{app, state}` (hc 0.1.20) or a bare string (older cores). */

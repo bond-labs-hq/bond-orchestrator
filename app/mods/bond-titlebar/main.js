@@ -247,7 +247,7 @@ export default class BondTitlebar extends View {
                 .on_click(() => {
                   openOverlay(createOverlay());
                 })
-                .child("+ Nuevo Ticket")
+                .child("+ Nuevo ticket")
             )
           )
           // Theme Switcher button (sun icon; switches bond-light / bond-dark)
