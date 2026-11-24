@@ -10,7 +10,8 @@ const execFileAsync = promisify(execFile);
 export interface AgyLoginDriver {
   spawnContainer(containerName: string, image: string): Promise<void>;
   removeContainer(containerName: string): Promise<void>;
-  startTmuxSession(sessionName: string, containerName: string): Promise<void>;
+  /** `command` runs in the login container as runner (default: agy). */
+  startTmuxSession(sessionName: string, containerName: string, command?: string): Promise<void>;
   captureTmuxPane(sessionName: string): Promise<string>;
   sendTmuxKeys(sessionName: string, keys: string, literal?: boolean): Promise<void>;
   killTmuxSession(sessionName: string): Promise<void>;
@@ -44,7 +45,7 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
     }
   }
 
-  async startTmuxSession(sessionName: string, containerName: string): Promise<void> {
+  async startTmuxSession(sessionName: string, containerName: string, command = 'agy'): Promise<void> {
     await execFileAsync('tmux', [
       'new-session',
       '-d',
@@ -54,7 +55,7 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
       '60',
       '-s',
       sessionName,
-      `docker exec -it -u runner ${containerName} agy`,
+      `docker exec -it -u runner ${containerName} ${command}`,
     ]);
     try {
       await execFileAsync('tmux', ['set-option', '-t', sessionName, 'window-size', 'manual']);
@@ -112,11 +113,90 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
   }
 }
 
+/** What a login is, per agent: the same container + tmux pilot, different CLI and result. */
+export interface AgentLoginSpec {
+  agent: 'agy' | 'claude';
+  /** What runs in the login container's tmux session. */
+  command: string;
+  /** Before the URL shows: answer the CLI's menus (agy picks «Google OAuth»); throws to fail. */
+  onPane(pane: string, send: (keys: string, literal?: boolean) => Promise<void>, first: boolean): Promise<void>;
+  /** After the code: the result once ready ({content, email}), null while waiting; throws on failure. */
+  collect(pane: string, readTokenFile: () => Promise<string | null>): Promise<{ content: string; email?: string } | null>;
+  /** Ms between typing the code and Enter (claude's TUI takes a paste, then the key). */
+  enterDelayMs?: number;
+}
+
+/** agy (P1): its TUI's «Google OAuth», then the token file it writes. */
+export const AGY_LOGIN_SPEC: AgentLoginSpec = {
+  agent: 'agy',
+  command: 'agy',
+  async onPane(pane, send, first) {
+    if (first) await send('Escape');
+    if (/google oauth/i.test(pane)) {
+      await send('1');
+      await send('Enter');
+    }
+  },
+  async collect(_pane, readTokenFile) {
+    const content = await readTokenFile();
+    if (!content) return null;
+    let parsed: { id_token_email?: string };
+    try {
+      parsed = JSON.parse(content);
+    } catch {
+      throw new Error('Invalid token file format received from container');
+    }
+    return { content, email: parsed.id_token_email || 'configured' };
+  },
+};
+
+const ANSI = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b\([A-Z0-9]/g;
+
+/**
+ * The token `claude setup-token` prints, from its screen: the lines between «valid for 1
+ * year):» and «Store this token» joined (the TUI wraps it), without the box drawing. Null
+ * when it is not there yet. Never logged: callers keep it only as the stored credential.
+ */
+export function extractClaudeToken(pane: string): string | null {
+  const text = pane.replace(ANSI, '').replace(/\r/g, '');
+  const start = text.search(/valid\s*for\s*1\s*year\)?:/i);
+  if (start === -1) return null;
+  const rest = text.slice(start).replace(/^[^\n]*\n?/, '');
+  const end = rest.search(/Store\s*this\s*token/i);
+  const block = (end === -1 ? rest : rest.slice(0, end)).replace(/[\s│|]+/g, '');
+  const m = /sk-ant-oat[A-Za-z0-9_-]+/.exec(block);
+  return m ? m[0] : null;
+}
+
+/** claude (plan bond-app-claude-agente P2): `claude setup-token` (one-year, inference-only
+ *  token, no refresh); the token comes from its screen. */
+export const CLAUDE_LOGIN_SPEC: AgentLoginSpec = {
+  agent: 'claude',
+  command: 'claude setup-token',
+  enterDelayMs: 300,
+  async onPane(pane) {
+    if (/claude: (command )?not found|executable file not found/i.test(pane)) {
+      throw new Error('claude no está en la imagen del runner: elígelo en el asistente y reconstruye la imagen');
+    }
+  },
+  async collect(pane) {
+    if (/OAuth error|Invalid code|doesn't look like the full code/i.test(pane.replace(ANSI, ''))) {
+      throw new Error('Claude rechazó el código: vuelve a empezar el login y pega el código entero (lleva un # en medio)');
+    }
+    const token = extractClaudeToken(pane);
+    return token ? { content: token } : null;
+  },
+};
+
 export interface AgyLoginManagerOptions {
   driver?: AgyLoginDriver;
   runnerImage: string;
   dataDir: string;
   maxDurationMs?: number;
+  /** Which agent this manager logs in (default: agy, as before). */
+  spec?: AgentLoginSpec;
+  /** Keeps the result for agents other than agy (agy writes its token file in dataDir). */
+  onToken?: (content: string) => void;
 }
 
 export class AgyLoginManager {
@@ -129,6 +209,8 @@ export class AgyLoginManager {
   private pollInterval: NodeJS.Timeout | null = null;
   private timeoutTimer: NodeJS.Timeout | null = null;
   private maxDurationMs: number;
+  private spec: AgentLoginSpec;
+  private onToken?: (content: string) => void;
   public inMemoryToken: string | null = null;
 
   constructor(options: AgyLoginManagerOptions) {
@@ -136,6 +218,8 @@ export class AgyLoginManager {
     this.runnerImage = options.runnerImage;
     this.dataDir = options.dataDir;
     this.maxDurationMs = options.maxDurationMs ?? 300000; // 5 min default
+    this.spec = options.spec ?? AGY_LOGIN_SPEC;
+    this.onToken = options.onToken;
   }
 
   getStatus(): AgyLoginSessionState {
@@ -185,8 +269,8 @@ export class AgyLoginManager {
     await this.cancel();
 
     const id = crypto.randomBytes(4).toString('hex');
-    const containerName = `bond-app-agy-login-${id}`;
-    const sessionName = `bond-agy-login-${id}`;
+    const containerName = `bond-app-${this.spec.agent}-login-${id}`;
+    const sessionName = `bond-${this.spec.agent}-login-${id}`;
 
     this.activeContainerName = containerName;
     this.activeSessionName = sessionName;
@@ -194,13 +278,13 @@ export class AgyLoginManager {
 
     this.timeoutTimer = setTimeout(async () => {
       if (this.state.status !== 'success' && this.state.status !== 'idle') {
-        await this.handleError('Login agy timed out');
+        await this.handleError(`Login ${this.spec.agent} timed out`);
       }
     }, this.maxDurationMs);
 
     try {
       await this.driver.spawnContainer(containerName, this.runnerImage);
-      await this.driver.startTmuxSession(sessionName, containerName);
+      await this.driver.startTmuxSession(sessionName, containerName, this.spec.command);
       await this.startPaneWatcher(sessionName, containerName);
     } catch (err: unknown) {
       await this.handleError((err as Error).message);
@@ -210,24 +294,23 @@ export class AgyLoginManager {
   }
 
   private async startPaneWatcher(sessionName: string, containerName: string): Promise<void> {
-    let sentEscape = false;
+    let first = true;
     let attempts = 0;
     const maxAttempts = 240; // ~120s at 500ms intervals
 
     const checkPane = async () => {
       attempts++;
       if (attempts > maxAttempts && this.state.status === 'starting') {
-        await this.handleError('Timeout waiting for agy OAuth URL');
+        await this.handleError(`Timeout waiting for ${this.spec.agent} OAuth URL`);
         return;
       }
 
       try {
-        if (!sentEscape) {
-          sentEscape = true;
-          await this.driver.sendTmuxKeys(sessionName, 'Escape');
-        }
-
         const pane = await this.driver.captureTmuxPane(sessionName);
+        if (first) {
+          first = false;
+          await this.spec.onPane(pane, (keys, literal) => this.driver.sendTmuxKeys(sessionName, keys, literal), true);
+        }
         if (!pane) return;
 
         const url = this.extractOAuthUrl(pane);
@@ -243,11 +326,10 @@ export class AgyLoginManager {
           return;
         }
 
-        if (/google oauth/i.test(pane)) {
-          await this.driver.sendTmuxKeys(sessionName, '1');
-          await this.driver.sendTmuxKeys(sessionName, 'Enter');
-        }
-      } catch {}
+        await this.spec.onPane(pane, (keys, literal) => this.driver.sendTmuxKeys(sessionName, keys, literal), false);
+      } catch (err: unknown) {
+        if (err instanceof Error && this.spec.agent !== 'agy') await this.handleError(err.message);
+      }
     };
 
     await checkPane();
@@ -258,7 +340,7 @@ export class AgyLoginManager {
 
   async submitCode(code: string): Promise<AgyLoginSessionState> {
     if (this.state.status !== 'waiting_code' || !this.activeSessionName || !this.activeContainerName) {
-      throw new Error('No active agy login session waiting for code');
+      throw new Error(`No active ${this.spec.agent} login session waiting for code`);
     }
 
     if (!code || typeof code !== 'string' || !code.trim()) {
@@ -275,8 +357,9 @@ export class AgyLoginManager {
 
     try {
       await this.driver.sendTmuxKeys(sessionName, code.trim(), true);
+      if (this.spec.enterDelayMs) await new Promise((r) => setTimeout(r, this.spec.enterDelayMs));
       await this.driver.sendTmuxKeys(sessionName, 'Enter');
-      await this.startTokenFileWatcher(containerName);
+      await this.startTokenFileWatcher(containerName, sessionName);
     } catch (err: unknown) {
       await this.handleError((err as Error).message);
     }
@@ -284,7 +367,7 @@ export class AgyLoginManager {
     return this.getStatus();
   }
 
-  private async startTokenFileWatcher(containerName: string): Promise<void> {
+  private async startTokenFileWatcher(containerName: string, sessionName: string): Promise<void> {
     let attempts = 0;
     const maxAttempts = 60;
 
@@ -296,44 +379,46 @@ export class AgyLoginManager {
     const checkToken = async () => {
       attempts++;
       if (attempts > maxAttempts) {
-        await this.handleError('Timeout waiting for agy authentication to complete');
+        await this.handleError(`Timeout waiting for ${this.spec.agent} authentication to complete`);
         return;
       }
 
       try {
-        const content = await this.driver.readContainerTokenFile(containerName);
-        if (content) {
-          if (this.pollInterval) {
-            clearInterval(this.pollInterval);
-            this.pollInterval = null;
-          }
+        const pane = this.spec.agent === 'agy' ? '' : await this.driver.captureTmuxPane(sessionName);
+        let result: { content: string; email?: string } | null;
+        try {
+          result = await this.spec.collect(pane, () => this.driver.readContainerTokenFile(containerName));
+        } catch (err: unknown) {
+          await this.handleError((err as Error).message);
+          return;
+        }
+        if (!result) return;
+        if (this.pollInterval) {
+          clearInterval(this.pollInterval);
+          this.pollInterval = null;
+        }
 
-          let parsed: { id_token_email?: string; token?: string; auth_method?: string };
-          try {
-            parsed = JSON.parse(content);
-          } catch {
-            await this.handleError('Invalid token file format received from container');
-            return;
-          }
-
-          const email = parsed.id_token_email || 'configured';
-
+        if (this.spec.agent === 'agy') {
           const destPath = path.join(this.dataDir, 'antigravity-oauth-token');
           if (this.dataDir !== ':memory:') {
             fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
-            fs.writeFileSync(destPath, content, { mode: 0o600 });
+            fs.writeFileSync(destPath, result.content, { mode: 0o600 });
             fs.chmodSync(destPath, 0o600);
           } else {
-            this.inMemoryToken = content;
+            this.inMemoryToken = result.content;
           }
-
-          await this.cleanupResources();
-
-          this.state = {
-            status: 'success',
-            email,
-          };
+        } else if (this.onToken) {
+          this.onToken(result.content);
+        } else {
+          this.inMemoryToken = result.content;
         }
+
+        await this.cleanupResources();
+
+        this.state = {
+          status: 'success',
+          email: result.email,
+        };
       } catch {}
     };
 

@@ -11,6 +11,15 @@ import {
   type GitHubCredentialSummary,
 } from '../types.ts';
 
+/** A `claude setup-token` token lasts one year from when it was made (stored). */
+function withExpiry(summary: AgentCredentialSummary): AgentCredentialSummary {
+  if (summary.agent !== 'claude' || summary.provider !== 'setup-token' || !summary.updated_at) return summary;
+  const ends = new Date(summary.updated_at);
+  if (Number.isNaN(ends.getTime())) return summary;
+  ends.setFullYear(ends.getFullYear() + 1);
+  return { ...summary, expires_at: ends.toISOString() };
+}
+
 export class SettingsRepository {
   private db: DatabaseSync;
   private dataDir?: string;
@@ -118,12 +127,12 @@ export class SettingsRepository {
       if (agySummary) return agySummary;
     }
     const cred = this.getCredential(agent);
-    return {
+    return withExpiry({
       agent,
       provider: cred?.provider,
       configured: Boolean(cred),
       updated_at: cred?.updated_at,
-    };
+    });
   }
 
   listSummaries(): AgentCredentialSummary[] {
@@ -144,12 +153,12 @@ export class SettingsRepository {
         return agySummary;
       }
       const info = configuredMap.get(agent);
-      return {
+      return withExpiry({
         agent,
         provider: info?.provider,
         configured: Boolean(info),
         updated_at: info?.updated_at,
-      };
+      });
     });
   }
 

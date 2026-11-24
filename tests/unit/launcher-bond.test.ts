@@ -142,7 +142,7 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
     it('agente distinto de pi con historia multilínea: saltos colapsados a espacios', async () => {
       const { orch, docker } = makeOrchestrator();
       const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'claude', story: 'uno\ndos' }));
-      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', 'uno dos']);
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', '--dangerously-skip-permissions', 'uno dos']);
       assert.strictEqual(docker.injectCalls.length, 0);
     });
 
@@ -183,7 +183,7 @@ describe('resolveAgentCommand: bond tui por defecto (D-G)', () => {
     it('agente distinto de pi no recibe --model aunque haya default_model', async () => {
       const { orch } = makeOrchestrator({ defaultModel: 'llamaswap/flash-halogen' });
       const argv = await orch.resolveAgentCommand('ctr-1', ticket({ agent: 'claude', model: undefined }));
-      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', 'como usuario quiero X']);
+      assert.deepStrictEqual(argv, ['bond', 'tui', '--agent', 'claude', '--', '--dangerously-skip-permissions', 'como usuario quiero X']);
     });
 
     it('agy: bond tui inyecta --dangerously-skip-permissions e -i tras --', async () => {

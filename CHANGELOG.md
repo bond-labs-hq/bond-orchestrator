@@ -50,6 +50,13 @@
 
 ### Novedades
 
+- **Claude en los runs (backend):** login con `claude setup-token` desde la API de Ajustes
+  (`/api/v1/settings/claude/login/*`, el mismo pilotaje que agy), el token custodiado como
+  credencial de claude, inyectado por stdin en `~/.claude/oauth-token` y leído por un envoltorio
+  de la imagen que pone `CLAUDE_CODE_OAUTH_TOKEN` solo en el proceso de claude. La imagen
+  hornea onboarding, confianza y bypass; los runs sin token o con la sesión inválida quedan
+  bloqueados, y claude arranca con `--dangerously-skip-permissions`. Corrige la inyección, que
+  escribía en `~/.claude/config.json` (claude no lee la sesión de ahí).
 - **Cabecera de sesión en una línea:** «←» para volver, el estado, el título (recortado, con el
   título completo, el repo y la rama en el tooltip) y la rama corta; a la derecha solo «Shell»,
   la acción principal del estado (Desbloquear, Aprobar, Entregar o Lanzar) y «⋯» con el resto:

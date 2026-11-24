@@ -28,7 +28,7 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
-import { AgyLoginManager, type AgyLoginDriver } from './agy-login.ts';
+import { AgyLoginManager, CLAUDE_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
@@ -135,6 +135,22 @@ export interface TestStartRunOptions extends StartRunOptions {
 }
 
 /** E5: the notice of a run whose agent exited with a non-zero code (or was closed). */
+/** Agents that need their own login in Ajustes, and the notice of a run without it. */
+export const LOGIN_REQUIRED: Record<string, string> = {
+  agy: 'sin sesion agy: haz Login OAuth en Ajustes',
+  claude: 'sin sesión claude: haz «Login con Claude» en Ajustes',
+};
+
+/** The agent says it has no valid session (agy signed out; claude's token missing, expired
+ *  or revoked). */
+export function signedOutOn(agent: string, screen: string): boolean {
+  if (agent === 'agy') return screen.includes('You are currently not signed in');
+  if (agent === 'claude') {
+    return /Not logged in|Please run \/login|Invalid API key|OAuth token (has expired|has been revoked|revoked)|authentication_error|Failed to authenticate/i.test(screen);
+  }
+  return false;
+}
+
 export function agentExitedReason(exitCode: number | null | undefined): string {
   return `El agente se cerró (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
 }
@@ -192,6 +208,8 @@ export class Orchestrator {
   // P7: per-run local socket server for 'bond-app pr' channel
   private runServers = new Map<string, { server: http.Server; socketDir: string }>();
   public agyLoginManager: AgyLoginManager;
+  /** Plan bond-app-claude-agente P2: `claude setup-token` in a throwaway container. */
+  public claudeLoginManager: AgyLoginManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -223,6 +241,14 @@ export class Orchestrator {
       dataDir: config.dataDir,
       driver: agyLoginDriver,
     });
+    this.claudeLoginManager = new AgyLoginManager({
+      runnerImage: config.runnerImage,
+      dataDir: config.dataDir,
+      driver: agyLoginDriver,
+      spec: CLAUDE_LOGIN_SPEC,
+      // The one-year token is the credential: kept like any other, injected per run (D7).
+      onToken: (token) => this.settingsRepo.setCredential('claude', token, 'setup-token'),
+    });
     if (this.config.dataDir) {
       this.settingsRepo.setDataDir(this.config.dataDir);
     }
@@ -248,6 +274,7 @@ export class Orchestrator {
       this.reconcileTimer = null;
     }
     await this.agyLoginManager.cancel();
+    await this.claudeLoginManager.cancel();
     for (const [, s] of this.runServers.entries()) {
       try { s.server.close(); } catch {}
       try { fs.rmSync(s.socketDir, { recursive: true, force: true }); } catch {}
@@ -267,7 +294,8 @@ export class Orchestrator {
       case 'pi':
         return '/home/runner/.pi/agent/models.json';
       case 'claude':
-        return '/home/runner/.claude/config.json';
+        // The `claude setup-token` token; the image's claude wrapper reads it (decision 2026-11-23).
+        return '/home/runner/.claude/oauth-token';
       case 'codex':
         return '/home/runner/.codex/config.json';
       case 'opencode':
@@ -980,10 +1008,10 @@ export class Orchestrator {
           // starts a new one; it must not bounce back to running here.
           if (t.state === 'finished') continue;
           if (t.state === 'live') {
-            if (ticket.agent === 'agy') {
+            if (ticket.agent === 'agy' || ticket.agent === 'claude') {
               try {
                 const screen = await this.hcClient.readTerminal(r.hc_terminal);
-                if (screen.includes('You are currently not signed in')) {
+                if (signedOutOn(ticket.agent, screen)) {
                   notSignedInBlocked = true;
                 }
               } catch {}
@@ -1005,7 +1033,7 @@ export class Orchestrator {
       if (!latest || (latest.state !== 'running' && latest.state !== 'waiting')) continue;
 
       if (notSignedInBlocked) {
-        const reason = 'sin sesion agy: haz Login OAuth en Ajustes';
+        const reason = LOGIN_REQUIRED[ticket.agent] ?? LOGIN_REQUIRED.agy;
         if (this.setState(r.id, latest.state, 'blocked', reason)) {
           this.ticketRepo.updateStatus(r.ticket_id, 'blocked');
           this.agentEvent(latest, 'agent.blocked', { reason });
@@ -2337,8 +2365,9 @@ export class Orchestrator {
     // The hub covers the story: the team, one agent per repo, on the ticket's branch.
     const ticket = this.ticketRepo.get(run.ticket_id)!;
     const teamAgentsList = analysis.repos.map((r) => teamAgentFor(ticket, r.name));
-    if (teamAgentsList.includes('agy') && !this.settingsRepo.getCredential('agy')) {
-      this.setState(runId, 'analyzing', 'blocked', 'sin sesion agy: haz Login OAuth en Ajustes');
+    const missingLogin = teamAgentsList.find((a) => LOGIN_REQUIRED[a] && !this.settingsRepo.getCredential(a));
+    if (missingLogin) {
+      this.setState(runId, 'analyzing', 'blocked', LOGIN_REQUIRED[missingLogin]);
       return current();
     }
     try {
@@ -2795,9 +2824,9 @@ export class Orchestrator {
       }
     }
 
-    // P2: Si el ticket usa agy y no hay token guardado, el run debe quedar BLOCKED antes de lanzar
-    if (ticket.agent === 'agy' && !this.settingsRepo.getCredential('agy')) {
-      this.setState(run.id, 'queued', 'blocked', 'sin sesion agy: haz Login OAuth en Ajustes');
+    // P2: an agent that needs its own login (agy, claude) without a stored one: BLOCKED before launch
+    if (LOGIN_REQUIRED[ticket.agent] && !this.settingsRepo.getCredential(ticket.agent)) {
+      this.setState(run.id, 'queued', 'blocked', LOGIN_REQUIRED[ticket.agent]);
       this.startingRuns.delete(runId);
       return this.runRepo.get(run.id)!;
     }
@@ -3203,6 +3232,10 @@ fi
       // prints its usage and exits 2, and the run died as container_error right at start.
       return ['agy', '--dangerously-skip-permissions', ...(promptArgv.length ? ['-i', ...promptArgv] : [])];
     }
+    if (ticket.agent === 'claude') {
+      // Unattended in the run's container, as agy (runs are `runner`, never root).
+      return ['claude', '--dangerously-skip-permissions', ...promptArgv];
+    }
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     const head = ticket.agent === 'pi' && model ? [ticket.agent, '--model', model] : [ticket.agent];
@@ -3365,6 +3398,7 @@ fi
       argv.push('--dangerously-skip-permissions');
       if (promptArgv.length) argv.push('-i');
     }
+    if (ticket.agent === 'claude') argv.push('--dangerously-skip-permissions');
     argv.push(...promptArgv);
     return argv;
   }

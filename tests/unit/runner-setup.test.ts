@@ -216,6 +216,36 @@ describe('setup.sh: --config (criterio 2)', () => {
     assert.deepStrictEqual(settings.trustedWorkspaces, ['/workspace', '/workspace/repo']);
   });
 
+  it('hornea claude sin preguntas al arrancar y respeta el settings.json de --config', async () => {
+    const s = sandbox('claude-bake');
+    const fix = path.join(tmp, 'claude-bake-config');
+    fs.mkdirSync(path.join(fix, 'claude'), { recursive: true });
+    fs.writeFileSync(path.join(fix, 'claude', 'settings.json'), '{"theme": "light", "env": {"ANTHROPIC_BASE_URL": "http://192.0.2.10:1234"}}');
+    const r = await runSetup(['--agents', 'claude', '--config', fix], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /dry-run: envolvería claude/);
+    const state = JSON.parse(fs.readFileSync(path.join(s.home, '.claude.json'), 'utf8'));
+    assert.strictEqual(state.hasCompletedOnboarding, true);
+    for (const dir of ['/workspace', '/workspace/repo', '/workspace/hub']) {
+      assert.strictEqual(state.projects[dir].hasTrustDialogAccepted, true, dir);
+    }
+    assert.strictEqual(mode(path.join(s.home, '.claude.json')), '600');
+    const settingsFile = path.join(s.home, '.claude', 'settings.json');
+    const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    assert.strictEqual(settings.skipDangerousModePermissionPrompt, true);
+    assert.strictEqual(settings.env.DISABLE_AUTOUPDATER, '1');
+    assert.strictEqual(settings.theme, 'light', 'no pisa el tema del usuario');
+    assert.strictEqual(settings.env.ANTHROPIC_BASE_URL, 'http://192.0.2.10:1234', 'conserva su env');
+    assert.strictEqual(mode(settingsFile), '644');
+  });
+
+  it('sin claude en --agents no hornea nada de claude', async () => {
+    const s = sandbox('claude-no-bake');
+    const r = await runSetup(['--agents', 'pi'], { env: s.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.ok(!fs.existsSync(path.join(s.home, '.claude.json')));
+  });
+
   it('rechaza JSON y TOML inválidos sin dejar ficheros (criterio 2)', async () => {
     const bad = path.join(tmp, 'bad-cfg');
     fs.mkdirSync(path.join(bad, 'pi'), { recursive: true });
@@ -306,12 +336,14 @@ describe('setup.sh: --credentials (criterio 3)', () => {
     const r = await runSetup(['--agents', 'codex,claude', '--credentials', creds], { env: s.env });
     assert.strictEqual(r.code, 0, r.out);
     const authJson = path.join(s.home, '.codex', 'auth.json');
-    const credJson = path.join(s.home, '.claude', '.credentials.json');
+    // claude: el token de «claude setup-token» tal cual en ~/.claude/oauth-token (lo lee el
+    // envoltorio); ya no un .credentials.json inventado (decisión 2026-11-23).
+    const tokenFile = path.join(s.home, '.claude', 'oauth-token');
     assert.strictEqual(mode(authJson), '600');
-    assert.strictEqual(mode(credJson), '600');
+    assert.strictEqual(mode(tokenFile), '600');
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(authJson, 'utf8')), { OPENAI_API_KEY: 'sk-test_99' });
-    const claude = JSON.parse(fs.readFileSync(credJson, 'utf8'));
-    assert.strictEqual(claude.claudeAiOauth.accessToken, 'sk-ant-oat.test_1');
+    assert.strictEqual(fs.readFileSync(tokenFile, 'utf8').trim(), 'sk-ant-oat.test_1', 'el envoltorio lo lee con $(cat) (sin el salto final)');
+    assert.ok(!fs.existsSync(path.join(s.home, '.claude', '.credentials.json')));
     assert.ok(!r.out.includes('sk-test_99') && !r.out.includes('sk-ant-oat'), 'sin valores en el log');
     // el manifiesto refleja las credenciales horneadas
     const manifest = fs.readFileSync(s.manifest, 'utf8');

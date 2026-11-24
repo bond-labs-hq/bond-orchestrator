@@ -100,6 +100,21 @@ del refresh token. Además, la imagen del runner pre-hornea `cache/onboarding.js
 de directorios en `settings.json` (`trustedWorkspaces: ["/workspace", "/workspace/repo"]`), invocando
 a `agy` de forma no interactiva con `--dangerously-skip-permissions -i <prompt>`.
 
+**Claude (`claude setup-token`):** claude corre en los runs con un token de un año de tu
+suscripción, solo para inferencia y sin renovación. No se usa la sesión de `claude auth login`
+porque su `refreshToken` rota y es de un solo uso: el primer run que renovase dejaría sin sesión
+a los demás. En Ajustes, «Login con Claude…» (`/api/v1/settings/claude/login/*`, igual que el de
+agy) arranca `claude setup-token` en un contenedor efímero de la imagen runner, enseña la URL,
+recibe el código (lleva un `#` en medio) y guarda el token como credencial de claude: nunca sale
+por la API ni a los logs. Cada run lo recibe por stdin en `~/.claude/oauth-token` (0600, `runner`), y
+un envoltorio de la imagen (el `claude` del PATH) arranca la CLI con `CLAUDE_CODE_OAUTH_TOKEN`
+solo en su proceso: nunca en `docker -e`, en argumentos ni en la imagen. La imagen hornea el
+onboarding, la confianza en `/workspace`, `/workspace/repo` y `/workspace/hub`, el bypass sin
+confirmación y el auto-update desactivado. Sin token, el run queda **Blocked** con «sin sesión
+claude: haz «Login con Claude» en Ajustes», y si claude dice que no tiene sesión válida durante
+el run, también. El token caduca al año (`expires_at` en las credenciales) y se revoca en
+claude.ai/settings/claude-code.
+
 **Estado de configuración (W-P1, wizard):** `GET /api/v1/setup` responde el agregado
 `{ complete, setup_done, agents_selected, agents: [{agent, configured}], github:
 {configured, login}, image: {present, agents?}, suggestions_model }`: la selección de

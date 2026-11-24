@@ -312,6 +312,8 @@ export interface AgentCredentialSummary {
   updated_at?: string;
   /** P1: account email for agy (read from id_token_email of antigravity-oauth-token; never the token). */
   email?: string;
+  /** claude: when its `claude setup-token` token ends (one year after it was stored). */
+  expires_at?: string;
 }
 
 export type AgyLoginStatus =

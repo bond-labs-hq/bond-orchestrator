@@ -27,9 +27,12 @@
 #     GEMINI_API_KEY en el entorno; sin fichero de credenciales offline
 #     (antigravity.google/docs «Authenticate») → sigue con la inyección por stdin.
 #   - codex: auth.json con OPENAI_API_KEY en ~/.codex; config en ~/.codex/config.toml.
-#   - claude: settings.json en ~/.claude; token de larga duración («claude
-#     setup-token») en ~/.claude/.credentials.json con formato claudeAiOauth
-#     (en Linux sin keyring es el fichero que usa la propia CLI).
+#   - claude: settings.json en ~/.claude; token de larga duración de «claude setup-token»
+#     (un año, solo inferencia) en ~/.claude/oauth-token (0600). La CLI no lo lee de un
+#     fichero: un envoltorio sustituye a `claude` en el PATH y la arranca con
+#     CLAUDE_CODE_OAUTH_TOKEN solo en su proceso (decisión 2026-11-23, matiza D7). La
+#     sesión de «claude auth login» (~/.claude/.credentials.json) no sirve en los runs:
+#     su refreshToken rota y es de un solo uso (spike del plan bond-app-claude-agente).
 #   - azure-cli: repo apt de packages.microsoft.com soporta bookworm
 #     (learn.microsoft.com «Install the Azure CLI on Linux»).
 #
@@ -298,7 +301,7 @@ install_agents() {
   for a in "${AGENTS_ordered[@]}"; do
     case "$a" in
       pi) npm_install_agent pi '@earendil-works/pi-coding-agent' "$PI_VERSION" ;;
-      claude) npm_install_agent claude '@anthropic-ai/claude-code' "$CLAUDE_VERSION" ;;
+      claude) install_claude ;;
       codex) npm_install_agent codex '@openai/codex' "$CODEX_VERSION" ;;
       copilot) npm_install_agent copilot '@github/copilot' "$COPILOT_VERSION" ;;
       agy) install_agy ;;
@@ -370,6 +373,64 @@ install_agy() {
   # toca perfiles de shell y no es crítico (|| true del propio script oficial).
   curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir "$bindir" >/dev/null
   log "agy instalado: $(agy --version 2>/dev/null | head -n1 || echo '?')"
+}
+
+# claude: la CLI por npm (versión fijada) y un envoltorio en su sitio del PATH que la arranca
+# con el token de ~/.claude/oauth-token, si existe, solo en ese proceso. Nada se hornea con
+# secretos: el token llega por run (stdin) o, como excepción D-A, con --credentials.
+install_claude() {
+  npm_install_agent claude '@anthropic-ai/claude-code' "$CLAUDE_VERSION"
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: envolvería claude para leer ~/.claude/oauth-token"; return 0; fi
+  local entry real
+  entry="$(command -v claude)" || die "claude instalado pero no está en el PATH"
+  real="$(readlink -f "$entry")"
+  [ -n "$real" ] && [ "$real" != "$entry" ] || die "no encuentro el binario real de claude tras $entry"
+  rm -f "$entry"
+  cat > "$entry" <<WRAP
+#!/bin/sh
+# bond-app (runner/setup.sh): claude con el token de «claude setup-token» que bond-app
+# inyecta por stdin en ~/.claude/oauth-token (0600). La variable existe solo en este
+# proceso y sus hijos; nunca en docker -e, argumentos ni la imagen.
+t="\${HOME}/.claude/oauth-token"
+if [ -z "\${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -r "\$t" ]; then
+  CLAUDE_CODE_OAUTH_TOKEN="\$(cat "\$t")"
+  export CLAUDE_CODE_OAUTH_TOKEN
+fi
+exec "$real" "\$@"
+WRAP
+  chmod 0755 "$entry"
+  log "claude envuelto: $entry → $real"
+}
+
+# claude sin preguntas al arrancar: onboarding hecho, confianza en las carpetas de los runs,
+# sin la confirmación de --dangerously-skip-permissions y sin auto-update (la versión la
+# fija la imagen). Se combina con el settings.json que traiga --config, sin pisarlo.
+# hasCompletedOnboarding y projects.<dir>.hasTrustDialogAccepted no están documentados:
+# verificados con claude 2.1.328 (spike del plan bond-app-claude-agente).
+bake_claude() {
+  agent_requested claude || return 0
+  install -d -m 0700 "$RUNNER_HOME/.claude"
+  chown_if_runner "$RUNNER_HOME/.claude"
+  CLAUDE_STATE="$RUNNER_HOME/.claude.json" CLAUDE_SETTINGS="$RUNNER_HOME/.claude/settings.json" node -e '
+const fs = require("fs");
+const read = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return {}; } };
+const state = read(process.env.CLAUDE_STATE);
+state.hasCompletedOnboarding = true;
+state.projects = state.projects || {};
+for (const dir of ["/workspace", "/workspace/repo", "/workspace/hub"]) {
+  state.projects[dir] = { ...(state.projects[dir] || {}), hasTrustDialogAccepted: true };
+}
+fs.writeFileSync(process.env.CLAUDE_STATE, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+const settings = read(process.env.CLAUDE_SETTINGS);
+if (!settings.theme) settings.theme = "dark";
+settings.skipDangerousModePermissionPrompt = true;
+settings.env = { ...(settings.env || {}), DISABLE_AUTOUPDATER: "1" };
+fs.writeFileSync(process.env.CLAUDE_SETTINGS, JSON.stringify(settings, null, 2) + "\n", { mode: 0o644 });
+' || die "no se pudo hornear la configuración de claude"
+  chmod 0600 "$RUNNER_HOME/.claude.json"
+  chmod 0644 "$RUNNER_HOME/.claude/settings.json"
+  chown_if_runner "$RUNNER_HOME/.claude.json" "$RUNNER_HOME/.claude/settings.json"
+  log "claude horneado: onboarding, confianza en /workspace, sin confirmación de bypass ni auto-update"
 }
 
 version_of() {
@@ -455,8 +516,7 @@ install_credentials() {
   fi
   if [ -n "$CLAUDE_TOKEN_V" ]; then
     mask "escribiendo credenciales de claude"
-    write_token_file "$RUNNER_HOME/.claude/.credentials.json" \
-      "{\"claudeAiOauth\":{\"accessToken\":\"$CLAUDE_TOKEN_V\",\"refreshToken\":\"\",\"expiresAt\":253402300799000,\"scopes\":[\"openid\",\"profile\",\"email\"]}}"
+    write_token_file "$RUNNER_HOME/.claude/oauth-token" "$CLAUDE_TOKEN_V"
     CRED_WRITTEN="$CRED_WRITTEN claude"
   fi
 }
@@ -503,6 +563,7 @@ install_agents
 install_supi
 install_bond
 install_config
+bake_claude
 install_credentials
 write_manifest
 log "listo"
