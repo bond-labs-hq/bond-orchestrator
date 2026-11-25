@@ -60,7 +60,8 @@ jobs:
           v="${GITHUB_REF_NAME#v}"
           : > notes.md
           if [ -f CHANGELOG.md ]; then
-            awk -v v="$v" '$0 == "## " v {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+            # La cabecera de la versión: «## 0.1.6», «## v0.1.6» o «## v0.1.6 — fecha».
+            awk -v v="$v" '$0 == "## " v || $0 == "## v" v || index($0, "## v" v " ") == 1 {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
           fi
       - name: Crear la release
         env:
