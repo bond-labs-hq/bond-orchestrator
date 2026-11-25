@@ -34,6 +34,15 @@ function resolveRepoToken(token: TokenForRepo, url: string): string | null {
   return t ? t : null;
 }
 
+/**
+ * Files `bond sync` / `bond hub sync` writes (agent config, catalog copies, the manifest and
+ * the generated blocks of AGENTS.md / CLAUDE.md): changes there come from bond, not the user.
+ */
+export function isBondGeneratedPath(p: string): boolean {
+  return /^(\.agents|\.claude|\.pi|\.codex|\.github\/copilot)\//.test(p)
+    || ['AGENTS.md', 'CLAUDE.md', '.mcp.json', 'opencode.json', '.bond/manifest.json', '.bond/hub.local.toml'].includes(p);
+}
+
 export class HubMountError extends Error {
   constructor(message: string) {
     super(message);
@@ -314,6 +323,15 @@ export class HubSession {
     } catch {
       return { failures: [`bond hub check gave no JSON (exit ${res.exitCode}): ${firstLine(res.stderr)}`], warnings };
     }
+    // What the run's own `bond hub sync` rewrites when the image's bond is newer than the
+    // one the hub was synced with: agent config and catalog copies, not the user's work.
+    const hubOnlyGenerated = async (): Promise<boolean> => {
+      const st = await this.runner(['git', '-C', HUB_DIR, 'status', '--porcelain', '--untracked-files=all']);
+      if (st.exitCode !== 0) return false;
+      const paths = st.stdout.split('\n').map((l) => l.slice(3).trim()).filter(Boolean)
+        .map((p) => (p.includes(' -> ') ? p.split(' -> ')[1] : p).replace(/^"|"$/g, ''));
+      return paths.length > 0 && paths.every(isBondGeneratedPath);
+    };
     for (const repo of parsed.repos ?? []) {
       for (const c of repo.checks ?? []) {
         if (c.level !== 'fail') continue;
@@ -322,6 +340,12 @@ export class HubSession {
         // The hub itself starts no agent.
         if (c.check === 'agentes' && (repo.path === '.' || !agentesFailureMatters(c.detail, teamAgent(String(repo.repo))))) {
           warnings.push(`bond hub check: ${text}`);
+        } else if (c.check === 'config') {
+          // Agent config bond would regenerate (`bond sync`): drift between bond versions,
+          // not a reason to stop the run.
+          warnings.push(`bond hub check: ${text} (config generada por bond; no impide trabajar)`);
+        } else if (c.check === 'cambios' && repo.path === '.' && (await hubOnlyGenerated())) {
+          warnings.push(`bond hub check: ${text} (solo ficheros que genera bond al sincronizar el hub en el run)`);
         } else {
           failures.push(text);
         }

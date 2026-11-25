@@ -485,6 +485,34 @@ base = "main"
       assert.match(checkResult.warnings[0], /agentes: agente no encontrado: claude/);
     });
 
+    it('check(): la config que regenera bond y los cambios del hub solo en ficheros de bond son avisos; otros cambios bloquean', async () => {
+      const make = (statusOut: string) => {
+        class FakeDriftDocker extends DockerClient {
+          override async exec(_c: string, cmd: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+            if (cmd.includes('status')) return { stdout: statusOut, stderr: '', exitCode: 0 };
+            return {
+              stdout: JSON.stringify({ repos: [
+                { repo: 'hub', path: '.', checks: [{ check: 'cambios', level: 'fail', detail: '3 cambio(s) sin commitear' }] },
+                { repo: 'api', path: 'repos/api', checks: [{ check: 'config', level: 'fail', detail: '16 cambio(s) de config de agente pendientes' }] },
+              ] }),
+              stderr: '',
+              exitCode: 0,
+            };
+          }
+        }
+        return new HubSession(new FakeDriftDocker(), 'test-ctr');
+      };
+      const generated = await make(' M .agents/skills/plan-team/SKILL.md\n M .bond/manifest.json\n M AGENTS.md\n').check();
+      assert.deepStrictEqual(generated.failures, []);
+      assert.strictEqual(generated.warnings.length, 2);
+      assert.match(generated.warnings.join('\n'), /config generada por bond/);
+      assert.match(generated.warnings.join('\n'), /solo ficheros que genera bond/);
+      const userWork = await make(' M .bond/manifest.json\n M docs/plan.md\n').check();
+      assert.deepStrictEqual(userWork.failures, ['hub: cambios: 3 cambio(s) sin commitear'], 'un fichero del usuario sigue bloqueando');
+      assert.match(userWork.warnings.join('\n'), /config generada por bond/);
+      assert.deepStrictEqual((await make(' M .bond/bond.toml\n').check()).failures.length, 1, 'bond.toml es del usuario');
+    });
+
     it('hub analysis agent runs with pi in print mode even when ticket.agent is different', () => {
       const db = initDatabase(':memory:');
       const ticketRepo = new TicketRepository(db);
