@@ -416,7 +416,8 @@ npx -y @jmanuelcorral/bond-app@latest setup
 4. Instala el layout `bond`, los mods y los temas en `~/.config/herdr-app` (preguntando por el lanzador opcional).
 5. Prepara `~/.bond-app` (`0700`) y el token (`0600`).
 6. Comprueba la imagen runner (se construye después desde el asistente de la app, no en `setup`).
-7. Abre `herdr-app` con el layout `bond` y guarda `~/.bond-app/setup.json`.
+7. Instala el orquestador como servicio de usuario (`systemd --user` en Linux o `launchd` en macOS, salvo `--no-service` o si no hay `systemd --user`) y espera a que la API responda.
+8. Abre `herdr-app` con el layout `bond` y guarda `~/.bond-app/setup.json`.
 
 `bond-app` también se distribuye como paquete npm público (`@jmanuelcorral/bond-app`) con el binario `bond-app`. Se puede instalar directamente desde npm, desde el repo o empaquetarlo localmente:
 
@@ -442,9 +443,11 @@ Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. No debe
 
 ### Comandos del binario `bond-app`
 
-- `bond-app setup [opciones]` — Instalador idempotente: comprueba requisitos, instala/actualiza `herdr-app`, `hc`, `bond` y `bond-app`, instala layout/mods/temas, prepara `~/.bond-app` y el token, comprueba la imagen runner, abre `herdr-app` con el layout `bond` y escribe `~/.bond-app/setup.json`.
-  - Opciones: `--yes` (`-y`), `--no-launcher`, `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`.
-- `bond-app start [opciones]` — Arranca el orquestador en primer plano.
+- `bond-app setup [opciones]` — Instalador idempotente: comprueba requisitos, instala/actualiza `herdr-app`, `hc`, `bond` y `bond-app`, instala layout/mods/temas, prepara `~/.bond-app` y el token, comprueba la imagen runner, instala el servicio de usuario del orquestador (esperando a la API), abre `herdr-app` con el layout `bond` y escribe `~/.bond-app/setup.json`.
+  - Opciones: `--yes` (`-y`), `--no-launcher`, `--no-service`, `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`.
+- `bond-app service <acción> [opciones]` — Gestiona el orquestador como servicio de usuario (`status`, `install`, `start`, `stop`, `restart`, `uninstall`): en Linux usa `systemd --user` (`~/.config/systemd/user/bond-app.service`) y en macOS `launchd` (`~/Library/LaunchAgents/dev.bond-app.orchestrator.plist`, logs en `~/.bond-app/orchestrator.log`); conserva `BOND_APP_DATA_DIR` y `RUNNER_IMAGE` en la unidad. En Windows devuelve «no soportado aún» (planificado en P5).
+  - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--image <nombre>`, `--name <nombre>`, `--json`.
+- `bond-app start [opciones]` — Arranca el orquestador en primer plano (si el servicio de usuario ya ocupa el puerto, avisa con `bond-app service stop`).
   - Directorio de datos por defecto: `~/.bond-app` (o `$BOND_APP_DATA_DIR`).
   - Opciones: `--port <puerto>` (defecto 3000), `--host <ip>` (defecto 127.0.0.1, solo loopback por D13), `--data-dir <directorio>`.
   - Parada limpia: al recibir `SIGINT` (Ctrl+C) o `SIGTERM`, cierra el servidor HTTP, detiene temporizadores y elimina sockets de runs activos saliendo con código 0.

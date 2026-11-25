@@ -18,6 +18,7 @@ import {
   type DoctorDeps,
   type DoctorPlatform,
 } from './doctor.ts';
+import { installService, type ServiceActionResult, type ServiceDeps, type ServiceOptions } from './service.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -58,6 +59,7 @@ export interface SetupRecord {
 export interface SetupOptions {
   yes?: boolean;
   noLauncher?: boolean;
+  noService?: boolean;
   dryRun?: boolean;
   port?: number;
   host?: string;
@@ -85,6 +87,10 @@ export interface SetupDeps {
   openHerdrApp?: (opts: { home?: string | null; herdrAppBin?: string | null }) => Promise<void>;
   installApp?: (opts: InstallOptions) => InstallResult;
   doctorDeps?: Partial<DoctorDeps>;
+  serviceDeps?: ServiceDeps;
+  installService?: (opts: ServiceOptions) => Promise<ServiceActionResult>;
+  checkHealth?: (host: string, port: number, timeoutMs?: number) => Promise<{ ok: boolean; statusCode?: number; data?: unknown }>;
+  serviceWaitTimeoutMs?: number;
   now?: () => Date;
   bondAppVersion?: string;
 }
@@ -815,6 +821,75 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
         : `${imageCheck.detail} — build it in the herdr-app wizard`;
     logStep(icon, 'Runner image', detail);
     steps.push({ id: 'runner-image', ok: true, detail });
+  }
+
+  // Step 6b: Orchestrator user service (default yes with --yes, skipped with --no-service)
+  let wantService = false;
+  if (options.noService) {
+    wantService = false;
+  } else if (options.yes) {
+    wantService = true;
+  } else if (isTTY && !dryRun) {
+    const ans = await promptFn('  Install orchestrator as a user service (auto-start on login)? [Y/n] ');
+    wantService = isYesAnswer(ans, true);
+  }
+
+  if (dryRun) {
+    const detail = options.noService
+      ? 'skipped (--no-service)'
+      : `would install orchestrator user service on port ${port}`;
+    logStep('✓', 'User service', detail);
+    steps.push({ id: 'service', ok: true, skipped: true, detail });
+  } else if (!wantService) {
+    const detail = options.noService
+      ? 'skipped (--no-service; run bond-app start in foreground)'
+      : 'skipped (run bond-app service install or bond-app start)';
+    logStep('✓', 'User service', detail);
+    steps.push({ id: 'service', ok: true, skipped: true, detail });
+  } else {
+    const installSvcFn = deps.installService ?? installService;
+    const svcRes = await installSvcFn({
+      port,
+      host,
+      dataDir,
+      runnerImage: options.runnerImage,
+      deps: {
+        runCommand,
+        platform,
+        homeDir,
+        ...deps.serviceDeps,
+      },
+    });
+    if (!svcRes.ok) {
+      logStep('!', 'User service', svcRes.detail);
+      steps.push({ id: 'service', ok: true, skipped: true, detail: svcRes.detail });
+    } else {
+      logStep('✓', 'User service', svcRes.detail);
+      steps.push({ id: 'service', ok: true, detail: svcRes.detail });
+
+      const checkHealthFn =
+        deps.checkHealth ?? deps.doctorDeps?.checkHealth ?? (await import('../cli.ts')).checkHttpHealth;
+      const deadline = Date.now() + (deps.serviceWaitTimeoutMs ?? 10_000);
+      let apiReady = false;
+      while (Date.now() <= deadline) {
+        try {
+          const h = await checkHealthFn(host, port, 1000);
+          if (h.ok) {
+            apiReady = true;
+            break;
+          }
+        } catch {
+          // retry until timeout
+        }
+        if (Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (apiReady) {
+        logStep('✓', 'Orchestrator API', `listening at http://${host}:${port}`);
+      } else {
+        logStep('!', 'Orchestrator API', `did not respond at http://${host}:${port} within timeout`);
+      }
+    }
   }
 
   // Step 7: Open herdr-app with the bond layout (without touching the window further)

@@ -1,0 +1,412 @@
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import {
+  getServiceStatus,
+  installService,
+  renderLaunchdPlist,
+  renderSystemdUnit,
+  restartService,
+  startService,
+  stopService,
+  uninstallService,
+  type ServiceDeps,
+} from '../../src/core/service.ts';
+import { runDoctor, type CommandOutput, type DoctorDeps } from '../../src/core/doctor.ts';
+import { runSetup, type FetchLike, type SetupDeps } from '../../src/core/setup-install.ts';
+import { handleStart, runCli } from '../../src/cli.ts';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+
+function okCmd(stdout = ''): CommandOutput {
+  return { ok: true, stdout, stderr: '' };
+}
+
+function failCmd(stderr = 'failed', error = 'failed'): CommandOutput {
+  return { ok: false, stdout: '', stderr, error };
+}
+
+describe('bond-app service (P3)', () => {
+  let tmpDir: string;
+  let homeDir: string;
+  let xdgConfigHome: string;
+  let dataDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-service-test-'));
+    homeDir = path.join(tmpDir, 'home');
+    xdgConfigHome = path.join(homeDir, '.config');
+    dataDir = path.join(homeDir, '.bond-app');
+    fs.mkdirSync(homeDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('Linux systemd --user: generates exact unit file with env vars and runs daemon-reload + enable --now', async () => {
+    const calls: string[] = [];
+    const deps: ServiceDeps = {
+      platform: 'linux',
+      homeDir,
+      xdgConfigHome,
+      nodePath: '/usr/local/bin/node',
+      binPath: '/opt/bond-app/bin/bond-app.js',
+      env: {
+        BOND_APP_DATA_DIR: dataDir,
+        RUNNER_IMAGE: 'custom-runner:v2',
+      },
+      runCommand: async (cmd, args) => {
+        calls.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd('HOME=/tmp');
+        if (cmd === 'systemctl' && args[1] === 'daemon-reload') return okCmd();
+        if (cmd === 'systemctl' && args[1] === 'enable') return okCmd();
+        if (cmd === 'systemctl' && args[1] === 'is-active') return okCmd('active\n');
+        if (cmd === 'systemctl' && args[1] === 'is-enabled') return okCmd('enabled\n');
+        if (cmd === 'systemctl' && args[1] === 'start') return okCmd();
+        if (cmd === 'systemctl' && args[1] === 'stop') return okCmd();
+        if (cmd === 'systemctl' && args[1] === 'restart') return okCmd();
+        if (cmd === 'systemctl' && args[1] === 'disable') return okCmd();
+        return failCmd('unexpected');
+      },
+    };
+
+    const installRes = await installService({ port: 3456, dataDir, deps });
+    assert.strictEqual(installRes.ok, true);
+    assert.strictEqual(installRes.manager, 'systemd');
+    const expectedUnitPath = path.join(xdgConfigHome, 'systemd', 'user', 'bond-app.service');
+    assert.strictEqual(installRes.unitPath, expectedUnitPath);
+    assert.ok(fs.existsSync(expectedUnitPath));
+
+    const unitContent = fs.readFileSync(expectedUnitPath, 'utf8');
+    const expectedContent = renderSystemdUnit({
+      nodePath: '/usr/local/bin/node',
+      binPath: '/opt/bond-app/bin/bond-app.js',
+      port: 3456,
+      dataDir,
+      runnerImage: 'custom-runner:v2',
+    });
+    assert.strictEqual(unitContent, expectedContent);
+    assert.ok(unitContent.includes(`ExecStart=/usr/local/bin/node /opt/bond-app/bin/bond-app.js start --port 3456 --data-dir ${dataDir}`));
+    assert.ok(unitContent.includes('Restart=on-failure'));
+    assert.ok(unitContent.includes('WantedBy=default.target'));
+    assert.ok(unitContent.includes(`Environment=BOND_APP_DATA_DIR=${dataDir}`));
+    assert.ok(unitContent.includes('Environment=RUNNER_IMAGE=custom-runner:v2'));
+
+    assert.deepStrictEqual(calls, [
+      'systemctl --user show-environment',
+      'systemctl --user daemon-reload',
+      'systemctl --user enable --now bond-app.service',
+    ]);
+
+    calls.length = 0;
+    const statusRes = await getServiceStatus({ dataDir, deps });
+    assert.strictEqual(statusRes.installed, true);
+    assert.strictEqual(statusRes.active, true);
+    assert.strictEqual(statusRes.enabled, true);
+
+    assert.strictEqual((await stopService({ dataDir, deps })).ok, true);
+    assert.strictEqual((await startService({ dataDir, deps })).ok, true);
+    assert.strictEqual((await restartService({ dataDir, deps })).ok, true);
+    assert.strictEqual((await uninstallService({ dataDir, deps })).ok, true);
+    assert.strictEqual(fs.existsSync(expectedUnitPath), false);
+
+    assert.deepStrictEqual(calls, [
+      'systemctl --user show-environment',
+      'systemctl --user is-active bond-app.service',
+      'systemctl --user is-enabled bond-app.service',
+      'systemctl --user show-environment',
+      'systemctl --user stop bond-app.service',
+      'systemctl --user show-environment',
+      'systemctl --user start bond-app.service',
+      'systemctl --user show-environment',
+      'systemctl --user restart bond-app.service',
+      'systemctl --user show-environment',
+      'systemctl --user disable --now bond-app.service',
+      'systemctl --user daemon-reload',
+    ]);
+  });
+
+  it('Linux without systemd --user: reports unavailable cleanly without writing unit', async () => {
+    const deps: ServiceDeps = {
+      platform: 'linux',
+      homeDir,
+      xdgConfigHome,
+      runCommand: async () => failCmd('Failed to connect to bus: No medium found'),
+    };
+
+    const res = await installService({ dataDir, deps });
+    assert.strictEqual(res.ok, false);
+    assert.strictEqual(res.available, false);
+    assert.match(res.detail, /systemd --user is not available/i);
+    assert.strictEqual(fs.existsSync(path.join(xdgConfigHome, 'systemd', 'user', 'bond-app.service')), false);
+  });
+
+  it('macOS launchd: generates exact plist with RunAtLoad/KeepAlive/logs and runs launchctl bootstrap/bootout', async () => {
+    const calls: string[] = [];
+    const deps: ServiceDeps = {
+      platform: 'darwin',
+      homeDir,
+      uid: 502,
+      nodePath: '/opt/homebrew/bin/node',
+      binPath: '/opt/bond-app/bin/bond-app.js',
+      env: {
+        BOND_APP_DATA_DIR: dataDir,
+        RUNNER_IMAGE: 'bond-app-runner:p5',
+      },
+      runCommand: async (cmd, args) => {
+        calls.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'launchctl' && args[0] === 'bootout') return okCmd();
+        if (cmd === 'launchctl' && args[0] === 'bootstrap') return okCmd();
+        if (cmd === 'launchctl' && args[0] === 'print') return okCmd('state = running');
+        if (cmd === 'launchctl' && args[0] === 'kickstart') return okCmd();
+        return failCmd('unexpected');
+      },
+    };
+
+    const installRes = await installService({ port: 3000, dataDir, deps });
+    assert.strictEqual(installRes.ok, true);
+    assert.strictEqual(installRes.manager, 'launchd');
+    const plistPath = path.join(homeDir, 'Library', 'LaunchAgents', 'dev.bond-app.orchestrator.plist');
+    assert.strictEqual(installRes.unitPath, plistPath);
+    assert.ok(fs.existsSync(plistPath));
+
+    const content = fs.readFileSync(plistPath, 'utf8');
+    const expectedPlist = renderLaunchdPlist({
+      label: 'dev.bond-app.orchestrator',
+      nodePath: '/opt/homebrew/bin/node',
+      binPath: '/opt/bond-app/bin/bond-app.js',
+      port: 3000,
+      dataDir,
+      runnerImage: 'bond-app-runner:p5',
+    });
+    assert.strictEqual(content, expectedPlist);
+    assert.ok(content.includes('<key>RunAtLoad</key>'));
+    assert.ok(content.includes('<key>KeepAlive</key>'));
+    assert.ok(content.includes(`<string>${path.join(dataDir, 'orchestrator.log')}</string>`));
+    assert.ok(content.includes('<key>RUNNER_IMAGE</key>'));
+    assert.ok(content.includes('<string>bond-app-runner:p5</string>'));
+
+    assert.deepStrictEqual(calls, [
+      `launchctl bootout gui/502 ${plistPath}`,
+      `launchctl bootstrap gui/502 ${plistPath}`,
+    ]);
+
+    calls.length = 0;
+    const statusRes = await getServiceStatus({ dataDir, deps });
+    assert.strictEqual(statusRes.installed, true);
+    assert.strictEqual(statusRes.active, true);
+
+    assert.strictEqual((await restartService({ dataDir, deps })).ok, true);
+    assert.strictEqual((await stopService({ dataDir, deps })).ok, true);
+    assert.strictEqual((await uninstallService({ dataDir, deps })).ok, true);
+    assert.strictEqual(fs.existsSync(plistPath), false);
+
+    assert.deepStrictEqual(calls, [
+      'launchctl print gui/502/dev.bond-app.orchestrator',
+      'launchctl kickstart -k gui/502/dev.bond-app.orchestrator',
+      `launchctl bootout gui/502 ${plistPath}`,
+      `launchctl bootout gui/502 ${plistPath}`,
+    ]);
+  });
+
+  it('Windows: returns clean not-supported-yet message for all service actions', async () => {
+    const deps: ServiceDeps = { platform: 'win32', homeDir };
+    const st = await getServiceStatus({ deps });
+    assert.strictEqual(st.supported, false);
+    assert.match(st.detail, /not supported yet/i);
+
+    for (const fn of [installService, startService, stopService, restartService, uninstallService]) {
+      const res = await fn({ deps });
+      assert.strictEqual(res.ok, false);
+      assert.strictEqual(res.supported, false);
+      assert.match(res.detail, /not supported yet/i);
+    }
+  });
+
+  it('bond-app start detects port occupied by active user service and prints stop command', async () => {
+    const errors: string[] = [];
+    const origErr = console.error;
+    console.error = (...a: unknown[]) => errors.push(a.join(' '));
+    let bootstrapCalled = false;
+    try {
+      const unitDir = path.join(xdgConfigHome, 'systemd', 'user');
+      fs.mkdirSync(unitDir, { recursive: true });
+      fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\n', 'utf8');
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(dataDir, 'setup.json'), JSON.stringify({ version: '0.1.6', at: '2026-11-25T00:00:00Z' }));
+
+      const code = await handleStart(
+        ['--port', '3000', '--data-dir', dataDir],
+        async () => {
+          bootstrapCalled = true;
+          return { server: {}, orchestrator: {}, port: 3000 };
+        },
+        () => undefined,
+        {
+          isTTY: false,
+          serviceDeps: {
+            platform: 'linux',
+            homeDir,
+            xdgConfigHome,
+            runCommand: async (cmd, args) => {
+              if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd();
+              if (cmd === 'systemctl' && args[1] === 'is-active') return okCmd('active\n');
+              if (cmd === 'systemctl' && args[1] === 'is-enabled') return okCmd('enabled\n');
+              return failCmd();
+            },
+          },
+        }
+      );
+      assert.strictEqual(code, 1);
+      assert.strictEqual(bootstrapCalled, false);
+      const out = errors.join('\n');
+      assert.match(out, /already in use by the bond-app user service/i);
+      assert.match(out, /bond-app service stop/);
+    } finally {
+      console.error = origErr;
+    }
+  });
+
+  it('bond-app doctor reports user service installed/active and installed/inactive states', async () => {
+    const unitDir = path.join(xdgConfigHome, 'systemd', 'user');
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\n', 'utf8');
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dataDir, 'token'), 'a'.repeat(64), { mode: 0o600 });
+    const herdrHome = path.join(homeDir, '.config', 'herdr-app');
+    fs.mkdirSync(herdrHome, { recursive: true });
+
+    const makeDoctorDeps = (svcActive: boolean): DoctorDeps => ({
+      nodeVersion: '22.15.0',
+      platform: 'linux',
+      expectedRecipeHash: () => 'deadbeef01234567',
+      getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
+      checkHealth: async () => ({ ok: svcActive }),
+      fetchSetupState: async () => null,
+      checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
+      serviceDeps: { homeDir, xdgConfigHome },
+      runCommand: async (cmd, args) => {
+        if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
+        if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
+        if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
+        if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+        if (cmd === 'hc') return okCmd('hc 0.1.22');
+        if (cmd === 'bond') return okCmd('bond 1.16.8');
+        if (cmd === 'gh') return okCmd('gh version 2.60.0');
+        if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd();
+        if (cmd === 'systemctl' && args[1] === 'is-active') return svcActive ? okCmd('active') : failCmd('inactive');
+        if (cmd === 'systemctl' && args[1] === 'is-enabled') return okCmd('enabled');
+        return failCmd();
+      },
+    });
+
+    const activeReport = await runDoctor({ dataDir, home: herdrHome, deps: makeDoctorDeps(true) });
+    const activeCheck = activeReport.checks.find((c) => c.id === 'service')!;
+    assert.strictEqual(activeCheck.status, 'ok');
+    assert.match(activeCheck.detail, /installed and active/);
+
+    const inactiveReport = await runDoctor({ dataDir, home: herdrHome, deps: makeDoctorDeps(false) });
+    const inactiveCheck = inactiveReport.checks.find((c) => c.id === 'service')!;
+    assert.strictEqual(inactiveCheck.status, 'warn');
+    assert.match(inactiveCheck.detail, /installed but not active/);
+    assert.strictEqual(inactiveCheck.fix, 'bond-app service start');
+  });
+
+  it('bond-app setup installs service by default with --yes, waits for API before opening herdr-app, and skips with --no-service', async () => {
+    const order: string[] = [];
+    let healthPolls = 0;
+
+    const commonDeps: SetupDeps = {
+      homeDir,
+      dataDir,
+      herdrAppHome: path.join(homeDir, '.config', 'herdr-app'),
+      xdgDataHome: path.join(homeDir, '.local', 'share'),
+      platform: 'linux',
+      arch: 'x64',
+      nodeVersion: '22.15.0',
+      pathEnv: '/usr/local/bin:/usr/bin',
+      isTTY: false,
+      log: () => {},
+      errorLog: () => {},
+      fetch: (async () => ({ ok: false, status: 404, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) })) as unknown as FetchLike,
+      installApp: () => ({
+        home: path.join(homeDir, '.config', 'herdr-app'),
+        layout: 'bond',
+        mods: ['bond-board'],
+        themes: ['bond-dark'],
+        launcher: null,
+        checked: [],
+        versions: { herdrApp: '0.1.18', hc: '0.1.22' },
+      }),
+      doctorDeps: {
+        expectedRecipeHash: () => 'deadbeef01234567',
+        getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
+        fetchSetupState: async () => null,
+      },
+      runCommand: async (cmd, args) => {
+        if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
+        if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
+        if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
+        if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+        if (cmd === 'hc') return okCmd('hc 0.1.22');
+        if (cmd === 'bond') return okCmd('bond 1.16.8');
+        if (cmd === 'bond-app') return okCmd('bond-app 0.1.6');
+        if (cmd === 'gh') return okCmd('gh version 2.60.0');
+        return failCmd();
+      },
+      installService: async () => {
+        order.push('installService');
+        return {
+          ok: true,
+          action: 'install',
+          manager: 'systemd',
+          supported: true,
+          available: true,
+          installed: true,
+          active: true,
+          unitPath: path.join(xdgConfigHome, 'systemd', 'user', 'bond-app.service'),
+          serviceName: 'bond-app',
+          detail: 'installed and started',
+        };
+      },
+      checkHealth: async () => {
+        healthPolls++;
+        order.push(`checkHealth#${healthPolls}`);
+        return { ok: healthPolls >= 2 };
+      },
+      openHerdrApp: async () => {
+        order.push('openHerdrApp');
+      },
+    };
+
+    const withService = await runSetup({ yes: true, deps: commonDeps });
+    assert.strictEqual(withService.ok, true);
+    assert.deepStrictEqual(order, ['installService', 'checkHealth#1', 'checkHealth#2', 'openHerdrApp']);
+    assert.strictEqual(withService.steps.find((s) => s.id === 'service')?.ok, true);
+    assert.strictEqual(withService.steps.find((s) => s.id === 'service')?.skipped, undefined);
+
+    order.length = 0;
+    const withoutService = await runSetup({ yes: true, noService: true, deps: commonDeps });
+    assert.strictEqual(withoutService.ok, true);
+    assert.deepStrictEqual(order, ['openHerdrApp']);
+    assert.strictEqual(withoutService.steps.find((s) => s.id === 'service')?.skipped, true);
+  });
+
+  it('CLI routes bond-app service --help and subcommands cleanly', async () => {
+    const res = spawnSync(process.execPath, [binScript, 'service', '--help'], { encoding: 'utf8' });
+    assert.strictEqual(res.status, 0);
+    assert.match(res.stdout, /bond-app service <action>/);
+
+    const winCode = await runCli(['service', 'status'], {
+      serviceDeps: { platform: 'win32', homeDir },
+    });
+    assert.strictEqual(winCode, 1);
+  });
+});
