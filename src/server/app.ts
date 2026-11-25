@@ -18,7 +18,8 @@ import { GitHubApiError } from '../runner/github-client.ts';
 import { JiraApiError } from '../runner/jira-client.ts';
 import { validateAptExtra, validateToolGroups } from '../runner/tool-catalog.ts';
 import { normalizeAzureOrgUrl } from '../runner/azure-devops-client.ts';
-import { validateRepoUrl } from '../core/repo-host.ts';
+import { githubParts } from '../core/hub.ts';
+import { azureRepoUrl, parseAzureRepoUrl, validateRepoUrl } from '../core/repo-host.ts';
 import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
@@ -336,10 +337,40 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       // Plan bond-app-ajustes-imagen P4: ¿trae el repo devcontainer? (pre-marca «Docker en el run»).
       // Alta en tres bloques: y ¿es un hub (hub.toml)? (el alta pasa sola a modo hub).
       if (pathname === '/api/v1/repos/devcontainer' && method === 'GET') {
-        const owner = String(parsedUrl.searchParams.get('owner') || '');
-        const repo = String(parsedUrl.searchParams.get('repo') || '');
+        const rawUrl = String(parsedUrl.searchParams.get('url') || '').trim();
         const ref = String(parsedUrl.searchParams.get('ref') || '').trim() || undefined;
-        if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) || (ref && !/^[A-Za-z0-9._\/-]{1,200}$/.test(ref))) {
+        if (ref && !/^[A-Za-z0-9._\/-]{1,200}$/.test(ref)) {
+          sendJson(400, { error: 'repo_invalid' });
+          return;
+        }
+        let owner = String(parsedUrl.searchParams.get('owner') || '');
+        let repo = String(parsedUrl.searchParams.get('repo') || '');
+        if (rawUrl) {
+          const az = parseAzureRepoUrl(rawUrl);
+          if (az) {
+            const repoUrl = azureRepoUrl(az);
+            const access = orchestrator.repoAccessFor(repoUrl);
+            if (!access.token) {
+              sendJson(200, { devcontainer: false, hub: false, checked: false });
+              return;
+            }
+            try {
+              const hub = await orchestrator.azure.isHub(access.token, repoUrl, ref);
+              sendJson(200, { devcontainer: false, hub, checked: true });
+            } catch {
+              sendJson(200, { devcontainer: false, hub: false, checked: false });
+            }
+            return;
+          }
+          const gh = githubParts(rawUrl);
+          if (!gh) {
+            sendJson(400, { error: 'repo_invalid' });
+            return;
+          }
+          owner = gh.owner;
+          repo = gh.repo;
+        }
+        if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
           sendJson(400, { error: 'repo_invalid' });
           return;
         }

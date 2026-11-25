@@ -4,6 +4,7 @@
  * answer, and the text edits «Aprobar arreglos» makes. The orchestrator does the I/O.
  */
 import { validateBranchName, validateGitHubUrl, isValidAgent } from '../types.ts';
+import { azureRepoUrl, parseAzureRepoUrl, repoHostOf, validateRepoUrl } from './repo-host.ts';
 export { NAME_RE, NAME_RE as REPO_NAME_RE };
 import type { HubAnalysis, HubAnalysisRepo, HubGap, Ticket } from '../types.ts';
 
@@ -43,12 +44,42 @@ function unquote(raw: string): string | null {
 }
 
 /**
+ * Resolve a `hub.toml` repo URL against the hub's remote URL when it is relative (`./` or
+ * `../`), the way `git submodule` resolves relative URLs.
+ */
+export function resolveHubRepoUrl(url: string, hubRemoteUrl?: string | null): string {
+  const raw = url.trim();
+  if (!raw.startsWith('./') && !raw.startsWith('../')) {
+    const az = parseAzureRepoUrl(raw);
+    return az ? azureRepoUrl(az) : raw;
+  }
+  if (!hubRemoteUrl) return raw;
+  const azBase = parseAzureRepoUrl(hubRemoteUrl);
+  const base = azBase ? azureRepoUrl(azBase) : hubRemoteUrl.trim();
+  if (!validateRepoUrl(base)) return raw;
+  try {
+    const baseWithSlash = base.replace(/\/+$/, '') + '/';
+    const resolvedUrl = new URL(raw, baseWithSlash);
+    if (resolvedUrl.origin !== new URL(baseWithSlash).origin) return raw;
+    let resolved = resolvedUrl.toString().replace(/\/+$/, '');
+    const azResolved = parseAzureRepoUrl(resolved);
+    if (azResolved) return azureRepoUrl(azResolved);
+    if (validateGitHubUrl(base) && base.endsWith('.git') && !resolved.endsWith('.git') && validateGitHubUrl(`${resolved}.git`)) {
+      resolved = `${resolved}.git`;
+    }
+    return resolved;
+  } catch {
+    return raw;
+  }
+}
+
+/**
  * Read the subset of TOML that `bond hub` writes: top-level `name`/`base` and one
  * `[repos.<name>]` table per repo with string keys (url, path, base, link, agent,
  * description). Anything else is ignored; an unsafe name or path is an error, since the
  * orchestrator builds paths from them.
  */
-export function parseHubToml(text: string): HubToml {
+export function parseHubToml(text: string, hubRemoteUrl?: string | null): HubToml {
   let name = '';
   let base = 'main';
   const repos: HubAnalysisRepo[] = [];
@@ -63,7 +94,7 @@ export function parseHubToml(text: string): HubToml {
     const repo: HubAnalysisRepo = {
       name: currentName,
       path,
-      url: current.url ? current.url : null,
+      url: current.url ? resolveHubRepoUrl(current.url, hubRemoteUrl) : null,
       base: repoBase,
       link: current.link || 'submodule',
     };
@@ -123,9 +154,9 @@ export function githubParts(url: string): { owner: string; repo: string } | null
   return m ? { owner: m[1], repo: m[2] } : null;
 }
 
-/** A hub repo name from a GitHub URL, safe for paths. */
+/** A hub repo name from a GitHub or Azure Repos URL, safe for paths. */
 export function repoNameFromUrl(url: string): string {
-  const name = githubParts(url)?.repo ?? '';
+  const name = githubParts(url)?.repo ?? parseAzureRepoUrl(url)?.repo ?? '';
   if (!NAME_RE.test(name)) throw new HubTomlError(`Cannot name a repo from '${url}'`);
   return name;
 }
@@ -168,22 +199,23 @@ export function fixedGaps(probe: HubProbe): HubGap[] {
       });
       continue;
     }
-    if (!validateGitHubUrl(r.url)) {
+    if (!validateRepoUrl(r.url)) {
       gaps.push({
         id: id(),
         kind: 'unsupported_url',
         repo: r.name,
-        message: `'${r.name}' apunta a '${r.url}': bond-app solo monta repos de https://github.com (el token no sale a otros hosts)`,
+        message: `'${r.name}' apunta a '${r.url}': bond-app solo monta repos de GitHub o Azure Repos (el token no sale a otros hosts)`,
         fix: null,
       });
       continue;
     }
     if (probe.inaccessible[r.name]) {
+      const hostName = repoHostOf(r.url) === 'azure' ? 'Azure DevOps' : 'GitHub';
       gaps.push({
         id: id(),
         kind: 'repo_inaccessible',
         repo: r.name,
-        message: `'${r.name}' (${r.url}) no se pudo montar con tu credencial de GitHub: ${probe.inaccessible[r.name]}`,
+        message: `'${r.name}' (${r.url}) no se pudo montar con tu credencial de ${hostName}: ${probe.inaccessible[r.name]}`,
         fix: null,
       });
       continue;
@@ -358,7 +390,7 @@ export function agentGaps(answer: AgentAnswer, hub: HubToml, startId: number): H
 
 /** Put `url = "<url>"` in the `[repos.<name>]` table of hub.toml (replacing one there). */
 export function setRepoUrlInHubToml(text: string, name: string, url: string): string {
-  if (!validateGitHubUrl(url)) throw new HubTomlError(`Invalid url '${url}'`);
+  if (!validateRepoUrl(url)) throw new HubTomlError(`Invalid url '${url}'`);
   const lines = text.split('\n');
   const header = lines.findIndex((l) => l.trim() === `[repos.${name}]` || l.trim() === `[repos."${name}"]`);
   if (header < 0) throw new HubTomlError(`hub.toml has no [repos.${name}]`);

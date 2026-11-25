@@ -24,7 +24,15 @@ import {
   type HubProbe,
   type HubToml,
 } from './hub.ts';
-import { isValidAgent, validateBranchName, validateGitHubUrl, type HubAnalysisRepo, type HubFix, type Ticket } from '../types.ts';
+import { isValidAgent, validateBranchName, type HubAnalysisRepo, type HubFix, type Ticket } from '../types.ts';
+import { validateRepoUrl } from './repo-host.ts';
+
+export type TokenForRepo = string | ((url: string) => string | null | undefined);
+
+function resolveRepoToken(token: TokenForRepo, url: string): string | null {
+  const t = typeof token === 'function' ? token(url) : token;
+  return t ? t : null;
+}
 
 export class HubMountError extends Error {
   constructor(message: string) {
@@ -116,44 +124,57 @@ export class HubSession {
     await this.mustRunner(['mkdir', '-p', CLONES_DIR], 'mkdir');
   }
 
-  async readHubToml(): Promise<HubToml> {
+  async readHubToml(hubRemoteUrl?: string | null): Promise<HubToml> {
     const res = await this.runner(['cat', `${HUB_DIR}/hub.toml`]);
     if (res.exitCode !== 0) throw new HubMountError('the hub has no hub.toml: it is not a bond hub');
+    let remoteUrl = hubRemoteUrl ?? null;
+    if (!remoteUrl) {
+      const origin = await this.runner(['git', '-C', HUB_DIR, 'remote', 'get-url', 'origin']);
+      if (origin.exitCode === 0 && origin.stdout.trim()) remoteUrl = origin.stdout.trim();
+    }
     try {
-      return parseHubToml(res.stdout);
+      return parseHubToml(res.stdout, remoteUrl);
     } catch (err) {
       throw new HubMountError((err as HubTomlError).message);
     }
   }
 
   /**
-   * Clone an existing hub on its base and mount its repos. Repos without a GitHub url, or
-   * that the token cannot read, are left out and reported (the analysis turns them into
-   * gaps): the mount itself only fails if the hub cannot be cloned or read.
+   * Clone an existing hub on its base and mount its repos. Repos without a supported url,
+   * without a credential for their host/org, or that the token cannot read, are left out
+   * and reported (the analysis turns them into gaps): the mount itself only fails if the
+   * hub cannot be cloned or read.
    */
-  async mountExisting(hubUrl: string, hubBase: string, token: string): Promise<MountResult> {
-    const err = await this.clone(hubUrl, HUB_DIR, token);
+  async mountExisting(hubUrl: string, hubBase: string, token: TokenForRepo): Promise<MountResult> {
+    const hubToken = resolveRepoToken(token, hubUrl);
+    if (!hubToken) throw new HubMountError(`the hub ${hubUrl} has no credential`);
+    const err = await this.clone(hubUrl, HUB_DIR, hubToken);
     if (err) throw new HubMountError(`the hub ${hubUrl} could not be cloned: ${err}`);
     const hasBase = await this.runner(['git', '-C', HUB_DIR, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${hubBase}`]);
     if (hasBase.exitCode !== 0) throw new HubMountError(`the hub has no base branch '${hubBase}'`);
     await this.mustRunner(['git', '-C', HUB_DIR, 'checkout', '-q', '-B', hubBase, `origin/${hubBase}`], 'hub checkout');
-    const hub = await this.readHubToml();
+    const hub = await this.readHubToml(hubUrl);
     return this.mountRepos(hub, token);
   }
 
   /** Clone each repo of hub.toml and put it where hub.toml says. */
-  async mountRepos(hub: HubToml, token: string, only?: Set<string>): Promise<MountResult> {
+  async mountRepos(hub: HubToml, token: TokenForRepo, only?: Set<string>): Promise<MountResult> {
     const inaccessible: Record<string, string> = {};
     const missingBases: string[] = [];
     const sources: Array<{ name: string; source: string }> = [];
     for (const r of hub.repos) {
-      if (r.link === 'symlink' && r.url && validateGitHubUrl(r.url)) {
+      if (r.link === 'symlink' && r.url && validateRepoUrl(r.url)) {
         sources.push({ name: r.name, source: `${CLONES_DIR}/${r.name}` });
       }
       if (only && !only.has(r.name)) continue;
-      if (!r.url || !validateGitHubUrl(r.url)) continue;
+      if (!r.url || !validateRepoUrl(r.url)) continue;
+      const repoToken = resolveRepoToken(token, r.url);
+      if (!repoToken) {
+        inaccessible[r.name] = 'sin credencial para este host u organización';
+        continue;
+      }
       const clonePath = `${CLONES_DIR}/${r.name}`;
-      const failure = await this.clone(r.url, clonePath, token);
+      const failure = await this.clone(r.url, clonePath, repoToken);
       if (failure) {
         inaccessible[r.name] = failure;
         continue;
@@ -203,7 +224,7 @@ export class HubSession {
    * Create a hub from the ticket's repos: each one cloned and added as a symlink with its
    * url (from origin) and base in hub.toml, and the hub's first commit made by bond.
    */
-  async createHub(ticket: Ticket, token: string): Promise<MountResult> {
+  async createHub(ticket: Ticket, token: TokenForRepo): Promise<MountResult> {
     const inaccessible: Record<string, string> = {};
     const missingBases: string[] = [];
     await this.mustRunner(['mkdir', '-p', HUB_DIR], 'mkdir');
@@ -212,7 +233,12 @@ export class HubSession {
     for (const r of ticket.repos) {
       const name = repoNameFromUrl(r.url);
       const clonePath = `${CLONES_DIR}/${name}`;
-      const failure = await this.clone(r.url, clonePath, token);
+      const repoToken = resolveRepoToken(token, r.url);
+      if (!repoToken) {
+        inaccessible[name] = 'sin credencial para este host u organización';
+        continue;
+      }
+      const failure = await this.clone(r.url, clonePath, repoToken);
       if (failure) {
         inaccessible[name] = failure;
         continue;
@@ -334,7 +360,7 @@ export class HubSession {
    * «Aprobar arreglos»: apply the fixes on the hub's run branch and commit them. Each fix
    * that cannot be applied is returned with its reason; the rest are committed.
    */
-  async applyFixes(fixes: HubFix[], branch: string, token: string): Promise<{ applied: string[]; failed: string[] }> {
+  async applyFixes(fixes: HubFix[], branch: string, token: TokenForRepo): Promise<{ applied: string[]; failed: string[] }> {
     await this.checkoutBranch(branch);
     const applied: string[] = [];
     const failed: string[] = [];
@@ -360,7 +386,8 @@ export class HubSession {
         const existing = await this.runner(['git', '-C', clonePath, 'remote', 'get-url', 'origin']);
         const sameRepo = existing.exitCode === 0 && existing.stdout.trim().toLowerCase().replace(/\.git$/, '') === fix.url.toLowerCase().replace(/\.git$/, '');
         if (!sameRepo) {
-          const failure = await this.clone(fix.url, clonePath, token);
+          const repoToken = resolveRepoToken(token, fix.url);
+          const failure = repoToken ? await this.clone(fix.url, clonePath, repoToken) : 'sin credencial para este host u organización';
           if (failure) {
             failed.push(`${fix.name}: ${failure}`);
             continue;
