@@ -1543,7 +1543,7 @@ export class Orchestrator {
                   return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
                 };
                 const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-                  if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+                  if (a.name === 'gru' || a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
                     return true;
                   }
                   const cleanCwd = a.cwd?.replace(/\/+$/, '');
@@ -1589,7 +1589,7 @@ export class Orchestrator {
                 return (t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0;
               };
               const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
-                if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
+                if (t.name === 'gru' || t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
                   return true;
                 }
                 const cleanCwd = t.cwd?.replace(/\/+$/, '');
@@ -2278,7 +2278,7 @@ export class Orchestrator {
           const terminals = await this.hcClient.getMachineTerminals(machine);
 
           const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
-            if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
+            if (t.name === 'gru' || t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
               return true;
             }
             const cleanCwd = t.cwd?.replace(/\/+$/, '');
@@ -2358,7 +2358,7 @@ export class Orchestrator {
 
       if (isHub) {
         const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-          if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+          if (a.name === 'gru' || a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
             return true;
           }
           const cleanCwd = a.cwd?.replace(/\/+$/, '');
@@ -3064,7 +3064,10 @@ export class Orchestrator {
         } catch {
           live = false;
         }
-        reused = live && (await session.teamOpen(ticket.target_branch, analysis.repos.length, ticket.team_engine || 'hc', this.hcClient, run.hc_machine || machineNameForRun(run.id)));
+        // hc: the run is one session, its leader (gru); a live leader is the run already open.
+        // herdr (legacy TUI): the whole team must be open.
+        reused = live && ((ticket.team_engine || 'hc') === 'hc'
+          || (await session.teamOpen(ticket.target_branch, analysis.repos.length, 'herdr', this.hcClient, run.hc_machine || machineNameForRun(run.id))));
       }
       if (!reused) {
         const terminal = await session.launchTeam(this.hcClient, run.hc_machine!, ticket, analysis.repos, {
@@ -3157,7 +3160,7 @@ export class Orchestrator {
             return (t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0;
           };
           const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
-            if (t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
+            if (t.name === 'gru' || t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
               return true;
             }
             const cleanCwd = t.cwd?.replace(/\/+$/, '');
@@ -3196,7 +3199,7 @@ export class Orchestrator {
             });
             if (waitingList.length > 0) {
               const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-                if (a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
+                if (a.name === 'gru' || a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
                   return true;
                 }
                 const cleanCwd = a.cwd?.replace(/\/+$/, '');

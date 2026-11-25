@@ -753,24 +753,32 @@ export class HubSession {
       '}"'
     ], 15_000);
 
-    const agents = new Map(repos.map((r) => [r, teamAgentFor(ticket, r.name)]));
-    for (const [r, agent] of agents) await this.setDefaultAgent(r.path, agent);
-
+    // Decision 2026-11-25 (usuario): a hub run opens ONE session, the hub leader (gru), not a
+    // team. Opening repo agents spends tokens; the leader does it with `bond team` only if
+    // the person asks. The leader gets the story, the hub's repos and which of them already
+    // have the run branch (a ticket from a PR: D5 created it from origin), and works on the
+    // repos from the hub itself (`git switch <branch>` in a repo before touching it).
     const story = [ticket.title, ticket.story ?? '', ticket.description ?? '', ticket.prompt ?? '']
       .filter((s) => s.trim())
       .join('\n\n');
+    const repoLines: string[] = [];
+    for (const r of repos) {
+      const has = await this.runner(['git', '-C', `${HUB_DIR}/${r.path}`, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+      repoLines.push(has.exitCode === 0
+        ? `- ${r.name} (${r.path}): ya tiene la rama ${branch} (del remoto); \`git -C ${r.path} switch ${branch}\` antes de tocarlo.`
+        : `- ${r.name} (${r.path}): sin la rama; si hay que cambiarlo, \`git -C ${r.path} switch -c ${branch} origin/${r.base}\`.`);
+    }
     const repoList = repos.map((r) => r.name).join(',');
-    const teamCmd = `bond team ${shq(branch)} --repos ${repoList} --engine hc --no-table`;
     const promptText = [
-      `You are the hub orchestrator agent for this ticket. / Eres el agente orquestador del hub para este ticket.`,
-      `Ticket story / Historia del ticket:\n${story}`,
-      `Instructions / Instrucciones:`,
-      `1. Open the work team by running:`,
-      `   ${teamCmd}`,
-      `   (BOND_TEAM_ENGINE=hc and BOND_TEAM_NO_TABLE=1 are set in your environment).`,
-      `2. Distribute tasks to the repository agents using:`,
-      `   bond team prompt ${branch} "<task instructions>"`,
-      `3. Coordinate repo agents via 'bond team status' and 'bond team collect', and report progress to the user here.`,
+      `Eres gru, el agente principal de este run, en la raíz del hub (${HUB_DIR}). Trabajas solo: no hay otros agentes abiertos.`,
+      `Historia del ticket:\n${story}`,
+      `Rama del run: ${branch}. Repos del hub:\n${repoLines.join('\n')}`,
+      [
+        'Cómo trabajar:',
+        '1. Lee la historia y el código de los repos implicados y trabaja tú desde el hub. Al acabar, deja los cambios commiteados en la rama del run de cada repo que toques; bond-app entrega desde ahí (push y PR por repo).',
+        `2. No abras agentes por repo por tu cuenta: cuestan tokens. Si la tarea lo pide, propónselo a la persona y, solo si te lo pide, ábrelos con \`bond team ${shq(branch)} --repos <repos> --engine hc --no-table\` (repos de: ${repoList}) y repártelos con \`bond team prompt\`.`,
+        '3. Informa aquí de lo que haces y pregunta lo que no esté claro.',
+      ].join('\n'),
     ].join('\n\n');
 
     const promptPath = '/home/runner/.bond/orchestrator-prompt.txt';
@@ -792,67 +800,11 @@ export class HubSession {
       if (!MODEL_RE.test(effectiveModel)) throw new HubMountError(`Invalid model '${effectiveModel}'`);
       modelArg = `--model ${shq(effectiveModel)} `;
     }
-    const leaderShellCmd = `cd ${HUB_DIR} && export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 BOND_TEAM_LABELS='herdr.space=s1,herdr.tab=t1' && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
-    const terminal = await hc.startTerminal(
-      machine,
-      ['sh', '-c', leaderShellCmd],
-      HUB_DIR,
-      'hub-leader',
-      { 'herdr.space': 's1', 'herdr.tab': 't1' }
-    );
+    // Its own tab (no herdr.tab label: t1 is the bond-init shell's), named gru like the
+    // main agent of a single-repo run, and signing its decisions as <kind>/gru (bond 1.16.8).
+    const leaderShellCmd = `cd ${HUB_DIR} && export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 BOND_AGENT=${shq(`${agentCmd}/gru`)} && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
+    const terminal = await hc.startTerminal(machine, ['sh', '-c', leaderShellCmd], HUB_DIR, 'gru');
     opts.onTerminal?.(terminal);
-
-    const teamDeadline = Date.now() + waitMs;
-    let opened = false;
-    while (Date.now() < teamDeadline) {
-      if (await this.teamOpen(branch, repos.length, 'hc', hc, machine)) {
-        opened = true;
-        break;
-      }
-      if (Date.now() - (teamDeadline - waitMs) > 10_000) {
-        try {
-          const leader = await hc.getTerminal(terminal);
-          const isWaiting =
-            leader.status === 'blocked' ||
-            leader.status === 'waiting' ||
-            ((leader.status === 'idle' || leader.status === 'done') && (leader.turn ?? 0) > 0);
-          if (isWaiting) {
-            break;
-          }
-        } catch {}
-      }
-      await new Promise((r) => setTimeout(r, pollMs));
-    }
-    if (!opened) {
-      // P1 criterion 6 (M-3 de P7): if leader is currently executing bond team, wait for it
-      if (await this.isTeamCommandRunning()) {
-        const teamEnd = Date.now() + Math.min(waitMs, 60_000);
-        while (Date.now() < teamEnd && (await this.isTeamCommandRunning())) {
-          if (await this.teamOpen(branch, repos.length, 'hc', hc, machine)) {
-            opened = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, pollMs));
-        }
-      }
-      if (!opened && !(await this.teamOpen(branch, repos.length, 'hc', hc, machine))) {
-        if (!(await this.isTeamCommandRunning())) {
-          const fallbackCmd = `cd ${HUB_DIR} && BOND_TEAM_NO_TABLE=1 BOND_TEAM_ENGINE=hc BOND_TEAM_LABELS='herdr.space=s1,herdr.tab=t1' bond team ${shq(branch)} --repos ${repoList} --engine hc --no-table --yes </dev/null`;
-          await this.runner(['sh', '-c', fallbackCmd], 60_000);
-        }
-      }
-    }
-
-    // P1 criterion 6: wait for any running bond team to complete before restoring default agents
-    if (await this.isTeamCommandRunning()) {
-      const restEnd = Date.now() + 30_000;
-      while (Date.now() < restEnd && (await this.isTeamCommandRunning())) {
-        await new Promise((r) => setTimeout(r, pollMs));
-      }
-    }
-
-    for (const r of agents.keys()) await this.restoreDefaultAgent(r.path);
-
     return terminal;
   }
 }

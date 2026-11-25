@@ -97,19 +97,25 @@ describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
   });
 
   describe('Criterion 2: hubSession.launchTeam on hc vs herdr', () => {
-    it('launches leader as hc terminal with labels and env when team_engine is hc', async () => {
+    it('launches only the leader (gru) as an hc terminal in its own tab, with env, when team_engine is hc', async () => {
       const { docker, hcClient } = setup();
       const session = new HubSession(docker, 'test-ctr');
       await hcClient.addMachine('bond-run-test', 'test-ctr');
 
       const injectedCommands: string[][] = [];
-      docker.injectStdin = async (_ctr, cmd) => {
+      docker.injectStdin = async (_ctr, cmd, input) => {
         injectedCommands.push(cmd);
+        if (String(cmd.join(' ')).includes('orchestrator-prompt')) prompt = String(input);
         return { stdout: '', stderr: '', exitCode: 0 };
       };
-      docker.exec = async (_ctr, _cmd) => {
+      const execs: string[][] = [];
+      docker.exec = async (_ctr, cmd) => {
+        execs.push(cmd);
+        // repo-a already has the run branch (a ticket from a PR); repo-b does not.
+        if (cmd.includes('rev-parse')) return { stdout: '', stderr: '', exitCode: cmd.some((c) => String(c).endsWith('repos/repo-a')) ? 0 : 1 };
         return { stdout: '', stderr: '', exitCode: 0 };
       };
+      let prompt = '';
 
       const ticket = {
         title: 'Hub Ticket',
@@ -119,8 +125,8 @@ describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
         team_engine: 'hc' as const,
       };
       const repos: any[] = [
-        { name: 'repo-a', path: 'repos/repo-a' },
-        { name: 'repo-b', path: 'repos/repo-b' },
+        { name: 'repo-a', path: 'repos/repo-a', base: 'develop' },
+        { name: 'repo-b', path: 'repos/repo-b', base: 'main' },
       ];
 
       session.teamOpen = async () => true;
@@ -140,10 +146,17 @@ describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
       // Verify terminal was started in FakeHcClient
       const termInfo = hcClient.terminals.find((t) => t.address === 'bond-run-test/t1');
       assert.ok(termInfo);
-      assert.strictEqual(termInfo.name, 'hub-leader');
-      assert.strictEqual(termInfo.labels?.['herdr.space'], 's1');
-      assert.strictEqual(termInfo.labels?.['herdr.tab'], 't1');
-      assert.ok(termInfo.argv.some((arg) => arg.includes('BOND_TEAM_ENGINE=hc')));
+      // One session: the leader, named gru, in its own tab (no herdr.tab label: t1 is bond-init).
+      assert.strictEqual(termInfo.name, 'gru');
+      assert.strictEqual(termInfo.labels?.['herdr.tab'], undefined);
+      assert.ok(termInfo.argv.some((arg) => arg.includes('BOND_TEAM_ENGINE=hc') && arg.includes("BOND_AGENT='pi/gru'")));
+      assert.strictEqual(hcClient.terminals.length, 1, 'no repo agents');
+      assert.ok(!execs.some((c) => c.join(' ').includes('bond team')), 'bond team is not run');
+      // The prompt: the story, the repos and which have the run branch, and no team unless asked.
+      assert.match(prompt, /Hub Ticket/);
+      assert.match(prompt, /repo-a \(repos\/repo-a\): ya tiene la rama feat\/test-p9/);
+      assert.match(prompt, /repo-b \(repos\/repo-b\): sin la rama; .*switch -c feat\/test-p9 origin\/main/);
+      assert.match(prompt, /No abras agentes por repo por tu cuenta/);
     });
   });
 

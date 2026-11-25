@@ -503,58 +503,24 @@ describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
       assert.strictEqual(fallbackExecuted, false, 'Fallback bond team must not execute while leader is running it');
     });
 
-    it('waits for bond team command to finish before executing restoreDefaultAgent', async () => {
+    it('on hc it never runs bond team nor changes the repos\' default agent (one session: gru)', async () => {
       const { docker, hcClient } = setup();
       const machine = 'bond-restore-compete-test';
       await hcClient.addMachine(machine, 'test-ctr');
-
-      const callOrder: string[] = [];
-      let processChecks = 0;
-
+      const commands: string[] = [];
       docker.exec = async (_ctr, cmd) => {
-        const cmdStr = cmd.join(' ');
-        if (cmdStr.includes('CHECK_TEAM_RUNNING') || cmdStr.includes('/proc') || cmdStr.includes('node -e')) {
-          processChecks++;
-          const running = processChecks <= 2;
-          callOrder.push(`procCheck:running=${running}`);
-          return {
-            stdout: running ? 'running\n' : '',
-            stderr: '',
-            exitCode: running ? 0 : 1,
-          };
-        }
-        if (cmdStr.includes('mv -f') && cmdStr.includes('bond-app-orig')) {
-          callOrder.push('restoreDefaultAgent');
-          return { stdout: '', stderr: '', exitCode: 0 };
-        }
+        commands.push(cmd.join(' '));
         return { stdout: '', stderr: '', exitCode: 0 };
       };
       docker.injectStdin = async () => ({ stdout: '', stderr: '', exitCode: 0 });
-
       const session = new HubSession(docker, 'test-ctr', hcClient, machine);
-      session.teamOpen = async () => true;
-
-      const ticket = {
-        title: 'Hub Ticket Restore',
-        target_branch: 'feat/restore',
-        agent: 'pi',
-        repos: [{ path: 'repos/repo-a' }],
-        team_engine: 'hc' as const,
-      };
-
-      await session.launchTeam(
-        hcClient,
-        machine,
-        ticket as any,
+      session.teamOpen = async () => false;
+      const ticket = { title: 'Hub Ticket Restore', target_branch: 'feat/restore', agent: 'pi', repos: [{ path: 'repos/repo-a' }], team_engine: 'hc' as const };
+      await session.launchTeam(hcClient, machine, ticket as any,
         [{ name: 'repo-a', path: 'repos/repo-a', url: 'https://github.com/o/ra.git', base: 'main', link: 'symlink' }],
-        { waitMs: 50, pollMs: 10 }
-      );
-
-      // Verify restoreDefaultAgent occurred AFTER procCheck reported running=false
-      const restoreIdx = callOrder.indexOf('restoreDefaultAgent');
-      assert.ok(restoreIdx >= 0, 'restoreDefaultAgent must be called');
-      const lastCheckBeforeRestore = callOrder.slice(0, restoreIdx).filter((c) => c.startsWith('procCheck:')).pop();
-      assert.strictEqual(lastCheckBeforeRestore, 'procCheck:running=false', 'restoreDefaultAgent must only run after bond team has stopped');
+        { waitMs: 50, pollMs: 10 });
+      assert.ok(!commands.some((c) => c.includes('bond team')), 'no bond team, not even as a fallback');
+      assert.ok(!commands.some((c) => c.includes('bond-app-orig')), 'the repos keep their default agent');
     });
   });
 });
