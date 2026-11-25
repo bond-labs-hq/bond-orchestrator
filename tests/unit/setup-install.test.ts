@@ -494,6 +494,8 @@ describe('bond-app setup (P2)', () => {
             appInstalled = true;
             return { home: opts.home, mods: ['bond-board'], layout: path.join(opts.home, 'layouts', 'bond.json'), versions: { herdrApp: '0.1.18', hc: '0.1.22' }, checked: [], themes: ['bond-dark.json'], launcher: null };
           },
+          // The runner's own XDG_CONFIG_HOME (GitHub Actions sets it) must not leak in.
+          serviceDeps: { xdgConfigHome: path.join(homeDir, '.config') },
           doctorDeps: {
             expectedRecipeHash: () => 'new-recipe-hash',
             checkHealth: async () => ({ ok: false }),
@@ -590,6 +592,7 @@ describe('bond-app setup (P2)', () => {
           platform: 'linux',
           log: (l) => logs.push(l),
           runCommand: async () => okCmd(''),
+          serviceDeps: { xdgConfigHome: path.join(homeDir, '.config') },
         },
       });
 
