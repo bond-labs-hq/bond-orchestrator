@@ -6,6 +6,7 @@ import {
   ValidationError,
   RebuildInProgressError,
   GitHubCredentialMissingError,
+  SourceError,
   UnmergedBranchError,
   NotFoundError,
   ConflictError,
@@ -162,15 +163,23 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'POST') {
           const body = (await readJson()) as unknown as CreateTicketInput;
           // P5: a ticket names one repo (repo_url), a list (repos) or an existing hub (hub_url).
-          if (!body.title || (!body.repo_url && !body.repos && !body.hub_url)) {
+          if (!body.source_pr_url && (!body.title || (!body.repo_url && !body.repos && !body.hub_url))) {
             sendJson(400, { error: "Field 'title' and one of 'repo_url', 'repos' or 'hub_url' are required" });
             return;
           }
           try {
-            const ticket = orchestrator.ticketRepo.create(body);
+            // Plan bond-app-ticket-desde-pr P1: from a PR or branch, bond-app resolves it and
+            // takes repo, branches, id (and title/story if missing) from it.
+            const ticket = body.source_pr_url
+              ? await orchestrator.createTicketFromSource(body)
+              : orchestrator.ticketRepo.create(body);
             sendJson(201, ticket);
           } catch (err: unknown) {
-            sendJson(400, { error: (err as Error).message });
+            if (err instanceof SourceError) {
+              sendJson(err.status, { error: err.code === 'ticket_invalid' ? err.message : err.code, code: err.code, detail: err.message });
+            } else {
+              sendJson(400, { error: (err as Error).message });
+            }
           }
           return;
         }
@@ -277,6 +286,26 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           } else {
             sendJson(502, { error: 'github_api_error', detail: (err as Error).message });
           }
+        }
+        return;
+      }
+
+      // Plan bond-app-ticket-desde-pr P1: PRs abiertas para empezar un ticket (GitHub: las que
+      // te implican o las de un repo; Azure: las activas del repo o de los proyectos de la org).
+      if (pathname === '/api/v1/prs/search' && method === 'GET') {
+        const q = String(parsedUrl.searchParams.get('q') || '').slice(0, 200);
+        const repo = String(parsedUrl.searchParams.get('repo') || '').slice(0, 500) || undefined;
+        sendJson(200, await orchestrator.searchPullRequests(q, repo));
+        return;
+      }
+      // P1: qué hay detrás de la URL de una PR o rama (repo, ramas, estado, fork, hub, texto).
+      if (pathname === '/api/v1/prs/resolve' && method === 'GET') {
+        const url = String(parsedUrl.searchParams.get('url') || '').trim();
+        try {
+          sendJson(200, await orchestrator.resolveSource(url));
+        } catch (err: unknown) {
+          if (err instanceof SourceError) sendJson(err.status, { error: err.code, detail: err.message });
+          else throw err;
         }
         return;
       }

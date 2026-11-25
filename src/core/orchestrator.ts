@@ -12,7 +12,7 @@ import { CostTracker } from './cost-tracker.ts';
 import { HcClient, HcError, machineNameForRun, type HcMachineInfo, type HcTerminalDetails } from '../runner/hc-client.ts';
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, runnerRecipeHash, type RunnerBuildOptions, type RunnerVersions } from '../runner/image-builder.ts';
-import { GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
+import { GitHubApiError, GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
 import { JiraClient } from '../runner/jira-client.ts';
 import {
   assertHubPushTarget,
@@ -29,8 +29,9 @@ import {
   TREE_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
-import { AzureDevOpsClient } from '../runner/azure-devops-client.ts';
-import { parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl } from './repo-host.ts';
+import { AzureDevOpsApiError, AzureDevOpsClient } from '../runner/azure-devops-client.ts';
+import { azureRepoUrl, parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl } from './repo-host.ts';
+import { parseSourceUrl, type PullRequestHit, type SourceInfo, type SourceRef } from './pr-source.ts';
 import { AgyLoginManager, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
@@ -47,6 +48,7 @@ import {
   type RepoDelivery,
   type Run,
   type Ticket,
+  type CreateTicketInput,
   type RunState,
   type FailureReason,
   type TeamStatusRow,
@@ -123,6 +125,21 @@ export class GitHubCredentialMissingError extends ValidationError {
   constructor() {
     super('No hay credencial de GitHub: conéctala en Ajustes («Usar mi sesión de gh») antes de lanzar el run');
     this.name = 'GitHubCredentialMissingError';
+  }
+}
+
+/**
+ * Plan bond-app-ticket-desde-pr P1: resolving a PR or branch failed; `code` is the API's
+ * error (source_invalid, source_not_found, source_fork, source_closed, github_/azure_…).
+ */
+export class SourceError extends Error {
+  code: string;
+  status: number;
+  constructor(code: string, status: number, message: string) {
+    super(message);
+    this.name = 'SourceError';
+    this.code = code;
+    this.status = status;
   }
 }
 
@@ -505,6 +522,170 @@ export class Orchestrator {
       }
     }
     return { repos: [...out.values()].slice(0, 60), errors };
+  }
+
+  /** The token for a source's host: the gh session, or the PAT when the repo is in its org. */
+  private sourceToken(ref: SourceRef): string {
+    if (ref.host === 'github') {
+      const t = this.settingsRepo.getGitHubToken();
+      if (!t) throw new SourceError('github_not_configured', 409, 'No hay sesión de GitHub: conéctala en Ajustes');
+      return t;
+    }
+    const t = this.repoAccessFor(ref.repo_url).token;
+    if (!t) throw new SourceError('azure_not_configured', 409, 'No hay PAT de Azure DevOps para esa organización: añádelo en Ajustes');
+    return t;
+  }
+
+  /** A host error as a SourceError: 401/403 = credential, 404 = not found, else upstream. */
+  private sourceApiError(ref: SourceRef, err: unknown): SourceError {
+    if (err instanceof SourceError) return err;
+    const status = err instanceof GitHubApiError || err instanceof AzureDevOpsApiError ? err.status : 0;
+    const host = ref.host === 'github' ? 'github' : 'azure';
+    if (status === 401 || status === 403 || status === 203) return new SourceError(`${host}_not_configured`, 409, (err as Error).message);
+    if (status === 404) return new SourceError('source_not_found', 404, 'No encuentro esa PR o rama (o la credencial no llega a ese repo)');
+    return new SourceError(`${host}_api_error`, 502, (err as Error).message);
+  }
+
+  /**
+   * Plan bond-app-ticket-desde-pr P1: what a PR or branch URL holds — repo, branches, state,
+   * fork, hub, title and description. A branch with an open PR resolves as that PR.
+   */
+  async resolveSource(rawUrl: string): Promise<SourceInfo> {
+    const ref = parseSourceUrl(rawUrl);
+    if (!ref) throw new SourceError('source_invalid', 400, 'No es la URL de una PR ni de una rama de GitHub o Azure Repos');
+    const token = this.sourceToken(ref);
+    try {
+      if (ref.host === 'github') {
+        const { owner, repo } = ref.github!;
+        let number = ref.number;
+        if (ref.kind === 'branch') number = (await this.github.findOpenPullRequestByHead(token, owner, repo, ref.branch!)) ?? undefined;
+        if (number) {
+          const pr = await this.github.getPullRequest(token, owner, repo, number);
+          const is_hub = pr.is_fork || !pr.head ? false : await this.github.isHub(token, owner, repo, pr.head);
+          return { kind: 'pr', host: 'github', url: pr.url, repo_url: ref.repo_url, repo_label: repoLabel(ref.repo_url), number: pr.number,
+            title: pr.title, body: pr.body, head: pr.head, base: pr.base, state: pr.state, draft: pr.draft, is_fork: pr.is_fork, is_hub,
+            ...(pr.author ? { author: pr.author } : {}) };
+        }
+        if (!(await this.github.remoteBranchExists(token, owner, repo, ref.branch!))) {
+          throw new SourceError('source_not_found', 404, `No existe la rama '${ref.branch}' en ${owner}/${repo}`);
+        }
+        const [base, is_hub] = await Promise.all([this.github.getDefaultBranch(token, owner, repo), this.github.isHub(token, owner, repo, ref.branch)]);
+        return { kind: 'branch', host: 'github', url: `https://github.com/${owner}/${repo}/tree/${ref.branch}`, repo_url: ref.repo_url,
+          repo_label: repoLabel(ref.repo_url), title: ref.branch!, body: '', head: ref.branch!, base, state: 'open', draft: false, is_fork: false, is_hub };
+      }
+      let number = ref.number;
+      if (ref.kind === 'branch') number = (await this.azure.findActivePullRequestByHead(token, ref.repo_url, ref.branch!)) ?? undefined;
+      if (number) {
+        const pr = await this.azure.getPullRequest(token, ref.repo_url, number);
+        const is_hub = pr.is_fork || !pr.head ? false : await this.azure.isHub(token, ref.repo_url, pr.head);
+        return { kind: 'pr', host: 'azure', url: pr.url, repo_url: ref.repo_url, repo_label: repoLabel(ref.repo_url), number: pr.number,
+          title: pr.title, body: pr.body, head: pr.head, base: pr.base, state: pr.state, draft: pr.draft, is_fork: pr.is_fork, is_hub,
+          ...(pr.author ? { author: pr.author } : {}) };
+      }
+      if (!(await this.azure.remoteBranchExists(token, ref.repo_url, ref.branch!))) {
+        throw new SourceError('source_not_found', 404, `No existe la rama '${ref.branch}' en ${repoLabel(ref.repo_url)}`);
+      }
+      const [base, is_hub] = await Promise.all([this.azure.getDefaultBranch(token, ref.repo_url), this.azure.isHub(token, ref.repo_url, ref.branch)]);
+      return { kind: 'branch', host: 'azure', url: `${ref.repo_url}?version=GB${encodeURIComponent(ref.branch!)}`, repo_url: ref.repo_url,
+        repo_label: repoLabel(ref.repo_url), title: ref.branch!, body: '', head: ref.branch!, base, state: 'open', draft: false, is_fork: false, is_hub };
+    } catch (err) {
+      throw this.sourceApiError(ref, err);
+    }
+  }
+
+  /**
+   * P1 (D7): open PRs to start a ticket from. GitHub: the ones involving the user, or all
+   * open ones of `repo` (`owner/repo` or a GitHub URL). Azure: the active ones of the repo
+   * (an Azure URL) or of every project of the organization (at most 10). `q` filters by
+   * words. Each host reports its own error; the other still answers.
+   */
+  async searchPullRequests(q: string, repo?: string): Promise<{ items: PullRequestHit[]; errors: Record<string, string> }> {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (text: string) => words.every((w) => text.toLowerCase().includes(w));
+    const items: PullRequestHit[] = [];
+    const errors: Record<string, string> = {};
+    const repoArg = String(repo ?? '').trim();
+    const ghRepo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repoArg) ?? /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(repoArg);
+    const azRepo = parseAzureRepoUrl(repoArg);
+    const wantGitHub = !repoArg || Boolean(ghRepo);
+    const wantAzure = !repoArg || Boolean(azRepo);
+
+    const gh = this.settingsRepo.getGitHubToken();
+    if (wantGitHub && gh) {
+      try {
+        for (const p of await this.github.searchPullRequests(gh, q, ghRepo ? { owner: ghRepo[1], repo: ghRepo[2] } : undefined)) {
+          items.push({ url: p.url, host: 'github', number: p.number, title: p.title, repo_label: `${p.owner}/${p.repo}`,
+            ...(p.author ? { author: p.author } : {}), ...(p.updated_at ? { updated_at: p.updated_at } : {}), draft: p.draft });
+        }
+      } catch (err) {
+        errors.github = (err as Error).message;
+      }
+    } else if (wantGitHub && ghRepo) {
+      errors.github = 'github_not_configured';
+    }
+
+    const az = this.settingsRepo.getAzureDevOpsCredential();
+    if (wantAzure && az && (!azRepo || azRepo.orgUrl.toLowerCase() === az.org_url.toLowerCase())) {
+      try {
+        let rows: Awaited<ReturnType<AzureDevOpsClient['listActivePullRequests']>> = [];
+        if (azRepo) {
+          rows = await this.azure.listActivePullRequests(az.pat, az.org_url, { repoUrl: azureRepoUrl(azRepo) });
+        } else {
+          if (!this.azureReposCache || this.azureReposCache.org !== az.org_url || Date.now() - this.azureReposCache.at > 5 * 60_000) {
+            this.azureReposCache = { org: az.org_url, at: Date.now(), repos: await this.azure.listRepositories(az.pat, az.org_url) };
+          }
+          const projects = [...new Set(this.azureReposCache.repos.map((r) => r.project))].slice(0, 10);
+          for (const lists of await Promise.all(projects.map((p) => this.azure.listActivePullRequests(az.pat, az.org_url, { project: encodeURIComponent(p) })))) {
+            rows.push(...lists);
+          }
+        }
+        for (const p of rows) {
+          const label = repoLabel(p.repo_url);
+          if (!matches(`${label} ${p.title} #${p.number} ${p.author ?? ''}`)) continue;
+          items.push({ url: p.url, host: 'azure', number: p.number, title: p.title, repo_label: label,
+            ...(p.author ? { author: p.author } : {}), ...(p.updated_at ? { updated_at: p.updated_at } : {}), draft: p.draft });
+        }
+      } catch (err) {
+        errors.azure = (err as Error).message;
+      }
+    } else if (wantAzure && azRepo) {
+      errors.azure = 'azure_not_configured';
+    }
+    items.sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')));
+    return { items: items.slice(0, 60), errors };
+  }
+
+  /**
+   * P1 (D3): create a ticket from a PR or branch — resolve it, refuse forks, closed PRs
+   * and (until the Azure hub mode, P4) Azure hubs, and take repo, branches, id and, when
+   * not given, title and story from it. A hub PR becomes a hub ticket on that hub.
+   */
+  async createTicketFromSource(input: CreateTicketInput): Promise<Ticket> {
+    const info = await this.resolveSource(String(input.source_pr_url));
+    if (info.is_fork) throw new SourceError('source_fork', 400, 'La PR viene de un fork: bond-app no puede hacer push a su rama');
+    if (info.state !== 'open') throw new SourceError('source_closed', 400, `La PR está ${info.state === 'merged' ? 'mergeada' : 'cerrada'}`);
+    if (!info.head || !info.base) throw new SourceError('source_invalid', 400, 'La PR no tiene rama de origen o destino');
+    if (info.is_hub && info.host === 'azure') {
+      throw new SourceError('source_azure_hub', 400, 'Los hubs de Azure DevOps todavía no se pueden lanzar desde una PR');
+    }
+    const layout: Partial<CreateTicketInput> = info.is_hub
+      ? { hub_url: info.repo_url, hub_base: info.base }
+      : { repo_url: info.repo_url, base_branch: info.base };
+    const story = info.kind === 'pr' ? `PR #${info.number}: ${info.title}\n${info.url}\n\n${info.body}`.trim() : undefined;
+    const rest = { ...input };
+    for (const k of ['repo_url', 'base_branch', 'repos', 'hub_url', 'hub_base', 'target_branch'] as const) delete rest[k];
+    try {
+      return this.ticketRepo.create({
+        ...rest,
+        ...layout,
+        source_pr_url: info.url,
+        target_branch: info.head,
+        title: input.title?.trim() ? input.title : info.title || info.head,
+        ...(input.story === undefined && story ? { story: story.slice(0, 8000) } : {}),
+      } as CreateTicketInput);
+    } catch (err) {
+      throw new SourceError('ticket_invalid', 400, (err as Error).message);
+    }
   }
 
   /**

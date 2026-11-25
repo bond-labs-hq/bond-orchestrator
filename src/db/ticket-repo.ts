@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { REPO_NAME_RE } from '../core/hub.ts';
 import { azureRepoUrl, parseAzureRepoUrl } from '../core/repo-host.ts';
+import { parseSourceUrl, prTicketId } from '../core/pr-source.ts';
 import {
   validateGitHubUrl,
   isValidAgent,
@@ -190,9 +191,20 @@ export class TicketRepository {
 
     // D1: the linked issue decides the id unless one is given explicitly; the same issue
     // cannot back two tickets.
-    const derivedId = input.id ? null : issueTicketId(input.issue_url);
+    // Plan bond-app-ticket-desde-pr (D3): a PR names the ticket the same way, and a PR
+    // backs one ticket only (the id, and the stored URL for a caller-given id).
+    const sourceUrl = input.source_pr_url ? String(input.source_pr_url).trim() : null;
+    const source = sourceUrl ? parseSourceUrl(sourceUrl) : null;
+    if (sourceUrl && !source) throw new Error(`Invalid source_pr_url '${sourceUrl}': a GitHub or Azure Repos PR or branch URL`);
+    if (source && !input.target_branch) throw new Error("A ticket from a PR or branch needs its 'target_branch'");
+    if (source?.kind === 'pr' && this.db.prepare('SELECT id FROM tickets WHERE source_pr_url = ?').get(sourceUrl)) {
+      throw new Error(`There is already a ticket for this pull request: ${sourceUrl}`);
+    }
+    const derivedId = input.id ? null : issueTicketId(input.issue_url) ?? prTicketId(source);
     if (derivedId && this.db.prepare('SELECT 1 FROM tickets WHERE id = ?').get(derivedId)) {
-      throw new Error(`There is already a ticket for this issue: ${derivedId}`);
+      throw new Error(source && !issueTicketId(input.issue_url)
+        ? `There is already a ticket for this pull request: ${derivedId}`
+        : `There is already a ticket for this issue: ${derivedId}`);
     }
     const id = input.id || derivedId || `ticket-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
@@ -246,8 +258,8 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, repo_agents, issue_url, story, team_engine, bondify, docker, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, docker, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -271,6 +283,7 @@ export class TicketRepository {
       Object.keys(repoAgents).length ? JSON.stringify(repoAgents) : null,
       input.issue_url ? String(input.issue_url).trim() : null,
       input.story ?? null,
+      sourceUrl,
       teamEngine,
       bondify ? 1 : 0,
       input.docker === true ? 1 : 0,
@@ -315,6 +328,12 @@ export class TicketRepository {
       repos: existing.hub_url || existing.mode === 'single' ? null : existing.repos,
     };
     const layoutKeys = LAYOUT_KEYS.filter((k) => (updates as Record<string, unknown>)[k] !== undefined);
+    // Plan bond-app-ticket-desde-pr: a ticket bound to a PR or branch keeps that repo and
+    // those branches (they are the PR's); the link itself is not editable either.
+    if (existing.source_pr_url && (layoutKeys.length > 0 || (updates.target_branch !== undefined && updates.target_branch !== existing.target_branch))) {
+      throw new Error('This ticket works on an existing PR or branch: its repo and branches come from it');
+    }
+    delete (updates as Record<string, unknown>).source_pr_url;
     if (layoutKeys.length > 0) {
       // Review M5: a partial change keeps the rest of the same kind of layout (a new
       // repo_url keeps its base, hub_base alone keeps the hub); another kind replaces it.
@@ -437,6 +456,7 @@ export class TicketRepository {
       description: row.description ? String(row.description) : undefined,
       issue_url: row.issue_url ? String(row.issue_url) : null,
       story: row.story === null || row.story === undefined ? null : String(row.story),
+      source_pr_url: row.source_pr_url ? String(row.source_pr_url) : null,
       repo_url: repoUrl,
       base_branch: baseBranch,
       hub_url: hubUrl,

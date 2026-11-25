@@ -285,6 +285,16 @@ El diálogo «Nuevo ticket» tiene tres bloques:
 
 El pie resume el ticket (repo, rama y agente) antes de crearlo. La API detrás: `GET /api/v1/repos/suggest?q=` (si una fuente falla, devuelve su error en `errors` y el resto responde) y `GET/PUT /api/v1/repos/favorites`.
 
+### Tickets desde una PR o rama remota (plan bond-app-ticket-desde-pr)
+
+Un ticket puede partir de trabajo que ya existe: una PR abierta o una rama de GitHub o de Azure Repos. La API (P1):
+
+- `GET /api/v1/prs/search?q=&repo=`: PRs abiertas. En GitHub, las que te implican (autor, asignado, revisor o mencionado) o, con `repo` (`owner/repo` o su URL), todas las del repo; en Azure, las activas del repo (`repo` = su URL) o de los proyectos de la organización configurada (hasta 10). `q` filtra por palabras; si un host falla, su error va en `errors` y el otro responde.
+- `GET /api/v1/prs/resolve?url=`: qué hay detrás de la URL de una PR (`…/pull/<n>`, `…/_git/<repo>/pullrequest/<n>`) o de una rama (`…/tree/<rama>`, `…/_git/<repo>?version=GB<rama>`): repo, rama de origen (`head`) y destino (`base`), estado, si viene de un fork, si el repo es un hub, título y descripción. Una rama con PR abierta se resuelve como esa PR; una sin PR toma como base la rama por defecto del repo.
+- `POST /api/v1/tickets` con `source_pr_url`: bond-app la resuelve y el ticket trabaja sobre esa rama (`target_branch` = la de la PR, `base_branch` = su destino); el repo y las ramas que se manden se ignoran. El título y la historia salen de la PR si no se dan. El id es `gh-<owner>-<repo>-pr-<n>` o `az-<org>-pr-<n>` (una rama sin PR lleva `ticket-<uuid>`), y una PR respalda un solo ticket. Se niegan las PRs de forks (no hay push a su rama, `source_fork`) y las cerradas o mergeadas (`source_closed`). La PR de un hub de GitHub crea un ticket de hub; los hubs de Azure llegan con la fase P4 (`source_azure_hub`). El repo y las ramas de un ticket así no se pueden cambiar después.
+
+Errores: `source_invalid` (400), `source_not_found` (404), `github_not_configured`/`azure_not_configured` (409) y `github_api_error`/`azure_api_error` (502).
+
 ### Jira Cloud como historia y credenciales para los agentes (plan bond-app-azure-jira P2)
 
 Un ticket puede vincular una issue de Jira Cloud (`https://<sitio>.atlassian.net/browse/KEY-123`) como historia de usuario:

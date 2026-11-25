@@ -131,6 +131,104 @@ export class AzureDevOpsClient {
     return out.sort((a, b) => `${a.project}/${a.name}`.localeCompare(`${b.project}/${b.name}`));
   }
 
+  /** The web URL of a PR (what the user copies from the browser). */
+  pullRequestWebUrl(repoUrl: string, id: number): string {
+    const ref = this.ref(repoUrl);
+    return `${ref.orgUrl}/${ref.project}/_git/${ref.repo}/pullrequest/${id}`;
+  }
+
+  /**
+   * Plan bond-app-ticket-desde-pr P1: one pull request, for a ticket that starts from it —
+   * its branches, state, whether it comes from a fork, and its title and description.
+   */
+  async getPullRequest(pat: string, repoUrl: string, id: number): Promise<{
+    number: number; url: string; title: string; body: string; head: string; base: string;
+    state: 'open' | 'closed' | 'merged'; draft: boolean; is_fork: boolean; author?: string;
+  }> {
+    const ref = this.ref(repoUrl);
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `/pullrequests/${id}?${API}`));
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new AzureDevOpsApiError(`Azure DevOps pull request ${id}: ${msg}`, res.status);
+    }
+    const d = res.data as {
+      pullRequestId: number; title?: string; description?: string; status?: string; isDraft?: boolean;
+      sourceRefName?: string; targetRefName?: string; forkSource?: unknown; createdBy?: { displayName?: string };
+    };
+    const branch = (r?: string) => String(r ?? '').replace(/^refs\/heads\//, '');
+    return {
+      number: d.pullRequestId,
+      url: this.pullRequestWebUrl(repoUrl, d.pullRequestId),
+      title: d.title || '',
+      body: String(d.description ?? '').slice(0, 8000),
+      head: branch(d.sourceRefName),
+      base: branch(d.targetRefName),
+      state: d.status === 'active' ? 'open' : d.status === 'completed' ? 'merged' : 'closed',
+      draft: Boolean(d.isDraft),
+      is_fork: Boolean(d.forkSource),
+      ...(d.createdBy?.displayName ? { author: d.createdBy.displayName } : {}),
+    };
+  }
+
+  /**
+   * P1: active pull requests of one project (`project` as it appears in the URLs) or, with
+   * `repoUrl`, of one repo. Newest first, as Azure returns them.
+   */
+  async listActivePullRequests(pat: string, orgUrl: string, scope: { project?: string; repoUrl?: string }): Promise<Array<{
+    url: string; number: number; title: string; repo_url: string; author?: string; updated_at?: string; draft: boolean;
+  }>> {
+    const q = `?searchCriteria.status=active&$top=50&${API}`;
+    const url = scope.repoUrl
+      ? this.repoApi(this.ref(scope.repoUrl), `/pullrequests${q}`)
+      : `${orgUrl}/${scope.project}/_apis/git/pullrequests${q}`;
+    const res = await this.call(pat, 'GET', url);
+    if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps pull requests: HTTP ${res.status}`, res.status);
+    const rows = (res.data as { value?: Array<{
+      pullRequestId?: number; title?: string; isDraft?: boolean; creationDate?: string;
+      createdBy?: { displayName?: string }; repository?: { name?: string; project?: { name?: string } };
+    }> } | null)?.value ?? [];
+    const out: Array<{ url: string; number: number; title: string; repo_url: string; author?: string; updated_at?: string; draft: boolean }> = [];
+    for (const r of rows) {
+      if (!r?.pullRequestId || !r.repository?.name || !r.repository.project?.name) continue;
+      const repoUrl = `${orgUrl}/${encodeURIComponent(r.repository.project.name)}/_git/${encodeURIComponent(r.repository.name)}`;
+      out.push({
+        url: this.pullRequestWebUrl(repoUrl, r.pullRequestId),
+        number: r.pullRequestId,
+        title: r.title || '',
+        repo_url: repoUrl,
+        ...(r.createdBy?.displayName ? { author: r.createdBy.displayName } : {}),
+        ...(r.creationDate ? { updated_at: r.creationDate } : {}),
+        draft: Boolean(r.isDraft),
+      });
+    }
+    return out;
+  }
+
+  /** P1: the active PR whose source is `branch` in that repo (a branch URL that already has one). */
+  async findActivePullRequestByHead(pat: string, repoUrl: string, branch: string): Promise<number | null> {
+    const ref = this.ref(repoUrl);
+    const q = `?searchCriteria.sourceRefName=${encodeURIComponent(`refs/heads/${branch}`)}&searchCriteria.status=active&$top=5&${API}`;
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `/pullrequests${q}`));
+    if (res.status !== 200) return null;
+    return (res.data as { value?: Array<{ pullRequestId?: number }> } | null)?.value?.[0]?.pullRequestId ?? null;
+  }
+
+  /** P1: the repo's default branch (the base of a ticket started from a bare branch). */
+  async getDefaultBranch(pat: string, repoUrl: string): Promise<string> {
+    const ref = this.ref(repoUrl);
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `?${API}`));
+    if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps repository: HTTP ${res.status}`, res.status);
+    return String((res.data as { defaultBranch?: string } | null)?.defaultBranch ?? 'refs/heads/main').replace(/^refs\/heads\//, '');
+  }
+
+  /** P1: whether the repo is a bond hub (`hub.toml` at its root) at `branch`. */
+  async isHub(pat: string, repoUrl: string, branch?: string): Promise<boolean> {
+    const ref = this.ref(repoUrl);
+    const v = branch ? `&versionDescriptor.version=${encodeURIComponent(branch)}&versionDescriptor.versionType=branch` : '';
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `/items?path=${encodeURIComponent('/hub.toml')}${v}&${API}`));
+    return res.status === 200;
+  }
+
   private async branchSha(pat: string, ref: AzureRepoRef, branch: string): Promise<string | null> {
     const res = await this.call(pat, 'GET', this.repoApi(ref, `/refs?filter=${encodeURIComponent(`heads/${branch}`)}&${API}`));
     if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps refs: HTTP ${res.status}`, res.status);

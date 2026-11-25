@@ -84,6 +84,12 @@ export interface Ticket {
   issue_url?: string | null;
   /** P7: user story read from the linked issue (or given). */
   story?: string | null;
+  /**
+   * Plan bond-app-ticket-desde-pr (D3): the remote work the ticket starts from — a PR's web
+   * URL, or a branch URL (GitHub `/tree/<b>`, Azure `?version=GB<b>`) when it has no PR.
+   * With it, `target_branch` is that existing branch and the run works on it.
+   */
+  source_pr_url?: string | null;
   /** The single repo (mode `single`), or the first one of the session for display. */
   repo_url: string;
   base_branch: string;
@@ -122,6 +128,11 @@ export interface CreateTicketInput {
   /** P7: linked GitHub issue URL. */
   issue_url?: string;
   story?: string;
+  /**
+   * Plan bond-app-ticket-desde-pr (D3): a PR or branch URL to start from. `POST /tickets`
+   * resolves it and fills repo, branches, id and (if missing) title and story from it.
+   */
+  source_pr_url?: string;
   /** One of: repo_url (single repo), repos (list; two or more create a hub) or hub_url. */
   repo_url?: string;
   base_branch?: string;

@@ -284,6 +284,95 @@ export class GitHubClient {
     return false;
   }
 
+  /**
+   * Plan bond-app-ticket-desde-pr P1: one pull request, for a ticket that starts from it —
+   * its branches, state, whether it comes from a fork, and its title and description.
+   */
+  async getPullRequest(token: string, owner: string, repo: string, number: number): Promise<{
+    number: number; url: string; title: string; body: string; head: string; base: string;
+    state: 'open' | 'closed' | 'merged'; draft: boolean; is_fork: boolean; author?: string;
+  }> {
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/pulls/${number}`);
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`Failed to fetch GitHub pull request ${owner}/${repo}#${number}: ${msg}`, res.status);
+    }
+    const d = res.data as {
+      number: number; html_url: string; title?: string; body?: string | null; state?: string; merged?: boolean; merged_at?: string | null; draft?: boolean;
+      user?: { login?: string };
+      head?: { ref?: string; repo?: { full_name?: string } | null };
+      base?: { ref?: string; repo?: { full_name?: string } | null };
+    };
+    const headRepo = String(d.head?.repo?.full_name ?? '').toLowerCase();
+    const baseRepo = String(d.base?.repo?.full_name ?? `${owner}/${repo}`).toLowerCase();
+    return {
+      number: d.number,
+      url: d.html_url,
+      title: d.title || '',
+      body: String(d.body ?? '').slice(0, 8000),
+      head: String(d.head?.ref ?? ''),
+      base: String(d.base?.ref ?? ''),
+      state: d.merged || d.merged_at ? 'merged' : d.state === 'open' ? 'open' : 'closed',
+      draft: Boolean(d.draft),
+      // A deleted fork leaves head.repo null: still not a branch of this repo.
+      is_fork: headRepo !== baseRepo,
+      ...(d.user?.login ? { author: d.user.login } : {}),
+    };
+  }
+
+  /**
+   * P1: open pull requests — the ones that involve the token's owner (author, assignee,
+   * reviewer, mentioned) or, with `repo` (`owner/repo`), all open ones of that repo —
+   * narrowed by `q` (GitHub's search over title and body). Most recently updated first.
+   */
+  async searchPullRequests(token: string, q: string, repo?: { owner: string; repo: string }): Promise<Array<{
+    url: string; number: number; title: string; owner: string; repo: string; author?: string; updated_at?: string; draft: boolean;
+  }>> {
+    const terms = ['is:pr', 'is:open', repo ? `repo:${repo.owner}/${repo.repo}` : 'involves:@me', ...q.trim().split(/\s+/).filter(Boolean).slice(0, 10)];
+    const res = await this.call(token, 'GET', `/search/issues?q=${encodeURIComponent(terms.join(' '))}&sort=updated&order=desc&per_page=30`);
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`Failed to search GitHub pull requests: ${msg}`, res.status);
+    }
+    const items = Array.isArray((res.data as { items?: unknown })?.items) ? (res.data as { items: Array<Record<string, unknown>> }).items : [];
+    const out: Array<{ url: string; number: number; title: string; owner: string; repo: string; author?: string; updated_at?: string; draft: boolean }> = [];
+    for (const row of items) {
+      const url = String(row?.html_url ?? '');
+      const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)$/.exec(url);
+      if (!m) continue;
+      const author = String((row?.user as { login?: string } | undefined)?.login ?? '');
+      out.push({
+        url,
+        number: parseInt(m[3], 10),
+        title: String(row?.title ?? ''),
+        owner: m[1],
+        repo: m[2],
+        ...(author ? { author } : {}),
+        ...(row?.updated_at ? { updated_at: String(row.updated_at) } : {}),
+        draft: Boolean(row?.draft),
+      });
+    }
+    return out;
+  }
+
+  /** P1: the open PR whose head is `branch` in that repo (a branch URL that already has one). */
+  async findOpenPullRequestByHead(token: string, owner: string, repo: string, branch: string): Promise<number | null> {
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=open&per_page=5`);
+    if (res.status !== 200 || !Array.isArray(res.data)) return null;
+    const first = (res.data as Array<{ number?: number }>)[0];
+    return first?.number ?? null;
+  }
+
+  /** P1: the repo's default branch (the base of a ticket started from a bare branch). */
+  async getDefaultBranch(token: string, owner: string, repo: string): Promise<string> {
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}`);
+    if (res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`Failed to read GitHub repo ${owner}/${repo}: ${msg}`, res.status);
+    }
+    return String((res.data as { default_branch?: string }).default_branch || 'main');
+  }
+
   /** P7: delete a remote branch from GitHub. */
   async deleteRemoteBranch(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
     const res = await this.call(token, 'DELETE', `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`);

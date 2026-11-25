@@ -1,5 +1,11 @@
 # Changelog
 
+## Sin publicar
+
+### Novedades
+
+- **Tickets desde una PR o rama remota (API):** `GET /api/v1/prs/search` busca PRs abiertas en GitHub (las que te implican o las de un repo) y Azure DevOps (las activas de un repo o de los proyectos de la organización); `GET /api/v1/prs/resolve` lee la URL de una PR o de una rama; `POST /api/v1/tickets` con `source_pr_url` crea el ticket sobre esa rama, con id `gh-<owner>-<repo>-pr-<n>` o `az-<org>-pr-<n>`. Se niegan forks y PRs cerradas. El run todavía no trabaja sobre la rama existente: llega en la fase P2 del plan.
+
 ## v0.1.6 — 2026-11-24
 
 ### Novedades
