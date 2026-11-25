@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -44,9 +45,15 @@ export interface CommandOutput {
   error?: string;
 }
 
+export interface SetupStateSummary {
+  image?: { present: boolean; recipe?: string };
+  recipe?: string;
+}
+
 export interface DoctorDeps {
   runCommand?: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
   checkHealth?: (host: string, port: number, timeoutMs?: number) => Promise<{ ok: boolean; statusCode?: number; data?: unknown }>;
+  fetchSetupState?: (host: string, port: number, token: string, timeoutMs?: number) => Promise<SetupStateSummary | null>;
   checkApp?: (home: string) => AppIntegrationCheckResult;
   getFreeSpaceBytes?: (targetPath: string) => number | null;
   nodeVersion?: string;
@@ -112,6 +119,53 @@ async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 10_000
   }
 }
 
+function defaultFetchSetupState(
+  host: string,
+  port: number,
+  token: string,
+  timeoutMs = 1500
+): Promise<SetupStateSummary | null> {
+  return new Promise((resolve) => {
+    const req = http.get(
+      {
+        host,
+        port,
+        path: '/api/v1/setup',
+        headers: {
+          Host: `${host}:${port}`,
+          Authorization: `Bearer ${token}`,
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode === 200) {
+            try {
+              resolve(JSON.parse(body) as SetupStateSummary);
+            } catch {
+              resolve(null);
+            }
+          } else {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on('error', () => {
+      resolve(null);
+    });
+  });
+}
+
 function defaultGetFreeSpaceBytes(targetPath: string): number | null {
   try {
     let probe = targetPath;
@@ -144,6 +198,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const deps = options.deps ?? {};
   const runCommand = deps.runCommand ?? defaultRunCommand;
   const checkHealth = deps.checkHealth ?? checkHttpHealth;
+  const fetchSetupState = deps.fetchSetupState ?? defaultFetchSetupState;
   const checkApp = deps.checkApp ?? checkAppInstalled;
   const getFreeSpaceBytes = deps.getFreeSpaceBytes ?? defaultGetFreeSpaceBytes;
   const platform = normalizePlatform(deps.platform ?? process.platform);
@@ -152,7 +207,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
   const dataDir = options.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(os.homedir(), '.bond-app');
   const home = options.home ?? process.env.HERDR_APP_HOME ?? path.join(os.homedir(), '.config', 'herdr-app');
-  const runnerImage = options.runnerImage ?? process.env.RUNNER_IMAGE ?? 'bond-app-runner:p5';
+  const explicitImage = options.runnerImage;
+  const runnerImage = explicitImage ?? (process.env.RUNNER_IMAGE || 'bond-app-runner:p5');
 
   const checks: DoctorCheck[] = [];
 
@@ -495,7 +551,63 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   });
 
   // 10. Runner image
-  if (!dockerReady) {
+  let liveSetup: SetupStateSummary | null = null;
+  if (!explicitImage && healthOk) {
+    let apiToken = process.env.BOND_APP_AUTH_TOKEN || '';
+    if (!apiToken && fs.existsSync(tokenPath)) {
+      try {
+        apiToken = fs.readFileSync(tokenPath, 'utf8').trim();
+      } catch {
+        apiToken = '';
+      }
+    }
+    if (apiToken) {
+      try {
+        liveSetup = await fetchSetupState(host, port, apiToken, 1500);
+      } catch {
+        liveSetup = null;
+      }
+    }
+  }
+
+  if (liveSetup?.image) {
+    const expectedRecipe = liveSetup.recipe || (deps.expectedRecipeHash ?? runnerRecipeHash)();
+    if (!liveSetup.image.present) {
+      checks.push({
+        id: 'runner-image',
+        name: 'Runner image',
+        status: 'warn',
+        essential: false,
+        detail: `orchestrator reports runner image not found (built in app wizard)`,
+        fix: fixByPlatform(platform, {
+          linux: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          macos: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          windows: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
+        }),
+        meta: { image: runnerImage, present: false, source: 'api' },
+      });
+    } else {
+      const imageRecipe = liveSetup.image.recipe ?? '';
+      const recipeOk = imageRecipe === expectedRecipe;
+      checks.push({
+        id: 'runner-image',
+        name: 'Runner image',
+        status: recipeOk ? 'ok' : 'warn',
+        essential: false,
+        detail: recipeOk
+          ? `orchestrator image present and recipe up to date (${expectedRecipe})`
+          : `orchestrator image recipe outdated (image: ${imageRecipe || 'none'}, current: ${expectedRecipe})`,
+        fix: recipeOk
+          ? undefined
+          : fixByPlatform(platform, {
+              linux: `Rebuild '${runnerImage}' in Settings → Image (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+              macos: `Rebuild '${runnerImage}' in Settings → Image (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+              windows: `Rebuild '${runnerImage}' in Settings → Image (or: docker build -t ${runnerImage} runner/)`,
+            }),
+        meta: { image: runnerImage, present: true, imageRecipe, expectedRecipe, source: 'api' },
+      });
+    }
+  } else if (!dockerReady) {
     checks.push({
       id: 'runner-image',
       name: 'Runner image',

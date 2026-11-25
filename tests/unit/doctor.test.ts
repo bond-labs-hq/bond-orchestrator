@@ -45,6 +45,7 @@ describe('bond-app doctor (P1)', () => {
       expectedRecipeHash: () => 'deadbeef01234567',
       getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
       checkHealth: async () => ({ ok: true, statusCode: 200 }),
+      fetchSetupState: async () => null,
       checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
       runCommand: async (cmd, args) => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1, build ce12230');
@@ -206,6 +207,61 @@ describe('bond-app doctor (P1)', () => {
     } finally {
       console.log = origLog;
     }
+  });
+
+  it('uses live orchestrator /api/v1/setup image state when running and --image is not passed', async () => {
+    const report = await runDoctor({
+      dataDir,
+      home: homeDir,
+      deps: healthyDeps({
+        fetchSetupState: async () => ({
+          image: { present: true, recipe: 'deadbeef01234567' },
+          recipe: 'deadbeef01234567',
+        }),
+        runCommand: async (cmd, args) => {
+          if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
+          if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
+          if (cmd === 'docker' && args[0] === 'image') return failCmd('default image not found');
+          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'hc') return okCmd('hc 0.1.22');
+          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'gh') return okCmd('gh 2.60.0');
+          return failCmd('unexpected');
+        },
+      }),
+    });
+    const img = report.checks.find((c) => c.id === 'runner-image')!;
+    assert.strictEqual(img.status, 'ok');
+    assert.strictEqual(img.meta?.source, 'api');
+  });
+
+  it('respects --image override even when orchestrator is running', async () => {
+    let inspectedImage = '';
+    const report = await runDoctor({
+      dataDir,
+      home: homeDir,
+      runnerImage: 'custom-runner:v9',
+      deps: healthyDeps({
+        fetchSetupState: async () => {
+          throw new Error('should not be called when --image is explicit');
+        },
+        runCommand: async (cmd, args) => {
+          if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
+          if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
+          if (cmd === 'docker' && args[0] === 'image') {
+            inspectedImage = args[2];
+            return okCmd('deadbeef01234567');
+          }
+          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'hc') return okCmd('hc 0.1.22');
+          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'gh') return okCmd('gh 2.60.0');
+          return failCmd('unexpected');
+        },
+      }),
+    });
+    assert.strictEqual(inspectedImage, 'custom-runner:v9');
+    assert.strictEqual(report.checks.find((c) => c.id === 'runner-image')!.status, 'ok');
   });
 
   it('CLI doctor --help exits 0 and shows usage', () => {

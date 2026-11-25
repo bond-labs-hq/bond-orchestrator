@@ -444,12 +444,12 @@ Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. No debe
 - `bond-app --version` (`-v`, `version`) — Muestra la versión (`0.1.2`).
 - `bond-app --help` (`-h`, `help`) — Muestra la ayuda de uso.
 
-### Canal `bond-app pr` por HTTP (D6) y modelo de amenazas
+### Canal `bond-app pr` por `docker exec` + FIFO y modelo de amenazas
 
-Dentro del contenedor de cada run, `bond-app pr` dispara la entrega del propio run comunicándose por HTTP con un listener dedicado en el anfitrión (en lugar de montar un socket Unix desde `os.tmpdir()`, lo que permite compatibilidad con Docker Desktop en macOS y Windows):
+Dentro del contenedor de cada run, `bond-app pr` dispara la entrega del propio run sin abrir puertos ni depender de que el contenedor alcance al anfitrión por red (funciona igual con cortafuegos activos en Linux como `ufw` y con Docker Desktop en macOS/Windows):
 
-- **Aislamiento de red:** el servidor principal de la API sigue escuchando solo en loopback (D13). Para `bond-app pr`, cada run abre un servidor HTTP dedicado en un puerto efímero sobre la IP de la pasarela de la red bridge del run en Linux (`bond-net-<runId>`), o sobre `127.0.0.1` accesible vía `host.docker.internal` (`--add-host host.docker.internal:host-gateway`) en macOS/Windows. Nunca se expone en `0.0.0.0`.
-- **Autorización por run:** el orquestador genera un token aleatorio de 256 bits por run, lo inyecta por stdin de `docker exec` en `/var/run/bond-app/pr.env` (`0600`, propietario `runner`, nunca en `argv`, `env` de `docker run` ni en la imagen) y lo valida con `timingSafeEqual` en `POST /pr`. Ese token solo autoriza la entrega de ese run concreto y no da acceso al resto de la API.
+- **Sin red ni montajes del anfitrión:** el servidor principal de la API sigue escuchando solo en loopback (D13) y no se monta ningún socket Unix del anfitrión en el contenedor. Por cada run vivo, el orquestador mantiene un `docker exec` de larga duración (como `root`) que crea y lee el FIFO `/var/run/bond-app/pr.fifo` (`0600`, propietario `runner`).
+- **Autorización por run:** el orquestador genera un token aleatorio de 256 bits por run, lo inyecta por `stdin` de `docker exec` en `/var/run/bond-app/pr.env` (`0600`, propietario `runner`, nunca en `argv`, `env` de `docker run` ni en la imagen) y lo valida con `timingSafeEqual` al leer `<token> <reqId>` del FIFO. Ese token solo autoriza `deliverRun(runId)` para ese run concreto; el orquestador devuelve el resultado en `/var/run/bond-app/pr-<reqId>.json` por `stdin` de `docker exec` (`0600`, propietario `runner`).
 
 ### Arranque desde bond (`bond app`)
 

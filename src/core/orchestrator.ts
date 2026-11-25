@@ -1,9 +1,7 @@
-import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import { TicketRepository } from '../db/ticket-repo.ts';
 import { RunRepository } from '../db/run-repo.ts';
 import { SettingsRepository } from '../db/settings-repo.ts';
@@ -290,8 +288,8 @@ export class Orchestrator {
   private approving = new Set<string>();
   // P5 review M-2: a person's instructions for the hub agent («Desbloquear»), per run.
   private analysisNotes = new Map<string, string>();
-  // P7 / D6 (instalador P1): per-run HTTP server with per-run Bearer token for 'bond-app pr' channel
-  private runServers = new Map<string, { server: http.Server; host: string; port: number; token: string }>();
+  // P7 / D6-rev (2026-11-25): per-run long-lived docker exec FIFO watcher for 'bond-app pr' channel
+  private runPrWatchers = new Map<string, { token: string; stop: () => void }>();
   public agyLoginManager: AgyLoginManager;
   /** Plan bond-app-claude-agente P2: `claude setup-token` in a throwaway container. */
   public claudeLoginManager: AgyLoginManager;
@@ -385,10 +383,10 @@ export class Orchestrator {
     await this.claudeLoginManager.cancel();
     await this.codexLoginManager.cancel();
     await this.copilotLoginManager.cancel();
-    for (const [, s] of this.runServers.entries()) {
-      try { s.server.close(); } catch {}
+    for (const [, w] of this.runPrWatchers.entries()) {
+      try { w.stop(); } catch {}
     }
-    this.runServers.clear();
+    this.runPrWatchers.clear();
   }
 
   /**
@@ -1102,7 +1100,7 @@ export class Orchestrator {
           }
         }
 
-        // P7 / D6: Re-establish per-run HTTP PR servers for live runs with Up containers
+        // P7 / D6-rev: Re-establish per-run docker exec FIFO watchers for live runs with Up containers
         for (const r of activeRuns) {
           if (
             r.container_name &&
@@ -1110,16 +1108,8 @@ export class Orchestrator {
             ['running', 'analyzing', 'verifying', 'blocked', 'waiting', 'finished'].includes(r.state)
           ) {
             try {
-              const hadServer = this.runServers.has(r.id);
-              const channel = await this.ensureRunPrServer(r.id, `bond-net-${r.id}`);
-              if (!hadServer) {
-                const prEnvContent = `BOND_APP_PR_URL=${channel.url}\nBOND_APP_PR_TOKEN=${channel.token}\n`;
-                await this.dockerClient.injectStdin(
-                  r.container_name,
-                  ['sh', '-c', 'mkdir -p /var/run/bond-app && cat > /var/run/bond-app/pr.env && chown runner:runner /var/run/bond-app/pr.env && chmod 0600 /var/run/bond-app/pr.env'],
-                  prEnvContent,
-                  'root'
-                );
+              if (!this.runPrWatchers.has(r.id)) {
+                await this.ensureRunPrWatcher(r.id, r.container_name);
               }
             } catch {
               // ignore
@@ -3396,24 +3386,19 @@ export class Orchestrator {
   }
 
   /**
-   * D6 (instalador P1): Dedicated per-run HTTP server for 'bond-app pr' channel.
-   * Replaces the Unix socket mount so Docker Desktop (macOS/Windows) and Linux work
-   * uniformly. Bound to the run's bridge gateway IP on Linux (if inspectable) or
-   * 127.0.0.1 (reachable via host.docker.internal), authorized with a per-run Bearer token
-   * that only allows delivering that specific run.
+   * 2026-11-25-el-canal-bond-app-pr-va-por-docker-exec-fifo-en-el-contenedor-sin-red:
+   * Dedicated per-run long-lived docker exec FIFO watcher for 'bond-app pr' channel.
+   * Requires zero network reachability from container to host (works with ufw/firewalls
+   * and Docker Desktop alike). Token is written via stdin (0600, runner) and validated
+   * in constant time on each request; results are written back via stdin (0600, runner).
    */
-  async ensureRunPrServer(
+  async ensureRunPrWatcher(
     runId: string,
-    networkName?: string
-  ): Promise<{ url: string; token: string; host: string; port: number }> {
-    const existing = this.runServers.get(runId);
+    containerName: string
+  ): Promise<{ token: string }> {
+    const existing = this.runPrWatchers.get(runId);
     if (existing) {
-      return {
-        url: `http://${existing.host}:${existing.port}/pr`,
-        token: existing.token,
-        host: existing.host,
-        port: existing.port,
-      };
+      return { token: existing.token };
     }
 
     const token = crypto.randomBytes(32).toString('hex');
@@ -3424,103 +3409,101 @@ export class Orchestrator {
       return crypto.timingSafeEqual(bufA, bufB);
     };
 
-    const createPrServer = () => {
-      const server = http.createServer(async (req, res) => {
-        if (req.method !== 'POST' || req.url !== '/pr') {
-          res.writeHead(404);
-          res.end();
-          return;
-        }
-        const authHeader = req.headers.authorization || '';
-        const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-        if (!provided || !safeCompare(provided, token)) {
-          res.writeHead(401, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
-          return;
-        }
-        try {
-          const delivered = await this.deliverRun(runId);
-          const isSuccess = delivered.state === 'finished' && Boolean(delivered.pr_url);
-          res.writeHead(isSuccess ? 200 : 500, { 'Content-Type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              ok: isSuccess,
-              state: delivered.state,
-              pr_url: delivered.pr_url,
-              pr_number: delivered.pr_number,
-              error: delivered.failure_reason,
-            })
-          );
-        } catch (err) {
-          const msg = String((err as Error).message || err);
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: msg }));
-        }
-      });
-      server.unref();
-      return server;
-    };
+    const prEnvContent = `BOND_APP_PR_TOKEN=${token}\n`;
+    await this.dockerClient.injectStdin(
+      containerName,
+      ['sh', '-c', 'mkdir -p /var/run/bond-app && chown runner:runner /var/run/bond-app && chmod 0700 /var/run/bond-app && cat > /var/run/bond-app/pr.env && chown runner:runner /var/run/bond-app/pr.env && chmod 0600 /var/run/bond-app/pr.env'],
+      prEnvContent,
+      'root'
+    );
 
-    const listenOn = (bindHost: string): Promise<{ server: http.Server; port: number }> =>
-      new Promise((resolve, reject) => {
-        const srv = createPrServer();
-        const onError = (err: Error) => {
-          srv.removeListener('listening', onListening);
-          try { srv.close(); } catch {}
-          reject(err);
-        };
-        const onListening = () => {
-          srv.removeListener('error', onError);
-          srv.on('error', () => {});
-          const addr = srv.address() as AddressInfo | null;
-          if (!addr || typeof addr.port !== 'number') {
-            try { srv.close(); } catch {}
-            reject(new Error('Failed to obtain listening port for PR server'));
-            return;
-          }
-          resolve({ server: srv, port: addr.port });
-        };
-        srv.once('error', onError);
-        srv.once('listening', onListening);
-        srv.listen(0, bindHost);
-      });
-
-    let gatewayIp: string | null = null;
-    if (process.platform === 'linux' && networkName && typeof this.dockerClient.inspectNetwork === 'function') {
-      try {
-        const netInfo = await this.dockerClient.inspectNetwork(networkName);
-        const ipam = netInfo?.IPAM as { Config?: Array<{ Gateway?: unknown }> } | undefined;
-        const gw = ipam?.Config?.[0]?.Gateway;
-        if (typeof gw === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(gw)) {
-          gatewayIp = gw;
-        }
-      } catch {
-        // fallback to loopback + host.docker.internal
-      }
+    if (typeof this.dockerClient.execStream !== 'function') {
+      this.runPrWatchers.set(runId, { token, stop: () => {} });
+      return { token };
     }
 
-    let bound: { server: http.Server; port: number };
-    let targetHost: string;
-    if (gatewayIp) {
-      try {
-        bound = await listenOn(gatewayIp);
-        targetHost = gatewayIp;
-      } catch {
-        bound = await listenOn('127.0.0.1');
-        targetHost = 'host.docker.internal';
-      }
-    } else {
-      bound = await listenOn('127.0.0.1');
-      targetHost = 'host.docker.internal';
-    }
+    const fifoReaderScript = [
+      'trap "exit 0" TERM INT',
+      'mkdir -p /var/run/bond-app',
+      'chown runner:runner /var/run/bond-app',
+      'chmod 0700 /var/run/bond-app',
+      'FIFO="/var/run/bond-app/pr.fifo"',
+      'rm -f "$FIFO"',
+      'mkfifo -m 0600 "$FIFO"',
+      'chown runner:runner "$FIFO"',
+      'while true; do',
+      '  if IFS= read -r line < "$FIFO"; then',
+      '    printf "%s\\n" "$line"',
+      '  fi',
+      'done',
+    ].join('\n');
 
-    this.runServers.set(runId, { server: bound.server, host: targetHost, port: bound.port, token });
-    return {
-      url: `http://${targetHost}:${bound.port}/pr`,
-      token,
-      host: targetHost,
-      port: bound.port,
+    const handle = this.dockerClient.execStream(containerName, ['sh', '-c', fifoReaderScript], 'root');
+    let stopped = false;
+    let buffer = '';
+
+    const handleLine = async (rawLine: string) => {
+      const match = /^([a-f0-9]+)\s+([A-Za-z0-9_-]{1,64})$/.exec(rawLine.trim());
+      if (!match) return;
+      const [, providedToken, reqId] = match;
+      if (!safeCompare(providedToken, token)) return;
+
+      let result: Record<string, unknown>;
+      try {
+        const delivered = await this.deliverRun(runId);
+        const isSuccess = delivered.state === 'finished' && Boolean(delivered.pr_url);
+        result = {
+          ok: isSuccess,
+          state: delivered.state,
+          pr_url: delivered.pr_url,
+          pr_number: delivered.pr_number,
+          error: delivered.failure_reason,
+        };
+      } catch (err) {
+        result = { ok: false, error: String((err as Error).message || err) };
+      }
+
+      if (stopped) return;
+      const resultPath = `/var/run/bond-app/pr-${reqId}.json`;
+      try {
+        await this.dockerClient.injectStdin(
+          containerName,
+          ['sh', '-c', `cat > "${resultPath}.tmp" && chown runner:runner "${resultPath}.tmp" && chmod 0600 "${resultPath}.tmp" && mv "${resultPath}.tmp" "${resultPath}"`],
+          JSON.stringify(result),
+          'root'
+        );
+      } catch {
+        // container may have stopped during delivery
+      }
     };
+
+    handle.stdout.on('data', (chunk: Buffer | string) => {
+      if (stopped) return;
+      buffer += chunk.toString();
+      let idx: number;
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        if (line.trim()) {
+          void handleLine(line);
+        }
+      }
+    });
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      handle.kill();
+    };
+
+    void handle.done.then(() => {
+      if (!stopped && this.runPrWatchers.get(runId)?.stop === stop) {
+        this.runPrWatchers.delete(runId);
+      }
+    });
+
+    this.runPrWatchers.set(runId, { token, stop });
+    return { token };
   }
 
   private async internalStartRun(runId: string, options: TestStartRunOptions = {}): Promise<Run> {
@@ -3709,15 +3692,8 @@ export class Orchestrator {
 
       assertQueued();
 
-      // P7 / D6 (instalador P1): per-run HTTP PR server + 0600 credentials via stdin + CLI
-      const prChannel = await this.ensureRunPrServer(run.id, networkName);
-      const prEnvContent = `BOND_APP_PR_URL=${prChannel.url}\nBOND_APP_PR_TOKEN=${prChannel.token}\n`;
-      await this.dockerClient.injectStdin(
-        containerInfo.containerName,
-        ['sh', '-c', 'mkdir -p /var/run/bond-app && cat > /var/run/bond-app/pr.env && chown runner:runner /var/run/bond-app/pr.env && chmod 0600 /var/run/bond-app/pr.env'],
-        prEnvContent,
-        'root'
-      );
+      // P7 / D6-rev (2026-11-25): per-run docker exec FIFO watcher + 0600 token via stdin + CLI
+      await this.ensureRunPrWatcher(run.id, containerInfo.containerName);
 
       const bondAppScript = `#!/bin/sh
 set -e
@@ -3733,44 +3709,52 @@ if [ "$#" -gt 1 ]; then
 fi
 
 PR_ENV="/var/run/bond-app/pr.env"
+FIFO="/var/run/bond-app/pr.fifo"
 if [ ! -f "$PR_ENV" ]; then
   echo "Error: bond-app PR channel not configured at $PR_ENV" >&2
   exit 1
 fi
 
 . "$PR_ENV"
-if [ -z "$BOND_APP_PR_URL" ] || [ -z "$BOND_APP_PR_TOKEN" ]; then
-  echo "Error: bond-app PR channel config is incomplete" >&2
+if [ -z "$BOND_APP_PR_TOKEN" ]; then
+  echo "Error: bond-app PR token missing" >&2
   exit 1
 fi
 
-if command -v curl >/dev/null 2>&1; then
-  RES=$(curl -s -S --max-time 600 -X POST -H "Authorization: Bearer $BOND_APP_PR_TOKEN" "$BOND_APP_PR_URL")
-else
-  RES=$(BOND_APP_PR_URL="$BOND_APP_PR_URL" BOND_APP_PR_TOKEN="$BOND_APP_PR_TOKEN" node -e "
-    const http = require('http');
-    const url = new URL(process.env.BOND_APP_PR_URL);
-    const req = http.request(url, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + process.env.BOND_APP_PR_TOKEN },
-      timeout: 600000
-    }, (res) => {
-      let data = '';
-      res.on('data', (c) => data += c);
-      res.on('end', () => { process.stdout.write(data); process.exit(res.statusCode === 200 ? 0 : 1); });
-    });
-    req.on('timeout', () => { req.destroy(); console.error('timeout'); process.exit(1); });
-    req.on('error', (e) => { console.error(e.message); process.exit(1); });
-    req.end();
-  ")
-fi
-
-echo "$RES"
-if echo "$RES" | grep -q '"ok":true' && echo "$RES" | grep -q '"pr_url"'; then
-  exit 0
-else
+WAITED_FIFO=0
+while [ ! -p "$FIFO" ] && [ "$WAITED_FIFO" -lt 10 ]; do
+  sleep 0.2
+  WAITED_FIFO=$((WAITED_FIFO + 1))
+done
+if [ ! -p "$FIFO" ]; then
+  echo "Error: bond-app PR FIFO not available at $FIFO" >&2
   exit 1
 fi
+
+REQ_ID="$(date +%s)-$$-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
+RES_FILE="/var/run/bond-app/pr-\${REQ_ID}.json"
+rm -f "$RES_FILE"
+
+printf '%s %s\\n' "$BOND_APP_PR_TOKEN" "$REQ_ID" > "$FIFO"
+
+WAITED=0
+while [ "$WAITED" -lt 600 ]; do
+  if [ -f "$RES_FILE" ]; then
+    RES=$(cat "$RES_FILE")
+    rm -f "$RES_FILE"
+    echo "$RES"
+    if echo "$RES" | grep -q '"ok":true' && echo "$RES" | grep -q '"pr_url"'; then
+      exit 0
+    else
+      exit 1
+    fi
+  fi
+  sleep 1
+  WAITED=$((WAITED + 1))
+done
+
+echo "Error: timed out waiting for bond-app PR response after 600s" >&2
+exit 1
 `;
 
       await this.dockerClient.injectStdin(
@@ -4299,10 +4283,10 @@ fi
    * periodic sweep retries it.
    */
   async teardownRunResources(runId: string, containerName?: string | null): Promise<void> {
-    const s = this.runServers.get(runId);
-    if (s) {
-      try { s.server.close(); } catch {}
-      this.runServers.delete(runId);
+    const w = this.runPrWatchers.get(runId);
+    if (w) {
+      try { w.stop(); } catch {}
+      this.runPrWatchers.delete(runId);
     }
 
     const cName = containerName || `bond-app-${runId}`;

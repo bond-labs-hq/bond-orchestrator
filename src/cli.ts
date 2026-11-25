@@ -478,7 +478,7 @@ export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<n
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let dataDir = process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
   let home = process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
-  let runnerImage = process.env.RUNNER_IMAGE || 'bond-app-runner:p5';
+  let runnerImage: string | undefined = undefined;
   let json = false;
 
   for (let i = 0; i < args.length; i++) {

@@ -48,6 +48,13 @@ export interface DockerNetworkSummary {
   instanceId?: string;
 }
 
+export interface ExecStreamHandle {
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+  kill: () => void;
+  done: Promise<number | null>;
+}
+
 export class DockerClient {
   async createNetwork(runId: string, instanceId?: string): Promise<string> {
     const networkName = `bond-net-${runId}`;
@@ -165,18 +172,7 @@ export class DockerClient {
     // (hc machine --via). --init reaps the processes docker exec sessions leave behind.
     // P7 (Ampliación): BOND_TEAM_NO_TABLE=1 disables bond team's live table.
     // P3 (D-BB): BOND_APP=1 selects hc transport in bond; passed defensively for older runner images.
-    // D6 (instalador P1): host.docker.internal lets the container reach the host's PR channel.
-    args.push(
-      '--network',
-      network,
-      '--add-host',
-      'host.docker.internal:host-gateway',
-      '--init',
-      '-e',
-      'BOND_TEAM_NO_TABLE=1',
-      '-e',
-      'BOND_APP=1'
-    );
+    args.push('--network', network, '--init', '-e', 'BOND_TEAM_NO_TABLE=1', '-e', 'BOND_APP=1');
 
     if (options.docker) {
       // dockerd needs the privileges the hardened profile drops; nothing else changes.
@@ -355,6 +351,33 @@ export class DockerClient {
         exitCode: e.code || 1,
       };
     }
+  }
+
+  execStream(containerName: string, command: string[], user?: string): ExecStreamHandle {
+    const args = ['exec'];
+    if (user) {
+      args.push('-u', user);
+    }
+    args.push(containerName, ...command);
+
+    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const done = new Promise<number | null>((resolve) => {
+      child.on('close', (code) => resolve(code));
+      child.on('error', () => resolve(null));
+    });
+    const kill = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    };
+    return {
+      stdout: child.stdout,
+      stderr: child.stderr,
+      kill,
+      done,
+    };
   }
 
   async stopAndRemoveContainer(containerName: string, networkName?: string): Promise<number> {
