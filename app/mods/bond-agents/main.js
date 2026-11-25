@@ -6,7 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, run, shared, setShared, panes, spaces, terminals } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -164,7 +164,7 @@ export default class BondAgents extends View {
         return true;
       });
       // C7: only coding agents are shown as tabs or blocks; dev servers/shells are not.
-      const agentAddrs = liveTerms.filter(isAgentTerminal).map((t) => t.address);
+      const agentAddrs = runAgentAddrs(liveTerms);
       const machine = runMachine(targetRun);
       const space = (spaces() ?? []).find((s) => s.machine === machine) ?? null;
       if (!space) {
@@ -201,7 +201,7 @@ export default class BondAgents extends View {
           } catch {}
         }
       }
-      const init = initTabToClose(space, panes() ?? [], machine, agentAddrs);
+      const init = initTabToClose(space, panes() ?? [], machine, agentAddrs, agentAddrs[0] ?? null);
       if (init) {
         try {
           run("tab.close", { id: init });

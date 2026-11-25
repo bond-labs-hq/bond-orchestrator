@@ -1596,13 +1596,32 @@ describe('bond-agents solo agentes y purga de espejados (plan bond-app-agentes-m
     assert.deepStrictEqual(sections[0].rows.map((r: { repo: string }) => r.repo), ['orquestador', 'api', 'x']);
   });
 
+  it('run de hub: gru es el líder aunque la shell de bond-init sea /t1; tiene pestaña y bond-init se cierra', () => {
+    const M = 'bond-run-h1';
+    const hub = [
+      { address: `${M}/t1`, name: 't1', agent: 'sh' },
+      { address: `${M}/t2`, name: 'gru', agent: 'pi' },
+      { address: `${M}/t3`, name: 'kevin', agent: 'claude-code' },
+    ];
+    assert.deepStrictEqual(agentsModel.runAgentAddrs(hub), [`${M}/t2`, `${M}/t3`], 'la shell sale; gru primero');
+    // gru metido en la pestaña de bond-init junto a la shell: ya no es «sobrante», se le da pestaña.
+    const paneList = [{ tab: 'init', terminal: `${M}/t1` }, { tab: 'init', terminal: `${M}/t2` }];
+    const plan = agentsModel.planTabs({ machine: M, agentAddrs: agentsModel.runAgentAddrs(hub), paneList, canKeep: true });
+    assert.ok(!plan.park.includes(`${M}/t2`), 'gru no se esconde');
+    const space = { machine: M, tabs: [{ id: 'init', name: 'bond-init' }, { id: 'g', name: 'gru' }] };
+    assert.strictEqual(agentsModel.initTabToClose(space, [{ tab: 'init', terminal: `${M}/t1` }, { tab: 'g', terminal: `${M}/t2` }], M, [`${M}/t2`], `${M}/t2`), 'init');
+    // Run de un repo: /t1 sigue siendo el líder (aunque hc lo vea como shell al arrancar).
+    const single = [{ address: 'bond-run-s1/t1', name: 't1', agent: 'sh' }, { address: 'bond-run-s1/t2', name: 'agent-2', agent: 'pi' }];
+    assert.deepStrictEqual(agentsModel.runAgentAddrs(single), ['bond-run-s1/t1', 'bond-run-s1/t2']);
+  });
+
   it('E3 (sustituye C8): main.js reconcilia deseado-contra-real con planTabs, sin autoMirror', () => {
     assert.ok(!agentsMainSrc.includes('autoMirror'), 'sin memoria propia de espejados');
     assert.ok(!agentsMainSrc.includes('bond.agents.mirrored'));
     assert.match(agentsMainSrc, /const canKeep = Boolean\(space\?\.active\);/, 'solo keep con el espacio del run a la vista');
     assert.match(agentsMainSrc, /planTabs\(\{ machine, agentAddrs, paneList, hidden, canKeep \}\)/);
     assert.match(agentsMainSrc, /planPanels\(\{ machine, agentAddrs, paneList, hidden, canKeep \}\)/);
-    assert.match(agentsMainSrc, /initTabToClose\(space, panes\(\) \?\? \[\], machine, agentAddrs\)/, 'cierra la pestaña bond-init si no tiene agentes');
+    assert.match(agentsMainSrc, /initTabToClose\(space, panes\(\) \?\? \[\], machine, agentAddrs, agentAddrs\[0\] \?\? null\)/, 'cierra la pestaña bond-init si no tiene agentes');
     assert.match(agentsMainSrc, /this\.syncHidden\(machine,/, 'olvida ocultos muertos');
   });
 

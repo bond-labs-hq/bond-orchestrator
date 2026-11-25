@@ -95,6 +95,26 @@ export function isAgentTerminal(term) {
   return isCodingAgentProgram(program);
 }
 
+/**
+ * The run's agent terminals for the tab/panel planners. A hub run starts its leader (gru)
+ * as a later terminal, and the board may have opened the run's space before it, making the
+ * plain shell of the "bond-init" tab the machine's /t1: with a terminal named as leader,
+ * a shell is not an agent even at /t1 (it used to take the leader's place and gru, sharing
+ * its tab, was parked as surplus). Without one, /t1 is the leader as always.
+ */
+export function runAgentAddrs(terms) {
+  const list = (terms ?? []).filter(isAgentTerminal);
+  const named = list.some((t) => typeof t === "object" && ["gru", "hub leader", "hub-leader", "leader", "orquestador"].includes(String(t?.name ?? "")));
+  const shell = (t) => typeof t === "object" && !LEADER_NAMES.includes(String(t?.name ?? "")) && !isCodingAgentProgram(t?.agent || t?.program?.key || t?.name);
+  return orderLeaderFirst(list.filter((t) => !(named && shell(t))).map((t) => (typeof t === "string" ? t : t.address)))
+    .sort((a, b) => Number(!isNamedLeader(list, a)) - Number(!isNamedLeader(list, b)));
+}
+
+function isNamedLeader(list, addr) {
+  const t = list.find((x) => typeof x === "object" && x.address === addr);
+  return Boolean(t) && ["gru", "hub leader", "hub-leader", "leader", "orquestador"].includes(String(t.name ?? ""));
+}
+
 /** Team-status row filter (C7): leader rows and rows without a program stay; a row whose
  * detected program (agent.kind) is not a coding agent (e.g. npm in a hub) goes. */
 export function isAgentRow(row) {
@@ -445,14 +465,16 @@ export function panelBuildSteps(build, baseShown = false) {
  * that holds an agent: tab.close ends every terminal in it.
  * `space`: a SpaceInfo; `paneList`: panes() ({tab, terminal}); `agentAddrs`: live agents.
  */
-export function initTabToClose(space, paneList, machine, agentAddrs = []) {
+export function initTabToClose(space, paneList, machine, agentAddrs = [], leader = null) {
   if (!space || !machine || space.machine !== machine) return null;
   const init = (space.tabs ?? []).find((t) => t.name === INIT_TAB);
   if (!init) return null;
   const agents = new Set(agentAddrs ?? []);
   if ((paneList ?? []).some((p) => p.tab === init.id && agents.has(p.terminal))) return null;
   const tabIds = new Set((space.tabs ?? []).filter((t) => t.id !== init.id).map((t) => t.id));
-  const leaderShown = (paneList ?? []).some((p) => tabIds.has(p.tab) && termIndex(p.terminal) === 1 && machineOf(p.terminal) === machine);
+  // The run's leader (gru in a hub run, else /t1) has its own tab: bond-init can go.
+  const isLeader = (addr) => (leader ? addr === leader : termIndex(addr) === 1);
+  const leaderShown = (paneList ?? []).some((p) => tabIds.has(p.tab) && isLeader(p.terminal) && machineOf(p.terminal) === machine);
   return leaderShown ? init.id : null;
 }
 
