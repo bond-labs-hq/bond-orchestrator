@@ -265,6 +265,8 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
       base_branch: 'main',
       target_branch: 'feat/pr-branch',
       source_pr_url: 'https://github.com/org/test-repo/pull/7',
+      // No bondify commit on top: HEAD must be the PR's own commit.
+      bondify: false,
     });
     const run = orchestrator.createRun(ticket.id);
     cleanupRuns.push(run.id);
