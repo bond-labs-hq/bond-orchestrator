@@ -62,6 +62,12 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
     await execFileAsync('git', ['-C', workDir, 'checkout', '-b', 'feat/existing-branch']);
     await execFileAsync('git', ['-C', workDir, 'push', 'origin', 'feat/existing-branch']);
 
+    // Create a PR branch on origin with its own commit (ahead of main)
+    await execFileAsync('git', ['-C', workDir, 'checkout', 'main']);
+    await execFileAsync('git', ['-C', workDir, 'checkout', '-b', 'feat/pr-branch']);
+    await execFileAsync('git', ['-C', workDir, 'commit', '--allow-empty', '-m', 'pr branch commit']);
+    await execFileAsync('git', ['-C', workDir, 'push', 'origin', 'feat/pr-branch']);
+
     // Ensure permissions allow reading by unprivileged runner
     await execFileAsync('chmod', ['-R', '777', bareDir]);
 
@@ -247,6 +253,48 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
       'origin/develop',
     ]);
     assert.strictEqual(headCommit.stdout.trim(), developCommit.stdout.trim());
+
+    await orchestrator.cancelRun(run.id);
+  });
+
+  it('checks out origin/<target_branch> (with PR commits) when source_pr_url is set (P2, D4)', async () => {
+    const ticket = ticketRepo.create({
+      id: 'gh-org-test-repo-pr-7',
+      title: 'PR branch checkout',
+      repo_url: repoUrl,
+      base_branch: 'main',
+      target_branch: 'feat/pr-branch',
+      source_pr_url: 'https://github.com/org/test-repo/pull/7',
+    });
+    const run = orchestrator.createRun(ticket.id);
+    cleanupRuns.push(run.id);
+
+    const startedRun = await orchestrator.startRunForTest(run.id, {
+      githubToken: dummyToken,
+      extraMounts: [`${bareDir}:/workspace/bare.git:ro`],
+      gitInsteadOf: { [repoUrl]: '/workspace/bare.git' },
+    });
+
+    assert.strictEqual(startedRun.state, 'running');
+    const containerName = startedRun.container_name!;
+    assert.ok(containerName);
+
+    const branchRes = await dockerClient.exec(containerName, [
+      'git', '-C', '/workspace/repo', 'branch', '--show-current',
+    ]);
+    assert.strictEqual(branchRes.stdout.trim(), 'feat/pr-branch');
+
+    const headCommit = await dockerClient.exec(containerName, [
+      'git', '-C', '/workspace/repo', 'rev-parse', 'HEAD',
+    ]);
+    const prCommit = await dockerClient.exec(containerName, [
+      'git', '-C', '/workspace/repo', 'rev-parse', 'origin/feat/pr-branch',
+    ]);
+    const mainCommit = await dockerClient.exec(containerName, [
+      'git', '-C', '/workspace/repo', 'rev-parse', 'origin/main',
+    ]);
+    assert.strictEqual(headCommit.stdout.trim(), prCommit.stdout.trim());
+    assert.notStrictEqual(headCommit.stdout.trim(), mainCommit.stdout.trim());
 
     await orchestrator.cancelRun(run.id);
   });

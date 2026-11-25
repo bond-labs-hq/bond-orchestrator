@@ -144,7 +144,7 @@ export const COMMIT_SCRIPT = [
 ].join('\n');
 
 /** Exit codes of PUSH_SCRIPT the orchestrator maps to a run outcome. */
-export const PUSH_EXIT = { mismatch: 6, nothingToDeliver: 7, workflows: 8 } as const;
+export const PUSH_EXIT = { mismatch: 6, nothingToDeliver: 7, workflows: 8, nonFastForward: 9 } as const;
 
 /**
  * Runs as root with the token as the first line of stdin. Args: repo URL, branch, bundle,
@@ -185,6 +185,17 @@ export const PUSH_SCRIPT = [
   'wf=$( { git -C "$d/r.git" diff --name-only "refs/heads/_bond_base...refs/heads/$branch" -- .github/workflows;',
   '        git -C "$d/r.git" diff --name-only "refs/heads/_bond_base" "refs/heads/$branch" -- .github/workflows; } | sort -u)',
   `if [ -n "$wf" ]; then echo "runner-push: the branch changes .github/workflows: $(printf '%s' "$wf" | tr '\\n' ' ')"; exit ${'${PUSH_EXIT_WORKFLOWS}'}; fi`,
+  // P2 (D4): if the target branch already exists on origin, fetch it and require fast-forward (never force).
+  'ls_rc=0',
+  'ls_out="$(g ls-remote --exit-code --heads "$url" "refs/heads/$branch" 2>&1)" || ls_rc=$?',
+  'if [ "$ls_rc" -eq 0 ]; then',
+  '  out="$(g fetch -q --no-tags "$url" "refs/heads/$branch:refs/heads/_bond_remote" 2>&1)" || { printf \'%s\\n\' "$out" | mask >&2; echo "runner-push: cannot fetch remote branch $branch" >&2; exit 5; }',
+  '  if ! git -C "$d/r.git" merge-base --is-ancestor "refs/heads/_bond_remote" "refs/heads/$branch"; then',
+  `    echo "runner-push: remote branch $branch advanced (not fast-forward); bundle kept at $bundle" >&2; exit ${'${PUSH_EXIT_NON_FF}'};`,
+  '  fi',
+  'elif [ "$ls_rc" -ne 2 ]; then',
+  '  printf \'%s\\n\' "$ls_out" | mask >&2; echo "runner-push: cannot check remote branch $branch" >&2; exit 5;',
+  'fi',
   'out="$(g push --porcelain "$url" "refs/heads/$branch:refs/heads/$branch" 2>&1)"',
   'rc=$?',
   'printf \'%s\\n\' "$out" | mask',
@@ -195,7 +206,8 @@ export const PUSH_SCRIPT = [
   .join('\n')
   .replace('${PUSH_EXIT_MISMATCH}', String(PUSH_EXIT.mismatch))
   .replace('${PUSH_EXIT_NOTHING}', String(PUSH_EXIT.nothingToDeliver))
-  .replace('${PUSH_EXIT_WORKFLOWS}', String(PUSH_EXIT.workflows));
+  .replace('${PUSH_EXIT_WORKFLOWS}', String(PUSH_EXIT.workflows))
+  .replace('${PUSH_EXIT_NON_FF}', String(PUSH_EXIT.nonFastForward));
 
 /** The pull request's body: the ticket summary, the run and its verification. */
 export function pullRequestBody(ticket: Ticket, run: Run, verification: string[], target?: { base: string; others: string[] }): string {
