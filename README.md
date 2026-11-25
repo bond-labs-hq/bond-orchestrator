@@ -388,6 +388,19 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
   `{"herdr": "v<versión>", "herdr_sha256": "<sha256>"}`; versión y checksum van juntos.
 - herdr-app y hc están en 0.1.x: tras cada actualización, `npm run app:install -- --check`.
 
+### Instalación oficial de `herdr-app` y `hc`
+
+`https://herdr.dev/install.sh` instala únicamente el binario `herdr` (en `$HOME/.local/bin`). `herdr-app` y `hc` (`herdr-core`) se distribuyen mediante manifiestos JSON públicos con `url` y `sha256` por plataforma:
+
+- **`herdr-app`** — Manifiesto: `https://releases.herdr.dev/app/latest.json`
+  - Formato: `{ version, core_min, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `windows-x86_64`; todos `.tar.gz`).
+  - Contenido del archivo: directorio `herdr-app/` con el binario `herdr-app` (más `herdr-app.svg`, `LICENSE`, `THIRD-PARTY-NOTICES`).
+  - Ubicación estándar: extraer en `~/.local/share/herdr-app/` y enlazar `~/.local/bin/herdr-app -> ~/.local/share/herdr-app/herdr-app` (o colocar `herdr-app` en un directorio del `PATH`).
+- **`hc` (`herdr-core`)** — Manifiesto: `https://releases.herdr.dev/core/latest.json` (y `https://releases.herdr.dev/core/<versión>/manifest.json`)
+  - Formato: `{ version, generation, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64` en `.tar.gz`, y `windows-x86_64` en `.zip`).
+  - Contenido del archivo: binario `herdr-core` (más `LICENSE`, `THIRD-PARTY-NOTICES`).
+  - Ubicación estándar: binario `herdr-core` en `~/.local/bin/herdr-core` con enlace simbólico `hc -> herdr-core` (en contenedor: `/usr/local/bin/herdr-core` y `/usr/local/bin/hc`).
+
 ## Arrancar y CLI bond-app
 
 `bond-app` se distribuye como paquete npm público (`@jmanuelcorral/bond-app`) con el binario `bond-app`. Se puede instalar directamente desde npm, desde el repo o empaquetarlo localmente:
@@ -425,8 +438,18 @@ Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. No debe
 - `bond-app status [opciones]` — Consulta el estado del orquestador y la integración con herdr-app.
   - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--json`.
   - Código de salida: 0 si el orquestador está corriendo (o si se invoca con `--json`), 1 si está parado.
+- `bond-app doctor [opciones]` — Diagnostica requisitos sin modificar nada (Node, Docker, `herdr-app`, `hc`, `bond`, `gh` opcional, layout/mods/temas, directorio de datos y token, orquestador e imagen runner) con el arreglo exacto por plataforma (`linux`, `macos`, `windows`).
+  - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`, `--json`.
+  - Código de salida: 0 si no falla ninguna comprobación imprescindible, 1 en caso contrario.
 - `bond-app --version` (`-v`, `version`) — Muestra la versión (`0.1.2`).
 - `bond-app --help` (`-h`, `help`) — Muestra la ayuda de uso.
+
+### Canal `bond-app pr` por `docker exec` + FIFO y modelo de amenazas
+
+Dentro del contenedor de cada run, `bond-app pr` dispara la entrega del propio run sin abrir puertos ni depender de que el contenedor alcance al anfitrión por red (funciona igual con cortafuegos activos en Linux como `ufw` y con Docker Desktop en macOS/Windows):
+
+- **Sin red ni montajes del anfitrión:** el servidor principal de la API sigue escuchando solo en loopback (D13) y no se monta ningún socket Unix del anfitrión en el contenedor. Por cada run vivo, el orquestador mantiene un `docker exec` de larga duración (como `root`) que crea y lee el FIFO `/var/run/bond-app/pr.fifo` (`0600`, propietario `runner`).
+- **Autorización por run:** el orquestador genera un token aleatorio de 256 bits por run, lo inyecta por `stdin` de `docker exec` en `/var/run/bond-app/pr.env` (`0600`, propietario `runner`, nunca en `argv`, `env` de `docker run` ni en la imagen) y lo valida con `timingSafeEqual` al leer `<token> <reqId>` del FIFO. Ese token solo autoriza `deliverRun(runId)` para ese run concreto; el orquestador devuelve el resultado en `/var/run/bond-app/pr-<reqId>.json` por `stdin` de `docker exec` (`0600`, propietario `runner`).
 
 ### Arranque desde bond (`bond app`)
 

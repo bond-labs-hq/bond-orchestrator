@@ -18,6 +18,7 @@ import { bootstrap } from './index.ts';
 import type { ServerHooks } from './server/app.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
 import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
+import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -472,6 +473,66 @@ export async function handleStatus(args: string[]): Promise<number> {
   return res.running ? 0 : 1;
 }
 
+export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<number> {
+  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let host = process.env.BOND_APP_HOST || '127.0.0.1';
+  let dataDir = process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
+  let home = process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
+  let runnerImage: string | undefined = undefined;
+  let json = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--port requires a value');
+      port = parseInt(v, 10);
+    } else if (arg === '--host') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--host requires a value');
+      host = v;
+    } else if (arg === '--data-dir') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--data-dir requires a value');
+      dataDir = path.resolve(v);
+    } else if (arg === '--home') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--home requires a value');
+      home = path.resolve(v);
+    } else if (arg === '--image') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--image requires a value');
+      runnerImage = v;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '-h' || arg === '--help') {
+      printDoctorHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for doctor`);
+    }
+  }
+
+  const report: DoctorReport = await runDoctor({ port, host, dataDir, home, runnerImage, deps });
+
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+    return report.ok ? 0 : 1;
+  }
+
+  console.log(`bond-app doctor (${report.platform})`);
+  for (const c of report.checks) {
+    const icon = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✗';
+    console.log(`  ${icon} ${c.name}: ${c.detail}`);
+    if (c.fix) {
+      console.log(`    fix: ${c.fix}`);
+    }
+  }
+  console.log(`Summary: ${report.summary.ok} ok, ${report.summary.warn} warn, ${report.summary.fail} fail`);
+
+  return report.ok ? 0 : 1;
+}
+
 export function printHelp(): void {
   console.log(`Usage: bond-app <command> [options]
 
@@ -480,6 +541,7 @@ Commands:
   install   Install bond layout, mods and themes into herdr-app
   open      Open herdr-app and switch to the bond layout
   status    Check the status of the orchestrator and herdr-app integration
+  doctor    Diagnose requirements, binaries, mods, data dir, orchestrator and image
 
 Options:
   -v, --version  Show version number
@@ -546,6 +608,23 @@ Options:
 `);
 }
 
+function printDoctorHelp(): void {
+  console.log(`Usage: bond-app doctor [options]
+
+Diagnose environment requirements without modifying anything.
+Exits 0 if no essential check fails, 1 otherwise.
+
+Options:
+  --port <port>      Orchestrator port to query (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Orchestrator host to query (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --image <name>     Runner image name (default: bond-app-runner:p5 or $RUNNER_IMAGE)
+  --json             Output report in JSON format
+  -h, --help         Show this help
+`);
+}
+
 export async function runCli(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
@@ -566,6 +645,8 @@ export async function runCli(argv: string[]): Promise<number> {
       return await handleOpen(rest);
     case 'status':
       return await handleStatus(rest);
+    case 'doctor':
+      return await handleDoctor(rest);
     default:
       console.error(`bond-app: unknown command '${cmd}'\n`);
       printHelp();

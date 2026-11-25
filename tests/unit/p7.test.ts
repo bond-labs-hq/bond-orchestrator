@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { PassThrough } from 'node:stream';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
 import { RunRepository } from '../../src/db/run-repo.ts';
@@ -24,6 +25,14 @@ const HEAD_SHA = 'd'.repeat(40);
 class P7Docker extends DockerClient {
   execCalls: Array<{ command: string[]; user?: string }> = [];
   stdinCalls: Array<{ command: string[]; input: string; user?: string }> = [];
+  execStreamCalls: Array<{
+    container: string;
+    command: string[];
+    user?: string;
+    stdout: PassThrough;
+    stderr: PassThrough;
+    killed: boolean;
+  }> = [];
   filesWritten: Map<string, string> = new Map();
   lastStartOptions?: ContainerStartOptions;
 
@@ -60,6 +69,27 @@ class P7Docker extends DockerClient {
   override async injectStdin(_c: string, command: string[], input: string, user?: string) {
     this.stdinCalls.push({ command, input, user });
     return { stdout: '', stderr: '', exitCode: 0 };
+  }
+  override execStream(container: string, command: string[], user?: string) {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const entry = { container, command, user, stdout, stderr, killed: false };
+    this.execStreamCalls.push(entry);
+    let resolveDone!: (code: number | null) => void;
+    const done = new Promise<number | null>((r) => {
+      resolveDone = r;
+    });
+    return {
+      stdout,
+      stderr,
+      done,
+      kill: () => {
+        entry.killed = true;
+        stdout.end();
+        stderr.end();
+        resolveDone(0);
+      },
+    };
   }
 }
 
@@ -224,13 +254,24 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     const updatedTicket = ticketRepo.get(ticket.id)!;
     assert.strictEqual(updatedTicket.story, 'User authentication bug\n\nWhen logging in with oauth, session expires.');
 
-    // Check that bond-app socket was created and mounted in container
-    assert.ok(docker.lastStartOptions?.extraMounts?.some((b) => b.includes('/var/run/bond-app')));
+    // Check that bond-app PR channel config, long-lived FIFO execStream, and script were installed (no unix socket mount)
+    assert.ok(!docker.lastStartOptions?.extraMounts?.some((b) => b.includes('/var/run/bond-app')));
+
+    const prEnvCall = docker.stdinCalls.find((c) => c.command[2]?.includes('/var/run/bond-app/pr.env'));
+    assert.ok(prEnvCall, 'pr.env must be injected via stdin');
+    assert.ok(prEnvCall.command[2]?.includes('chmod 0600 /var/run/bond-app/pr.env'));
+    assert.ok(!prEnvCall.input.includes('BOND_APP_PR_URL'), 'pr.env must not include any URL');
+    assert.match(prEnvCall.input, /^BOND_APP_PR_TOKEN=[a-f0-9]{64}\n$/);
+
+    assert.strictEqual(docker.execStreamCalls.length, 1, 'long-lived FIFO execStream must be started');
+    assert.strictEqual(docker.execStreamCalls[0].user, 'root');
+    assert.ok(docker.execStreamCalls[0].command[2]?.includes('mkfifo -m 0600 "$FIFO"'));
 
     // Check that /usr/local/bin/bond-app was written to container via injectStdin
     const scriptCall = docker.stdinCalls.find((c) => c.command[2]?.includes('/usr/local/bin/bond-app'));
     assert.ok(scriptCall);
-    assert.ok(scriptCall.input.includes('/var/run/bond-app/bond-app.sock'));
+    assert.ok(scriptCall.input.includes('/var/run/bond-app/pr.fifo'));
+    assert.ok(scriptCall.input.includes('/var/run/bond-app/pr.env'));
     assert.ok(scriptCall.input.includes('bond-app pr takes no parameters'));
 
     // Check that ticket.story is included in agent command
@@ -618,7 +659,7 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
   });
 
   it('MEDIUM-3 & L-1: socket server recreation, reregistration of waiting/finished runs, and network preview name', async () => {
-    const { orchestrator, ticketRepo, runRepo, hc } = setup();
+    const { orchestrator, ticketRepo, runRepo, hc, docker } = setup();
     const ticket = ticketRepo.create({ title: 'Reconciliation ticket', repo_url: 'https://github.com/o/r' });
     const run = orchestrator.createRun(ticket.id);
     await orchestrator.startRunForTest(run.id, { skipClone: true });
@@ -634,9 +675,37 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     const reregistered = await orchestrator.reregisterLostMachines();
     assert.ok(reregistered.includes(run.id), 'finished run machine was reregistered in hc');
 
-    // MEDIUM-3: ensureRunSocketServer recreates unix socket
-    const socketDir = orchestrator.ensureRunSocketServer(run.id);
-    assert.ok(fs.existsSync(path.join(socketDir, 'bond-app.sock')));
+    // MEDIUM-3 / D6-rev: ensureRunPrWatcher recreates FIFO watcher, rejects bad token, delivers on valid token, and kills on teardown
+    const watcherBefore = docker.execStreamCalls[0];
+    assert.ok(watcherBefore);
+    // Simulate orchestrator restart by stopping watchers and calling ensureRunPrWatcher again
+    await orchestrator.stop();
+    assert.strictEqual(watcherBefore.killed, true);
+
+    const { token } = await orchestrator.ensureRunPrWatcher(run.id, runRepo.get(run.id)!.container_name!);
+    assert.match(token, /^[a-f0-9]{64}$/);
+    const watcher = docker.execStreamCalls[1];
+    assert.ok(watcher);
+
+    const prevStdinCount = docker.stdinCalls.length;
+    // Wrong token must be ignored (no result written)
+    watcher.stdout.write(`wrong-token req-bad\n`);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(docker.stdinCalls.length, prevStdinCount);
+
+    // Valid token triggers deliverRun and writes /var/run/bond-app/pr-<reqId>.json via stdin (0600, runner)
+    watcher.stdout.write(`${token} req-123\n`);
+    await new Promise((r) => setTimeout(r, 50));
+    const resCall = docker.stdinCalls.slice(prevStdinCount).find((c) => c.command[2]?.includes('/var/run/bond-app/pr-req-123.json'));
+    assert.ok(resCall, 'deliverRun result must be written via injectStdin');
+    assert.ok(resCall.command[2]?.includes('chmod 0600'));
+    assert.ok(resCall.command[2]?.includes('chown runner:runner'));
+    const parsed = JSON.parse(resCall.input);
+    assert.strictEqual(parsed.ok, true);
+    assert.strictEqual(parsed.pr_url, 'https://github.com/o/r/pull/42');
+
+    await orchestrator.teardownRunResources(run.id);
+    assert.strictEqual(watcher.killed, true);
   });
 
   it('criterion 8: getRunTeamStatus and GET /api/v1/runs/:id/team-status', async () => {

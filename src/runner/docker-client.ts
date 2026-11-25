@@ -48,6 +48,13 @@ export interface DockerNetworkSummary {
   instanceId?: string;
 }
 
+export interface ExecStreamHandle {
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+  kill: () => void;
+  done: Promise<number | null>;
+}
+
 export class DockerClient {
   async createNetwork(runId: string, instanceId?: string): Promise<string> {
     const networkName = `bond-net-${runId}`;
@@ -344,6 +351,33 @@ export class DockerClient {
         exitCode: e.code || 1,
       };
     }
+  }
+
+  execStream(containerName: string, command: string[], user?: string): ExecStreamHandle {
+    const args = ['exec'];
+    if (user) {
+      args.push('-u', user);
+    }
+    args.push(containerName, ...command);
+
+    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const done = new Promise<number | null>((resolve) => {
+      child.on('close', (code) => resolve(code));
+      child.on('error', () => resolve(null));
+    });
+    const kill = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    };
+    return {
+      stdout: child.stdout,
+      stderr: child.stderr,
+      kill,
+      done,
+    };
   }
 
   async stopAndRemoveContainer(containerName: string, networkName?: string): Promise<number> {

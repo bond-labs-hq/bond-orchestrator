@@ -31,6 +31,7 @@ describe('DockerClient container run arguments and Dockerfile environment (P3)',
     assert.ok(args.includes('bond-app-instance=inst-789'));
     assert.ok(args.includes('--network'));
     assert.ok(args.includes('bond-net-run-123'));
+    assert.ok(!args.includes('--add-host'));
     assert.ok(args.includes('--init'));
 
     // Check env flags
