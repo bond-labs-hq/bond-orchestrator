@@ -11,6 +11,20 @@ import { RunRepository } from '../../src/db/run-repo.ts';
 import { EventRepository } from '../../src/db/event-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
 import { DockerClient } from '../../src/runner/docker-client.ts';
+
+/**
+ * A DockerClient that never reaches Docker: these tests stop a run at its container start
+ * (the issue is fetched before), and a real client left one run container (and its network)
+ * behind on every `npm test` until the host ran out of subnets.
+ */
+function offlineDocker(): DockerClient {
+  return new Proxy(new DockerClient(), {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? () => Promise.reject(new Error('docker is not available in unit tests')) : value;
+    },
+  });
+}
 import { loadConfig } from '../../src/config.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { createServer } from '../../src/server/app.ts';
@@ -215,7 +229,7 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
         new RunRepository(db),
         settingsRepo,
         new EventBus(new EventRepository(db)),
-        new DockerClient(),
+        offlineDocker(),
         config,
         undefined,
         undefined,
@@ -421,7 +435,7 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
         new RunRepository(db),
         settingsRepo,
         new EventBus(new EventRepository(db)),
-        new DockerClient(),
+        offlineDocker(),
         config
       );
 
@@ -492,7 +506,7 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
         runRepo,
         settingsRepo,
         eventBus,
-        new DockerClient(),
+        offlineDocker(),
         config,
         undefined,
         undefined,
@@ -539,7 +553,7 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
         runRepo,
         settingsRepo,
         eventBus,
-        new DockerClient(),
+        offlineDocker(),
         config
       );
 
@@ -571,7 +585,7 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
         runRepo,
         settingsRepo,
         eventBus,
-        new DockerClient(),
+        offlineDocker(),
         config
       );
 
@@ -610,7 +624,7 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
         runRepo,
         settingsRepo,
         eventBus,
-        new DockerClient(),
+        offlineDocker(),
         config,
         undefined,
         undefined,
