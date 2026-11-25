@@ -829,6 +829,9 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(prList.includes('pr-list') && prList.includes('Arreglar login') && prList.includes('#42'));
     assert.ok(prList.includes('"GitHub"') && prList.includes('"Azure"'));
     assert.ok(prList.includes('fork, solo lectura'), 'PR de fork deshabilitada con motivo');
+    // Filtros de la búsqueda: dónde (Todas · GitHub · Azure) y de quién (Todas · Asignadas a mí · Mías).
+    for (const id of ['prh-todas', 'prh-github', 'prh-azure', 'prm-todas', 'prm-assigned', 'prm-author']) assert.ok(prList.includes(id), id);
+    assert.ok(prList.includes('Asignadas a mí') && prList.includes('"Mías"'));
     assert.ok(prList.includes('Elige primero una PR o pega su URL arriba'), 'Dónde espera la PR');
 
     // 3. PR elegida: rellena Qué (título/historia editables), fija Dónde (sin buscador ni base editable) y resumen «PR #n · rama X → base».

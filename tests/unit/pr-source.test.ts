@@ -107,6 +107,55 @@ describe('Tickets desde una PR o rama (plan bond-app-ticket-desde-pr P1)', () =>
     assert.ok(calls.every((k) => k.headers.Authorization === `Bearer ${GH}`));
   });
 
+  it('filtros de la búsqueda: host (GitHub/Azure) y de quién (asignadas a mí, mías)', async () => {
+    const h = harness();
+    try {
+      h.settingsRepo.setGitHubCredential(GH, 'ana');
+      h.settingsRepo.setAzureDevOpsCredential('https://dev.azure.com/acme', PAT, 'Ana', true);
+      const gh: Call[] = [];
+      h.orch.github = new GitHubClient(fakeFetch((c) => {
+        const q = new URL(c.url).searchParams.get('q') ?? '';
+        const n = q.includes('review-requested') ? 7 : q.includes('assignee') ? 8 : 9;
+        return { status: 200, json: { items: [{ html_url: `https://github.com/octo/api/pull/${n}`, title: `PR ${n}`, updated_at: `2026-11-2${n - 6}T00:00:00Z` },
+          ...(n === 8 ? [{ html_url: 'https://github.com/octo/api/pull/7', title: 'PR 7 (también asignada)', updated_at: '2026-11-21T00:00:00Z' }] : [])] } };
+      }, gh));
+      const az: Call[] = [];
+      h.orch.azure = new AzureDevOpsClient(fakeFetch((c) => {
+        if (c.url.includes('/connectionData')) return { status: 200, json: { authenticatedUser: { id: 'me-123', providerDisplayName: 'Ana' } } };
+        if (c.url.includes('/_apis/git/repositories?')) return { status: 200, json: { value: [{ name: 'api', project: { name: 'P' } }] } };
+        if (c.url.includes('/pullrequests?')) return { status: 200, json: { value: [{ pullRequestId: 17, title: 'Azure PR', creationDate: '2026-11-20T00:00:00Z', repository: { name: 'api', project: { name: 'P' } } }] } };
+        return { status: 404 };
+      }, az));
+      const qs = () => gh.map((c) => new URL(c.url).searchParams.get('q'));
+
+      const onlyGh = await h.orch.searchPullRequests('', undefined, { host: 'github', mine: 'assigned' });
+      assert.deepStrictEqual(onlyGh.items.map((i) => i.number), [8, 7], 'revisor + asignado, sin duplicar, más recientes primero');
+      assert.deepStrictEqual(qs().sort(), ['is:pr is:open assignee:@me', 'is:pr is:open review-requested:@me']);
+      assert.strictEqual(az.length, 0, 'host GitHub: Azure no se consulta');
+
+      gh.length = 0;
+      await h.orch.searchPullRequests('login', undefined, { host: 'github', mine: 'author' });
+      assert.deepStrictEqual(qs(), ['is:pr is:open author:@me login']);
+
+      const onlyAz = await h.orch.searchPullRequests('', undefined, { host: 'azure', mine: 'author' });
+      assert.deepStrictEqual(onlyAz.items.map((i) => [i.host, i.number]), [['azure', 17]]);
+      assert.ok(az.some((c) => c.url.includes('searchCriteria.creatorId=me-123')), 'mías = creador');
+      az.length = 0;
+      await h.orch.searchPullRequests('', undefined, { host: 'azure', mine: 'assigned' });
+      assert.ok(az.some((c) => c.url.includes('searchCriteria.reviewerId=me-123')), 'asignadas = revisor');
+      assert.ok(!az.some((c) => c.url.includes('/connectionData')), 'el id del usuario queda en caché');
+
+      gh.length = 0; az.length = 0;
+      const all = await h.orch.searchPullRequests('', undefined, {});
+      assert.deepStrictEqual(all.items.map((i) => i.host).sort(), ['azure', 'github']);
+      assert.deepStrictEqual(qs(), ['is:pr is:open involves:@me']);
+      assert.ok(!az.some((c) => /creatorId|reviewerId/.test(c.url)), 'sin filtro de quién en Azure');
+    } finally {
+      await h.orch.stop();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('cliente de Azure: PR (estado, fork), PRs activas de repo o proyecto, PR por rama, rama por defecto y hub', async () => {
     const repo = 'https://dev.azure.com/acme/P/_git/api';
     const calls: Call[] = [];

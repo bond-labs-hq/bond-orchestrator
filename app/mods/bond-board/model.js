@@ -715,10 +715,13 @@ export function parsePrSearchInput(raw) {
 }
 
 /** P3: search open pull requests in GitHub and Azure DevOps. */
-export async function searchPullRequests(api, { q = "", repo = "" } = {}) {
+export async function searchPullRequests(api, { q = "", repo = "", host = "", mine = "" } = {}) {
   const params = new URLSearchParams();
   if (q) params.set("q", q);
   if (repo) params.set("repo", repo);
+  // Filtros del alta: host «github» | «azure»; de quién «assigned» (asignadas a mí) | «author» (mías).
+  if (host === "github" || host === "azure") params.set("host", host);
+  if (mine === "assigned" || mine === "author") params.set("mine", mine);
   const qs = params.toString();
   return api(`/prs/search${qs ? `?${qs}` : ""}`);
 }

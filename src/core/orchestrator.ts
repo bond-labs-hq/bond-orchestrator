@@ -744,7 +744,17 @@ export class Orchestrator {
    * (an Azure URL) or of every project of the organization (at most 10). `q` filters by
    * words. Each host reports its own error; the other still answers.
    */
-  async searchPullRequests(q: string, repo?: string): Promise<{ items: PullRequestHit[]; errors: Record<string, string> }> {
+  /** The Azure DevOps user id of the PAT (cached per organization): «mías» / «asignadas a mí». */
+  private azureMeCache: { org: string; id: string } | null = null;
+  private async azureMe(pat: string, orgUrl: string): Promise<string> {
+    if (this.azureMeCache?.org === orgUrl) return this.azureMeCache.id;
+    const me = await this.azure.whoAmI(pat, orgUrl);
+    if (!me.id) throw new AzureDevOpsApiError('Azure DevOps no devuelve el id del usuario del PAT', 502);
+    this.azureMeCache = { org: orgUrl, id: me.id };
+    return me.id;
+  }
+
+  async searchPullRequests(q: string, repo?: string, filters: { host?: 'github' | 'azure'; mine?: 'assigned' | 'author' } = {}): Promise<{ items: PullRequestHit[]; errors: Record<string, string> }> {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     const matches = (text: string) => words.every((w) => text.toLowerCase().includes(w));
     const items: PullRequestHit[] = [];
@@ -752,13 +762,14 @@ export class Orchestrator {
     const repoArg = String(repo ?? '').trim();
     const ghRepo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repoArg) ?? /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(repoArg);
     const azRepo = parseAzureRepoUrl(repoArg);
-    const wantGitHub = !repoArg || Boolean(ghRepo);
-    const wantAzure = !repoArg || Boolean(azRepo);
+    // Filtro de host (alta «Desde una PR»): solo GitHub o solo Azure.
+    const wantGitHub = (!repoArg || Boolean(ghRepo)) && filters.host !== 'azure';
+    const wantAzure = (!repoArg || Boolean(azRepo)) && filters.host !== 'github';
 
     const gh = this.settingsRepo.getGitHubToken();
     if (wantGitHub && gh) {
       try {
-        for (const p of await this.github.searchPullRequests(gh, q, ghRepo ? { owner: ghRepo[1], repo: ghRepo[2] } : undefined)) {
+        for (const p of await this.github.searchPullRequests(gh, q, ghRepo ? { owner: ghRepo[1], repo: ghRepo[2] } : undefined, filters.mine)) {
           items.push({ url: p.url, host: 'github', number: p.number, title: p.title, repo_label: `${p.owner}/${p.repo}`,
             ...(p.author ? { author: p.author } : {}), ...(p.updated_at ? { updated_at: p.updated_at } : {}), draft: p.draft });
         }
@@ -773,14 +784,17 @@ export class Orchestrator {
     if (wantAzure && az && (!azRepo || azRepo.orgUrl.toLowerCase() === az.org_url.toLowerCase())) {
       try {
         let rows: Awaited<ReturnType<AzureDevOpsClient['listActivePullRequests']>> = [];
+        // «Mías» = las que creó el usuario del PAT; «asignadas a mí» = en las que es revisor.
+        const me = filters.mine ? await this.azureMe(az.pat, az.org_url) : null;
+        const who = filters.mine === 'author' ? { creatorId: me! } : filters.mine === 'assigned' ? { reviewerId: me! } : {};
         if (azRepo) {
-          rows = await this.azure.listActivePullRequests(az.pat, az.org_url, { repoUrl: azureRepoUrl(azRepo) });
+          rows = await this.azure.listActivePullRequests(az.pat, az.org_url, { repoUrl: azureRepoUrl(azRepo), ...who });
         } else {
           if (!this.azureReposCache || this.azureReposCache.org !== az.org_url || Date.now() - this.azureReposCache.at > 5 * 60_000) {
             this.azureReposCache = { org: az.org_url, at: Date.now(), repos: await this.azure.listRepositories(az.pat, az.org_url) };
           }
           const projects = [...new Set(this.azureReposCache.repos.map((r) => r.project))].slice(0, 10);
-          for (const lists of await Promise.all(projects.map((p) => this.azure.listActivePullRequests(az.pat, az.org_url, { project: encodeURIComponent(p) })))) {
+          for (const lists of await Promise.all(projects.map((p) => this.azure.listActivePullRequests(az.pat, az.org_url, { project: encodeURIComponent(p), ...who })))) {
             rows.push(...lists);
           }
         }

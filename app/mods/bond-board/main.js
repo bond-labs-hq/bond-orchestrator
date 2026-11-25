@@ -191,6 +191,9 @@ export default class BondBoard extends View {
       this.prSearching = false;
       this.prSearchErrors = {};
       this.prSearchFor = null;
+      // Filtros de la búsqueda de PRs: host (todas | github | azure) y de quién (todas | assigned | author).
+      this.prHost = "todas";
+      this.prMine = "todas";
       this.prResolving = false;
       this.prResolvingUrl = null;
       this.prResolveError = null;
@@ -1597,14 +1600,16 @@ export default class BondBoard extends View {
 
   /** P3: search open PRs in GitHub and Azure DevOps. */
   searchPrs(cx, q, repo = "") {
-    const key = `${repo}\0${q}`;
+    const host = this.prHost === "todas" ? "" : this.prHost;
+    const mine = this.prMine === "todas" ? "" : this.prMine;
+    const key = `${repo}\0${q}\0${host}\0${mine}`;
     this.prSearchFor = key;
     this.prSearching = true;
     this.prResolveError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await searchPullRequests(api, { q, repo });
+        const res = await searchPullRequests(api, { q, repo, host, mine });
         if (this.prSearchFor !== key) return;
         this.prResults = Array.isArray(res?.items) ? res.items : [];
         this.prSearchErrors = res?.errors ?? {};
@@ -1623,7 +1628,7 @@ export default class BondBoard extends View {
     cx.notify();
     if (/^https?:\/\//.test(raw)) return;
     const { q, repo } = parsePrSearchInput(raw);
-    const key = `${repo}\0${q}`;
+    const key = `${repo}\0${q}\0${this.prHost === "todas" ? "" : this.prHost}\0${this.prMine === "todas" ? "" : this.prMine}`;
     if (key === this.prSearchFor) return;
     cx.spawn(async (cx) => {
       await cx.sleep(350);
@@ -1783,6 +1788,18 @@ export default class BondBoard extends View {
         rows.push(h_flex().gap(6).items_center()
           .child(div().flex_1().child(Input.new(this.prQuery).h(28).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
           .when(looksUrl, (el) => el.child(this.button("pr-use-url", this.prResolving ? "Resolviendo…" : "Usar URL", "plain", (cx) => this.resolvePr(q, cx)))));
+        // Filtros: dónde (GitHub / Azure) y de quién (asignadas a mí / mías). Cambiarlos repite la búsqueda.
+        const refilter = (cx) => {
+          if (looksUrl) return;
+          const { q: words, repo } = parsePrSearchInput(q);
+          this.searchPrs(cx, words, repo);
+        };
+        const hostChip = (id, label) => this.choice(`prh-${id}`, label, this.prHost === id, (cx) => { if (this.prHost === id) return; this.prHost = id; refilter(cx); });
+        const mineChip = (id, label) => this.choice(`prm-${id}`, label, this.prMine === id, (cx) => { if (this.prMine === id) return; this.prMine = id; refilter(cx); });
+        rows.push(h_flex().gap(12).items_center().flex_wrap()
+          .child(h_flex().gap(4).child(hostChip("todas", "Todas")).child(hostChip("github", "GitHub")).child(hostChip("azure", "Azure")))
+          .child(div().w(1).h(16).bg(t.border))
+          .child(h_flex().gap(4).child(mineChip("todas", "Todas")).child(mineChip("assigned", "Asignadas a mí")).child(mineChip("author", "Mías"))));
         rows.push(v_flex().id("pr-list").max_h(150).overflow_y_scrollbar().gap(1)
           .when(loading, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(this.prResolving ? "Resolviendo URL…" : "Buscando PRs…")))
           .when(Boolean(this.prResolveError), (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.blocked).child(this.prResolveError)))

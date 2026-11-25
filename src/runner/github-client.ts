@@ -336,10 +336,28 @@ export class GitHubClient {
    * reviewer, mentioned) or, with `repo` (`owner/repo`), all open ones of that repo —
    * narrowed by `q` (GitHub's search over title and body). Most recently updated first.
    */
-  async searchPullRequests(token: string, q: string, repo?: { owner: string; repo: string }): Promise<Array<{
+  async searchPullRequests(token: string, q: string, repo?: { owner: string; repo: string }, mine?: 'assigned' | 'author'): Promise<Array<{
     url: string; number: number; title: string; owner: string; repo: string; author?: string; updated_at?: string; draft: boolean;
   }>> {
-    const terms = ['is:pr', 'is:open', repo ? `repo:${repo.owner}/${repo.repo}` : 'involves:@me', ...q.trim().split(/\s+/).filter(Boolean).slice(0, 10)];
+    // «Asignadas a mí» = revisor pedido o asignado (dos búsquedas: GitHub no hace OR de
+    // calificadores); «Mías» = autor. Sin filtro: las que te implican, o todas las del repo.
+    if (mine === 'assigned') {
+      const [review, assignee] = await Promise.all([
+        this.searchPullRequestsWith(token, q, repo, 'review-requested:@me'),
+        this.searchPullRequestsWith(token, q, repo, 'assignee:@me'),
+      ]);
+      const seen = new Set<string>();
+      return [...review, ...assignee]
+        .filter((p) => (seen.has(p.url) ? false : (seen.add(p.url), true)))
+        .sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')));
+    }
+    return this.searchPullRequestsWith(token, q, repo, mine === 'author' ? 'author:@me' : repo ? null : 'involves:@me');
+  }
+
+  private async searchPullRequestsWith(token: string, q: string, repo: { owner: string; repo: string } | undefined, who: string | null): Promise<Array<{
+    url: string; number: number; title: string; owner: string; repo: string; author?: string; updated_at?: string; draft: boolean;
+  }>> {
+    const terms = ['is:pr', 'is:open', ...(repo ? [`repo:${repo.owner}/${repo.repo}`] : []), ...(who ? [who] : []), ...q.trim().split(/\s+/).filter(Boolean).slice(0, 10)];
     const res = await this.call(token, 'GET', `/search/issues?q=${encodeURIComponent(terms.join(' '))}&sort=updated&order=desc&per_page=30`);
     if (res.status !== 200) {
       const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;

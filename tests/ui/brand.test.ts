@@ -392,9 +392,13 @@ describe('brand.js and the P6 models', () => {
     const fakeApi = async (p: string) => { calls.push(p); return {}; };
     await board.searchPullRequests(fakeApi, { q: 'auth', repo: 'org/api' });
     await board.resolvePullRequest(fakeApi, 'https://github.com/org/api/pull/42');
+    await board.searchPullRequests(fakeApi, { q: '', host: 'azure', mine: 'assigned' });
+    await board.searchPullRequests(fakeApi, { host: 'gitlab', mine: 'todas' });
     assert.deepStrictEqual(calls, [
       '/prs/search?q=auth&repo=org%2Fapi',
       '/prs/resolve?url=https%3A%2F%2Fgithub.com%2Forg%2Fapi%2Fpull%2F42',
+      '/prs/search?host=azure&mine=assigned',
+      '/prs/search',
     ]);
   });
 

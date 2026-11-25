@@ -70,9 +70,9 @@ export class AzureDevOpsClient {
    * Who the PAT belongs to in that organization (connectionData). Throws a clear error on
    * a wrong PAT or organization: the caller shows it in Ajustes.
    */
-  async whoAmI(pat: string, orgUrl: string): Promise<{ name: string; email?: string }> {
+  async whoAmI(pat: string, orgUrl: string): Promise<{ name: string; email?: string; id?: string }> {
     const res = await this.call(pat, 'GET', `${orgUrl}/_apis/connectionData?${API}-preview`);
-    const user = (res.data as { authenticatedUser?: { providerDisplayName?: string; properties?: { Account?: { $value?: string } } } } | null)?.authenticatedUser;
+    const user = (res.data as { authenticatedUser?: { id?: string; providerDisplayName?: string; properties?: { Account?: { $value?: string } } } } | null)?.authenticatedUser;
     if (res.status !== 200 || !user || !user.providerDisplayName || user.providerDisplayName === 'Anonymous') {
       throw new AzureDevOpsApiError(
         res.status === 401 || res.status === 203 || !user || user?.providerDisplayName === 'Anonymous'
@@ -82,7 +82,7 @@ export class AzureDevOpsClient {
       );
     }
     const email = user.properties?.Account?.$value;
-    return { name: user.providerDisplayName, ...(email ? { email } : {}) };
+    return { name: user.providerDisplayName, ...(email ? { email } : {}), ...(user.id ? { id: user.id } : {}) };
   }
 
   /**
@@ -174,10 +174,12 @@ export class AzureDevOpsClient {
    * P1: active pull requests of one project (`project` as it appears in the URLs) or, with
    * `repoUrl`, of one repo. Newest first, as Azure returns them.
    */
-  async listActivePullRequests(pat: string, orgUrl: string, scope: { project?: string; repoUrl?: string }): Promise<Array<{
+  async listActivePullRequests(pat: string, orgUrl: string, scope: { project?: string; repoUrl?: string; creatorId?: string; reviewerId?: string }): Promise<Array<{
     url: string; number: number; title: string; repo_url: string; author?: string; updated_at?: string; draft: boolean;
   }>> {
-    const q = `?searchCriteria.status=active&$top=50&${API}`;
+    const who = (scope.creatorId ? `&searchCriteria.creatorId=${encodeURIComponent(scope.creatorId)}` : '')
+      + (scope.reviewerId ? `&searchCriteria.reviewerId=${encodeURIComponent(scope.reviewerId)}` : '');
+    const q = `?searchCriteria.status=active${who}&$top=50&${API}`;
     const url = scope.repoUrl
       ? this.repoApi(this.ref(scope.repoUrl), `/pullrequests${q}`)
       : `${orgUrl}/${scope.project}/_apis/git/pullrequests${q}`;

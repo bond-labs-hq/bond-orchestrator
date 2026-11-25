@@ -296,7 +296,12 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (pathname === '/api/v1/prs/search' && method === 'GET') {
         const q = String(parsedUrl.searchParams.get('q') || '').slice(0, 200);
         const repo = String(parsedUrl.searchParams.get('repo') || '').slice(0, 500) || undefined;
-        sendJson(200, await orchestrator.searchPullRequests(q, repo));
+        // Filtros del alta: host (github | azure) y de quién (assigned = asignadas a mí, author = mías).
+        const hostParam = parsedUrl.searchParams.get('host');
+        const mineParam = parsedUrl.searchParams.get('mine');
+        const host = hostParam === 'github' || hostParam === 'azure' ? hostParam : undefined;
+        const mine = mineParam === 'assigned' || mineParam === 'author' ? mineParam : undefined;
+        sendJson(200, await orchestrator.searchPullRequests(q, repo, { host, mine }));
         return;
       }
       // P1: qué hay detrás de la URL de una PR o rama (repo, ramas, estado, fork, hub, texto).
