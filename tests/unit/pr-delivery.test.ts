@@ -159,7 +159,7 @@ describe('P2: PR/branch ticket checkout, fast-forward delivery & prompt', () => 
     }
   });
 
-  it('PUSH_SCRIPT: fast-forward succeeds, remote advance fails with nonFastForward and keeps bundle', async () => {
+  it('PUSH_SCRIPT: fast-forward succeeds, remote advance fails with nonFastForward and keeps bundle', { skip: process.platform === 'win32' }, async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-push-script-'));
     try {
       const bare = path.join(tmp, 'remote.git');

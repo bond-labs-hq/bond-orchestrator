@@ -2,6 +2,8 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { defaultDataDir } from './core/paths.ts';
+import { restrictPathSync } from './core/permissions.ts';
 
 export interface AppConfig {
   port: number;
@@ -77,15 +79,20 @@ export function getOrCreateAuthToken(dataDir: string): string {
   if (dataDir === ':memory:') {
     return 'test-token-in-memory-mode-1234567890';
   }
-  // N8: Only apply mode 0700 if creating the directory; do not alter pre-existing dirs
+  // N8: Only apply mode 0700 / user ACL if creating the directory; do not alter pre-existing dirs
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    try {
+      restrictPathSync(dataDir, 0o700);
+    } catch {
+      // ignore
+    }
   }
 
   const tokenPath = path.join(dataDir, 'token');
   if (fs.existsSync(tokenPath)) {
     try {
-      fs.chmodSync(tokenPath, 0o600);
+      restrictPathSync(tokenPath, 0o600);
     } catch {
       // ignore
     }
@@ -94,11 +101,16 @@ export function getOrCreateAuthToken(dataDir: string): string {
 
   const token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(tokenPath, token, { encoding: 'utf8', mode: 0o600 });
+  try {
+    restrictPathSync(tokenPath, 0o600);
+  } catch {
+    // ignore
+  }
   return token;
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
-  const dataDir = overrides.dataDir || process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
+  const dataDir = overrides.dataDir || defaultDataDir();
   const host = overrides.host || process.env.BOND_APP_HOST || '127.0.0.1';
 
   // D13: refuse to start on non-loopback interface

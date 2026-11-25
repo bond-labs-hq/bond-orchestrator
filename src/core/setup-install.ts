@@ -18,6 +18,14 @@ import {
   type DoctorDeps,
   type DoctorPlatform,
 } from './doctor.ts';
+import {
+  defaultDataDir,
+  defaultHerdrAppHome,
+  defaultHerdrAppInstallDir,
+  defaultLauncherDataHome,
+  defaultLocalBinDir,
+} from './paths.ts';
+import { restrictPath } from './permissions.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -74,6 +82,8 @@ export interface SetupDeps {
   dataDir?: string;
   herdrAppHome?: string;
   xdgDataHome?: string;
+  localBinDir?: string;
+  herdrAppInstallDir?: string;
   platform?: NodeJS.Platform;
   arch?: string;
   nodeVersion?: string;
@@ -114,9 +124,11 @@ function readPackageVersion(): string {
 
 async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 120_000): Promise<CommandOutput> {
   try {
+    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-app');
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
+      shell: needsShell,
     });
     return { ok: true, stdout: stdout || '', stderr: stderr || '' };
   } catch (err: unknown) {
@@ -159,12 +171,16 @@ function isYesAnswer(answer: string, defaultYes = false): boolean {
   return norm === 'y' || norm === 'yes' || norm === 's' || norm === 'si' || norm === 'sí';
 }
 
-function isDirInPath(dir: string, pathEnv: string): boolean {
+function isDirInPath(dir: string, pathEnv: string, platform: NodeJS.Platform = process.platform): boolean {
   const resolved = path.resolve(dir);
+  const norm = platform === 'win32' ? resolved.toLowerCase() : resolved;
   return pathEnv
     .split(path.delimiter)
     .filter(Boolean)
-    .some((entry) => path.resolve(entry) === resolved);
+    .some((entry) => {
+      const r = path.resolve(entry);
+      return (platform === 'win32' ? r.toLowerCase() : r) === norm;
+    });
 }
 
 async function detectBinaryVersion(
@@ -235,9 +251,10 @@ async function extractArchive(
   fs.mkdirSync(destDir, { recursive: true });
   if (archivePath.endsWith('.zip')) {
     if (platform === 'win32') {
+      const esc = (p: string) => p.replace(/'/g, "''");
       const res = await runCommand(
         'powershell',
-        ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${destDir}' -Force`],
+        ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${esc(archivePath)}' -DestinationPath '${esc(destDir)}' -Force`],
         60_000
       );
       if (!res.ok) throw new Error(res.stderr || res.error || 'Expand-Archive failed');
@@ -295,12 +312,12 @@ async function installHerdrAppFromManifest(params: {
   runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
   platform: NodeJS.Platform;
   arch: string;
-  homeDir: string;
+  herdrAppInstallDir: string;
   localBinDir: string;
   installedVersion: string | null;
   dryRun: boolean;
 }): Promise<{ ok: boolean; version: string | null; installed: boolean; detail: string; binPath?: string }> {
-  const { fetchFn, runCommand, platform, arch, homeDir, localBinDir, installedVersion, dryRun } = params;
+  const { fetchFn, runCommand, platform, arch, herdrAppInstallDir, localBinDir, installedVersion, dryRun } = params;
   const targetKey = resolveTargetKey(platform, arch);
   if (!targetKey) {
     return { ok: false, version: installedVersion, installed: false, detail: `unsupported platform ${platform}/${arch}` };
@@ -382,8 +399,8 @@ async function installHerdrAppFromManifest(params: {
       };
     }
 
-    const installDir = path.join(homeDir, '.local', 'share', 'herdr-app');
-    const stageDir = path.join(homeDir, '.local', 'share', `.herdr-app.tmp-${process.pid}`);
+    const installDir = herdrAppInstallDir;
+    const stageDir = path.join(path.dirname(installDir), `.herdr-app.tmp-${process.pid}`);
     fs.rmSync(stageDir, { recursive: true, force: true });
     copyDirRecursive(srcDir, stageDir);
     const stagedBin = path.join(stageDir, exeName);
@@ -554,15 +571,12 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const arch = deps.arch ?? process.arch;
   const normPlatform = normalizePlatform(platform);
   const homeDir = deps.homeDir ?? os.homedir();
-  const dataDir = options.dataDir ?? deps.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app');
-  const herdrAppHome =
-    options.home ?? deps.herdrAppHome ?? process.env.HERDR_APP_HOME ?? path.join(homeDir, '.config', 'herdr-app');
-  const xdgDataHome =
-    deps.xdgDataHome ??
-    (process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
-      ? process.env.XDG_DATA_HOME
-      : path.join(homeDir, '.local', 'share'));
-  const localBinDir = path.join(homeDir, '.local', 'bin');
+  const pathCtx = { platform, homeDir };
+  const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
+  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
+  const localBinDir = deps.localBinDir ?? defaultLocalBinDir(pathCtx);
+  const herdrAppInstallDir = deps.herdrAppInstallDir ?? defaultHerdrAppInstallDir(pathCtx);
   const pathEnv = deps.pathEnv ?? process.env.PATH ?? '';
   const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const promptFn = deps.prompt ?? defaultPrompt;
@@ -634,7 +648,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       runCommand,
       platform,
       arch,
-      homeDir,
+      herdrAppInstallDir,
       localBinDir,
       installedVersion: herdrAppVersion,
       dryRun,
@@ -678,7 +692,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     steps.push({ id: 'hc', ok: true, detail: res.detail });
   }
 
-  if (!isDirInPath(localBinDir, pathEnv)) {
+  if (!isDirInPath(localBinDir, pathEnv, platform)) {
     logStep(
       '!',
       'PATH',
@@ -781,6 +795,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
         launcher: wantLauncher,
         dataHome: xdgDataHome,
         customHome: Boolean(options.home || deps.herdrAppHome || process.env.HERDR_APP_HOME),
+        platform,
       });
       const detail = `installed in ${res.home} (${res.mods.length} mods, ${res.themes.length} themes${res.launcher ? ', launcher' : ''})`;
       logStep('✓', 'Layout, mods & themes', detail);
@@ -793,14 +808,22 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     }
   }
 
-  // Step 5: Data dir (~/.bond-app, 0700) and API token (0600)
+  // Step 5: Data dir (~/.bond-app, 0700 / user-only ACL) and API token (0600 / user-only ACL)
+  const permNote = normPlatform === 'windows' ? 'user-only ACL' : '0700/0600';
   if (dryRun) {
-    const detail = `would ensure ${dataDir} (0700) and token (0600)`;
+    const detail = `would ensure ${dataDir} and token (${permNote})`;
     logStep('✓', 'Data dir & token', detail);
     steps.push({ id: 'data-dir', ok: true, skipped: true, detail });
   } else {
     loadConfig({ dataDir, host, port });
-    const detail = `${dataDir} (0700) and token (0600) ready`;
+    const tokenPath = path.join(dataDir, 'token');
+    if (normPlatform === 'windows') {
+      await restrictPath(dataDir, 0o700, { platform, runCommand });
+      if (fs.existsSync(tokenPath)) {
+        await restrictPath(tokenPath, 0o600, { platform, runCommand });
+      }
+    }
+    const detail = `${dataDir} and token (${permNote}) ready`;
     logStep('✓', 'Data dir & token', detail);
     steps.push({ id: 'data-dir', ok: true, detail });
   }
@@ -869,8 +892,13 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       steps.push({ id: 'setup-record', ok: true, skipped: true, detail: 'unchanged' });
       return { ok: true, dryRun, steps, record: existing };
     }
+    const dataDirExisted = fs.existsSync(dataDir);
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    if (!dataDirExisted) {
+      await restrictPath(dataDir, 0o700, { platform, runCommand });
+    }
     fs.writeFileSync(setupPath, JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    await restrictPath(setupPath, 0o600, { platform, runCommand });
     logStep('✓', 'setup.json', `written (${setupPath})`);
     steps.push({ id: 'setup-record', ok: true, detail: `written (${setupPath})` });
   }
@@ -882,7 +910,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
 export function warnFirstRunIfNeeded(opts: { dataDir?: string; deps?: SetupDeps } = {}): void {
   const deps = opts.deps ?? {};
   const homeDir = deps.homeDir ?? os.homedir();
-  const dataDir = opts.dataDir ?? deps.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app');
+  const dataDir = opts.dataDir ?? deps.dataDir ?? defaultDataDir({ platform: deps.platform, homeDir });
   if (readSetupRecord(dataDir)) return;
   const log = deps.log ?? console.log;
   log("bond-app: initial setup has not been run yet. Run 'bond-app setup' to configure it.");
@@ -895,7 +923,7 @@ export async function maybeHandleFirstRun(opts: {
 }): Promise<{ ranSetup: boolean; setupOk: boolean }> {
   const deps = opts.deps ?? {};
   const homeDir = deps.homeDir ?? os.homedir();
-  const dataDir = opts.dataDir ?? deps.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app');
+  const dataDir = opts.dataDir ?? deps.dataDir ?? defaultDataDir({ platform: deps.platform, homeDir });
   if (readSetupRecord(dataDir)) {
     return { ranSetup: false, setupOk: true };
   }

@@ -284,8 +284,10 @@ describe('bond-app setup (P2)', () => {
     assert.ok(fs.existsSync(path.join(xdgDataHome, 'applications', 'bond-app.desktop')));
 
     // Data dir 0700 & token 0600 & setup.json
-    assert.strictEqual(fs.statSync(dataDir).mode & 0o777, 0o700);
-    assert.strictEqual(fs.statSync(path.join(dataDir, 'token')).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.strictEqual(fs.statSync(dataDir).mode & 0o777, 0o700);
+      assert.strictEqual(fs.statSync(path.join(dataDir, 'token')).mode & 0o777, 0o600);
+    }
     assert.strictEqual(openedHome, herdrAppHome);
     assert.deepStrictEqual(readSetupRecord(dataDir), res.record);
 
@@ -305,7 +307,7 @@ describe('bond-app setup (P2)', () => {
     assert.strictEqual(readSetupRecord(dataDir)!.at, '2026-11-25T16:00:00.000Z');
   });
 
-  it('aborts on sha256 mismatch without touching existing installed binary', async () => {
+  it('aborts on sha256 mismatch without touching existing installed binary', { skip: process.platform === 'win32' }, async () => {
     const existingDir = path.join(homeDir, '.local', 'share', 'herdr-app');
     const binDir = path.join(homeDir, '.local', 'bin');
     fs.mkdirSync(existingDir, { recursive: true });

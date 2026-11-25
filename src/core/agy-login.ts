@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AgyLoginSessionState, AgyLoginStatus } from '../types.ts';
 import { credentialAccount } from '../db/settings-repo.ts';
+import { restrictPathSync } from './permissions.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -611,7 +612,7 @@ export class AgyLoginManager {
           if (this.dataDir !== ':memory:') {
             fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
             fs.writeFileSync(destPath, result.content, { mode: 0o600 });
-            fs.chmodSync(destPath, 0o600);
+            restrictPathSync(destPath, 0o600);
           } else {
             this.inMemoryToken = result.content;
           }
