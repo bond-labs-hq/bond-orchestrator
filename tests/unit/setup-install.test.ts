@@ -13,9 +13,12 @@ import {
   NPM_PUBLIC_REGISTRY_ARG,
   readSetupRecord,
   runSetup,
+  runUninstall,
+  runUpdate,
   type FetchLike,
   type SetupDeps,
 } from '../../src/core/setup-install.ts';
+import { install, removeApp } from '../../scripts/app-install.ts';
 import { runCli } from '../../src/cli.ts';
 import type { CommandOutput } from '../../src/core/doctor.ts';
 
@@ -438,5 +441,232 @@ describe('bond-app setup (P2)', () => {
     assert.match(res.stdout, /--yes/);
     assert.match(res.stdout, /--no-launcher/);
     assert.match(res.stdout, /--dry-run/);
+  });
+
+  it('update updates bond-app and bond via npm, reinstalls mods, restarts installed service, and warns on outdated image without rebuilding', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-'));
+    try {
+      const dataDir = path.join(homeDir, '.bond-app');
+      const herdrHome = path.join(homeDir, '.config', 'herdr-app');
+      const xdgData = path.join(homeDir, '.local', 'share');
+      const unitDir = path.join(homeDir, '.config', 'systemd', 'user');
+      fs.mkdirSync(unitDir, { recursive: true });
+      fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\nDescription=bond-app\n');
+
+      const npmCalls: string[][] = [];
+      const systemctlCalls: string[][] = [];
+      let appInstalled = false;
+      const logs: string[] = [];
+
+      const res = await runUpdate({
+        dataDir,
+        home: herdrHome,
+        deps: {
+          homeDir,
+          xdgDataHome: xdgData,
+          platform: 'linux',
+          log: (l) => logs.push(l),
+          runCommand: async (cmd, args) => {
+            if (cmd === 'npm') {
+              npmCalls.push(args);
+              return okCmd('added 1 package');
+            }
+            if (cmd === 'bond-app') return okCmd('0.1.7');
+            if (cmd === 'bond') return okCmd('bond 1.16.9');
+            if (cmd === 'systemctl') {
+              systemctlCalls.push(args);
+              if (args.includes('is-active')) return okCmd('active\n');
+              if (args.includes('is-enabled')) return okCmd('enabled\n');
+              return okCmd('');
+            }
+            if (cmd === 'docker' && args.includes('build')) {
+              throw new Error('update must never rebuild runner image');
+            }
+            if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.0.0');
+            if (cmd === 'docker' && args[0] === 'info') return okCmd('27.0.0');
+            if (cmd === 'docker' && args[0] === 'image') return okCmd('old-recipe-hash');
+            return okCmd('');
+          },
+          installApp: (opts) => {
+            appInstalled = true;
+            return { home: opts.home, mods: ['bond-board'], layout: path.join(opts.home, 'layouts', 'bond.json'), versions: { herdrApp: '0.1.18', hc: '0.1.22' }, checked: [], themes: ['bond-dark.json'], launcher: null };
+          },
+          doctorDeps: {
+            expectedRecipeHash: () => 'new-recipe-hash',
+            checkHealth: async () => ({ ok: false }),
+          },
+        },
+      });
+
+      assert.strictEqual(res.ok, true);
+      assert.strictEqual(res.imageOutdated, true);
+      assert.strictEqual(appInstalled, true);
+      assert.deepStrictEqual(npmCalls, [
+        ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
+        ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
+      ]);
+      assert.ok(systemctlCalls.some((a) => a.includes('restart') && a.includes('bond-app.service')));
+      assert.ok(logs.some((l) => l.includes('Runner image') && l.includes('not rebuilt automatically')));
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('update --dry-run makes no changes', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-dry-'));
+    try {
+      let ranNpm = false;
+      let ranInstall = false;
+      const res = await runUpdate({
+        dryRun: true,
+        dataDir: path.join(homeDir, '.bond-app'),
+        home: path.join(homeDir, '.config', 'herdr-app'),
+        deps: {
+          homeDir,
+          platform: 'linux',
+          log: () => {},
+          runCommand: async (cmd) => {
+            if (cmd === 'npm') ranNpm = true;
+            return okCmd('');
+          },
+          installApp: () => {
+            ranInstall = true;
+            throw new Error('should not install in dry-run');
+          },
+          doctorDeps: { checkHealth: async () => ({ ok: false }) },
+        },
+      });
+      assert.strictEqual(res.ok, true);
+      assert.strictEqual(res.dryRun, true);
+      assert.strictEqual(ranNpm, false);
+      assert.strictEqual(ranInstall, false);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uninstall removes service, bond-app mods/layout/themes and launcher, keeps foreign files and ~/.bond-app without --purge', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-uninstall-'));
+    try {
+      const dataDir = path.join(homeDir, '.bond-app');
+      const herdrHome = path.join(homeDir, '.config', 'herdr-app');
+      const xdgData = path.join(homeDir, '.local', 'share');
+      const unitDir = path.join(homeDir, '.config', 'systemd', 'user');
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(path.join(dataDir, 'token'), 'secret-token');
+      fs.mkdirSync(unitDir, { recursive: true });
+      fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\nDescription=bond-app\n');
+
+      // Install real layout/mods/themes + launcher into sandboxed home
+      install({
+        home: herdrHome,
+        api: 'http://127.0.0.1:3000/api/v1',
+        tokenFile: path.join(dataDir, 'token'),
+        check: false,
+        skipVersionCheck: true,
+        force: false,
+        launcher: true,
+        dataHome: xdgData,
+        customHome: true,
+        platform: 'linux',
+      });
+      // Add a foreign mod and a foreign theme that must NOT be removed
+      const foreignMod = path.join(herdrHome, 'mods', 'bond-custom');
+      fs.mkdirSync(foreignMod, { recursive: true });
+      fs.writeFileSync(path.join(foreignMod, 'main.js'), '// foreign');
+      const foreignTheme = path.join(herdrHome, 'themes', 'custom.json');
+      fs.writeFileSync(foreignTheme, '{}');
+
+      const logs: string[] = [];
+      const res = await runUninstall({
+        dataDir,
+        home: herdrHome,
+        deps: {
+          homeDir,
+          xdgDataHome: xdgData,
+          platform: 'linux',
+          log: (l) => logs.push(l),
+          runCommand: async () => okCmd(''),
+        },
+      });
+
+      assert.strictEqual(res.ok, true);
+      assert.strictEqual(res.purged, false);
+      assert.strictEqual(fs.existsSync(path.join(unitDir, 'bond-app.service')), false);
+      assert.strictEqual(fs.existsSync(path.join(herdrHome, 'mods', 'bond-board')), false);
+      assert.strictEqual(fs.existsSync(path.join(herdrHome, 'layouts', 'bond.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(xdgData, 'applications', 'bond-app.desktop')), false);
+      // Foreign files and ~/.bond-app preserved
+      assert.strictEqual(fs.existsSync(foreignMod), true);
+      assert.strictEqual(fs.existsSync(foreignTheme), true);
+      assert.strictEqual(fs.existsSync(path.join(dataDir, 'token')), true);
+      assert.ok(logs.some((l) => l.includes('herdr-app, hc and bond were not uninstalled')));
+
+      // --purge without --yes in non-TTY refuses to delete ~/.bond-app
+      const nonTtyPurge = await runUninstall({
+        purge: true,
+        dataDir,
+        home: herdrHome,
+        deps: {
+          homeDir,
+          xdgDataHome: xdgData,
+          platform: 'linux',
+          isTTY: false,
+          log: () => {},
+          runCommand: async () => okCmd(''),
+        },
+      });
+      assert.strictEqual(nonTtyPurge.ok, false);
+      assert.strictEqual(nonTtyPurge.purged, false);
+      assert.strictEqual(fs.existsSync(dataDir), true);
+
+      // --purge --yes removes ~/.bond-app
+      const yesPurge = await runUninstall({
+        purge: true,
+        yes: true,
+        dataDir,
+        home: herdrHome,
+        deps: {
+          homeDir,
+          xdgDataHome: xdgData,
+          platform: 'linux',
+          isTTY: false,
+          log: () => {},
+          runCommand: async () => okCmd(''),
+        },
+      });
+      assert.strictEqual(yesPurge.ok, true);
+      assert.strictEqual(yesPurge.purged, true);
+      assert.strictEqual(fs.existsSync(dataDir), false);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('removeApp never removes a foreign bond-* mod without .bond-app marker', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-remove-app-'));
+    try {
+      const foreignBoard = path.join(tmp, 'mods', 'bond-board');
+      fs.mkdirSync(foreignBoard, { recursive: true });
+      fs.writeFileSync(path.join(foreignBoard, 'main.js'), '// foreign');
+      const { removed, kept } = removeApp(tmp);
+      assert.deepStrictEqual(removed, []);
+      assert.deepStrictEqual(kept, [foreignBoard]);
+      assert.strictEqual(fs.existsSync(foreignBoard), true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes update --help and uninstall --help via bin/bond-app.js', () => {
+    for (const [sub, pattern] of [['update', /Usage: bond-app update/], ['uninstall', /Usage: bond-app uninstall/]] as const) {
+      const res = spawnSync(process.execPath, [binScript, sub, '--help'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.match(res.stdout, pattern);
+    }
   });
 });
