@@ -4,7 +4,8 @@
 
 ### Novedades
 
-- **Tickets desde una PR o rama remota (API):** `GET /api/v1/prs/search` busca PRs abiertas en GitHub (las que te implican o las de un repo) y Azure DevOps (las activas de un repo o de los proyectos de la organización); `GET /api/v1/prs/resolve` lee la URL de una PR o de una rama; `POST /api/v1/tickets` con `source_pr_url` crea el ticket sobre esa rama, con id `gh-<owner>-<repo>-pr-<n>` o `az-<org>-pr-<n>`. Se niegan forks y PRs cerradas. El run todavía no trabaja sobre la rama existente: llega en la fase P2 del plan.
+- **Tickets desde una PR o rama remota (API):** `GET /api/v1/prs/search` busca PRs abiertas en GitHub (las que te implican o las de un repo) y Azure DevOps (las activas de un repo o de los proyectos de la organización); `GET /api/v1/prs/resolve` lee la URL de una PR o de una rama; `POST /api/v1/tickets` con `source_pr_url` crea el ticket sobre esa rama, con id `gh-<owner>-<repo>-pr-<n>` o `az-<org>-pr-<n>`. Se niegan forks y PRs cerradas.
+- **Ejecución y entrega sobre la rama de la PR (repo único):** al arrancar un ticket con `source_pr_url`, el run hace checkout de `origin/<rama>` (en lugar de partir de la base), recibe en el prompt la URL, título y descripción de la PR, y al entregar (`PUSH_SCRIPT`) exige fast-forward respecto a `origin/<rama>` sin `--force` (si la rama remota avanzó, bloquea el run con mensaje claro conservando el bundle) y enlaza la PR existente (`created: false`).
 
 ## v0.1.6 — 2026-11-24
 

@@ -1686,7 +1686,12 @@ export class Orchestrator {
       if (!token) throw access.missing();
       const shouldRetryPush = (err: unknown) => {
         const msg = String((err as Error).message || err);
-        return !msg.includes('nothing to deliver') && !msg.includes('.github/workflows') && !msg.includes('does not match the committed head');
+        return (
+          !msg.includes('nothing to deliver') &&
+          !msg.includes('.github/workflows') &&
+          !msg.includes('does not match the committed head') &&
+          !msg.includes('not fast-forward')
+        );
       };
       const pushed = await this.retryDeliveryStep(
         'push',
@@ -2389,6 +2394,9 @@ export class Orchestrator {
     }
     if (res.exitCode === PUSH_EXIT.mismatch) {
       throw new Error(`not pushed: the bundle does not match the committed head ${expectedSha}`);
+    }
+    if (res.exitCode === PUSH_EXIT.nonFastForward) {
+      throw new Error(`not pushed: remote branch '${branch}' has new commits (not fast-forward); bundle preserved at ${bundle}`);
     }
     if (res.exitCode !== 0) {
       throw new Error(`push of ${branch} failed (exit ${res.exitCode}): ${out}`);
@@ -3473,11 +3481,12 @@ fi
 
         assertQueued();
 
-        // N4, D14, M-C: Branch checkout from origin/<base_branch> and existing remote branch check
+        // N4, D14, M-C: Branch checkout from origin/<base_branch> (or origin/<target_branch> for PR/branch tickets, D4)
         const targetBranch = ticket.target_branch || `feat/${ticket.id}`;
         const baseBranch = ticket.base_branch || 'main';
+        const fromRemoteBranch = Boolean(ticket.source_pr_url);
 
-        if (!options.allowExistingRemoteBranch) {
+        if (!fromRemoteBranch && !options.allowExistingRemoteBranch) {
           // M-C: Use local rev-parse to check remote branch existence locally and fail closed
           const revParseRes = await this.dockerClient.exec(
             containerInfo.containerName,
@@ -3492,9 +3501,10 @@ fi
           }
         }
 
+        const startPoint = fromRemoteBranch ? `origin/${targetBranch}` : `origin/${baseBranch}`;
         const branchRes = await this.dockerClient.exec(
           containerInfo.containerName,
-          ['git', '-C', '/workspace/repo', 'checkout', '-B', targetBranch, `origin/${baseBranch}`],
+          ['git', '-C', '/workspace/repo', 'checkout', '-B', targetBranch, startPoint],
           'runner',
           15000
         );
@@ -3659,6 +3669,27 @@ fi
     }
   }
 
+  /** Initial prompt text for a ticket, adding PR/branch context when `source_pr_url` is set. */
+  private initialPromptFor(ticket: Ticket, promptOverride?: string): string {
+    if (promptOverride !== undefined) return promptOverride.trim();
+    const parts: string[] = [];
+    if (ticket.source_pr_url) {
+      const ref = parseSourceUrl(ticket.source_pr_url);
+      if (ref?.kind === 'pr') {
+        parts.push(
+          `Trabajas sobre la PR ${ticket.source_pr_url} (${ticket.title}), en su rama '${ticket.target_branch}'. Al entregar, tus commits se subirán a esta rama y la PR existente se actualizará.`
+        );
+      } else {
+        parts.push(`Trabajas sobre la rama existente '${ticket.target_branch}' (${ticket.source_pr_url}).`);
+      }
+      if (ticket.story?.trim()) parts.push(ticket.story.trim());
+      else if (ticket.description?.trim()) parts.push(ticket.description.trim());
+      if (ticket.prompt?.trim()) parts.push(ticket.prompt.trim());
+      return parts.join('\n\n');
+    }
+    return [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n').trim();
+  }
+
   /**
    * P3: the command for the run's hc terminal: BOND_APP_AGENT_COMMAND if set, else the
    * ticket's agent with the ticket prompt as its first message (interactive, so the user
@@ -3671,8 +3702,7 @@ fi
     if (!isValidAgent(ticket.agent)) {
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
-    const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
-    const prompt = (promptOverride ?? story).trim();
+    const prompt = this.initialPromptFor(ticket, promptOverride);
     // P4 & D-M1: the ticket's model for pi (`--model provider/id`), or default_model if ticket has none.
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
@@ -3711,8 +3741,7 @@ fi
     ticket: Ticket,
     promptOverride?: string
   ): Promise<string[]> {
-    const story = [ticket.story ?? '', ticket.prompt ?? ''].filter((s) => s.trim()).join('\n\n');
-    const prompt = (promptOverride ?? story).trim();
+    const prompt = this.initialPromptFor(ticket, promptOverride);
     if (!prompt) return [];
     if (!prompt.includes('\n')) return [prompt];
     if (ticket.agent === 'pi' && containerName && (await this.writeTaskFile(containerName, prompt))) {
