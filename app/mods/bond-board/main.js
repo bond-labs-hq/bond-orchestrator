@@ -27,6 +27,7 @@ import {
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
+  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 
@@ -183,6 +184,19 @@ export default class BondBoard extends View {
       // Alta en tres bloques (Qué · Dónde · Quién; decisión 2026-11-24): la historia se ve y
       // se edita; el repo se elige aparte de la issue, con favoritos, recientes, GitHub y Azure.
       this.source = "github"; // github | jira | manual
+      this.createKind = "scratch"; // scratch | pr
+      this.prQuery = InputState.new({ placeholder: "buscar PR abierta (texto o owner/repo) o pegar URL de PR o rama" });
+      this.prQuery.on("change", (_e, cx) => this.searchPrsSoon(cx));
+      this.prResults = null;
+      this.prSearching = false;
+      this.prSearchErrors = {};
+      this.prSearchFor = null;
+      this.prResolving = false;
+      this.prResolvingUrl = null;
+      this.prResolveError = null;
+      this.prDisabled = {};
+      this.pickedPr = null;
+      this.prChoosing = true;
       this.choosing = true; // la lista de issues abierta (al elegir una se pliega)
       this.story = TextareaState.new({ placeholder: "qué tiene que hacer el agente: lo lee como primer mensaje" });
       this.story.set_rows(4);
@@ -427,17 +441,28 @@ export default class BondBoard extends View {
     const repoUrl = this.repoSel?.url ?? v("repo");
     const reposText = this.listRepos.map((r) => r.url).join("\n");
     const storyText = String(this.story.value() ?? "");
-    const check = validateNewTicket({
-      title: v("title"), issue: v("issue"), mode: this.mode, repo: repoUrl, repos: reposText, hub: v("hub"),
-      base: v("base"), model: modelVal, agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
-      // Desmarcado con issue que trae cuerpo = story "" explícita (el agente arranca sin
-      // historia); sin issue o sin cuerpo = undefined (comportamiento heredado).
-      // The story is what the box holds: emptied on purpose with an issue = "" (the agent
-      // starts without it); nothing typed and no issue = undefined (legacy behaviour).
-      story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
-      bondify: this.bondify,
-      docker: this.docker,
-    });
+    const check = this.createKind === "pr"
+      ? validateNewTicket({
+          kind: "pr",
+          source_pr_url: this.pickedPr?.url ?? "",
+          is_hub: Boolean(this.pickedPr?.is_hub),
+          title: v("title"), model: modelVal, agent: this.agent, team_engine: this.team_engine,
+          budget: v("budget"), timeout: v("timeout"),
+          story: storyText.trim() ? storyText : this.pickedPr ? "" : undefined,
+          bondify: this.bondify,
+          docker: this.docker,
+        })
+      : validateNewTicket({
+          title: v("title"), issue: v("issue"), mode: this.mode, repo: repoUrl, repos: reposText, hub: v("hub"),
+          base: v("base"), model: modelVal, agent: this.agent, team_engine: this.team_engine, budget: v("budget"), timeout: v("timeout"),
+          // Desmarcado con issue que trae cuerpo = story "" explícita (el agente arranca sin
+          // historia); sin issue o sin cuerpo = undefined (comportamiento heredado).
+          // The story is what the box holds: emptied on purpose with an issue = "" (the agent
+          // starts without it); nothing typed and no issue = undefined (legacy behaviour).
+          story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
+          bondify: this.bondify,
+          docker: this.docker,
+        });
     this.errors = check.errors;
     this.error = null;
     if (!check.ok) {
@@ -453,8 +478,8 @@ export default class BondBoard extends View {
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {
-        // The API's own validation (e.g. an agent the runner image doesn't carry).
-        this.error = String(e?.message ?? e);
+        // The API's own validation (e.g. an agent the runner image doesn't carry, or source_*).
+        this.error = formatSourceError(e);
         this.busy = false;
         cx.notify();
       }
@@ -476,6 +501,13 @@ export default class BondBoard extends View {
     if (e.key === "enter" && this.view === "create" && this.issuePanel === "repos") {
       this.searchReposOn(cx);
       cx.stop_propagation();
+    }
+    if (e.key === "enter" && this.view === "create" && this.createKind === "pr") {
+      const q = String(this.prQuery.value() ?? "").trim();
+      if (/^https?:\/\//.test(q)) {
+        this.resolvePr(q, cx);
+        cx.stop_propagation();
+      }
     }
   }
 
@@ -1562,6 +1594,110 @@ export default class BondBoard extends View {
       .when(Boolean(error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(error)));
   }
 
+  /** P3: search open PRs in GitHub and Azure DevOps. */
+  searchPrs(cx, q, repo = "") {
+    const key = `${repo}\0${q}`;
+    this.prSearchFor = key;
+    this.prSearching = true;
+    this.prResolveError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await searchPullRequests(api, { q, repo });
+        if (this.prSearchFor !== key) return;
+        this.prResults = Array.isArray(res?.items) ? res.items : [];
+        this.prSearchErrors = res?.errors ?? {};
+      } catch (e) {
+        if (this.prSearchFor !== key) return;
+        this.prSearchErrors = { api: String(e?.message ?? e) };
+      }
+      this.prSearching = false;
+      cx.notify();
+    });
+  }
+
+  /** P3: debounced PR search on typing; pasted URLs wait for «Usar URL» or Enter. */
+  searchPrsSoon(cx) {
+    const raw = String(this.prQuery.value() ?? "").trim();
+    cx.notify();
+    if (/^https?:\/\//.test(raw)) return;
+    const { q, repo } = parsePrSearchInput(raw);
+    const key = `${repo}\0${q}`;
+    if (key === this.prSearchFor) return;
+    cx.spawn(async (cx) => {
+      await cx.sleep(350);
+      const now = String(this.prQuery.value() ?? "").trim();
+      if (now !== raw || /^https?:\/\//.test(now)) return;
+      this.searchPrs(cx, q, repo);
+    });
+  }
+
+  /** P3: resolve a PR or branch URL, validate it (no forks/closed) and fill Qué/Dónde. */
+  resolvePr(url, cx) {
+    const target = String(url ?? "").trim();
+    if (!target) return;
+    this.prResolving = true;
+    this.prResolvingUrl = target;
+    this.prResolveError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const info = await resolvePullRequest(api, target);
+        if (info?.is_fork || (info?.state && info.state !== "open")) {
+          const reason = info.is_fork
+            ? "fork, solo lectura"
+            : info.state === "merged" ? "mergeada" : "cerrada";
+          this.prDisabled = { ...this.prDisabled, [target]: reason, ...(info.url ? { [info.url]: reason } : {}) };
+          this.prResolveError = formatSourceError(info.is_fork ? "source_fork" : "source_closed");
+        } else if (info?.is_hub && info?.host === "azure") {
+          const reason = "hub de Azure (no soportado aún)";
+          this.prDisabled = { ...this.prDisabled, [target]: reason, ...(info.url ? { [info.url]: reason } : {}) };
+          this.prResolveError = formatSourceError("source_azure_hub");
+        } else {
+          this.pickedPr = info;
+          this.prChoosing = false;
+          this.prResolveError = null;
+          this.fields.title.set_value(info.title || info.head || "");
+          this.story.set_value(String(info.body ?? ""));
+          this.errors = {};
+        }
+      } catch (e) {
+        this.prResolveError = formatSourceError(e);
+      }
+      this.prResolving = false;
+      this.prResolvingUrl = null;
+      cx.notify();
+    });
+  }
+
+  createPrRow(pr, picked = false) {
+    const t = theme();
+    const disabledReason = this.prDisabled?.[pr.url]
+      || (pr.is_fork ? "fork, solo lectura" : pr.state && pr.state !== "open" ? (pr.state === "merged" ? "mergeada" : "cerrada") : null);
+    const disabled = Boolean(disabledReason);
+    const resolvingThis = this.prResolving && this.prResolvingUrl === pr.url;
+    const label = pr.number ? `#${pr.number}` : (pr.head ? "rama" : "PR");
+    let row = h_flex().id(`pr-row-${slug(pr.url || `${pr.repo_label}-${pr.number}`)}`)
+      .h(30).px(8).gap(8).items_center().rounded(UI.radius).min_w(0)
+      .bg(picked ? t.selected : t.background).border_1().border_color(picked ? t.accent : t.background);
+    if (!disabled && !picked) {
+      row = row.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.resolvePr(pr.url, cx));
+    }
+    return row
+      .child(this.hostBadge(pr.host))
+      .child(div().w(48).flex_none().text_size(12).font_semibold().text_color(disabled ? t.dim : t.accent).child(label))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_family(UI.fontSans)
+        .text_color(disabled ? t.dim : t.foreground).child(String(pr.title || pr.head || pr.url || "")))
+      .when(Boolean(pr.repo_label), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(String(pr.repo_label))))
+      .when(Boolean(pr.is_hub), (el) => el.child(div().flex_none().px(6).h(18).rounded(4).flex().items_center().border_1().border_color(t.accent)
+        .text_size(10).text_color(t.accent).child("hub")))
+      .when(Boolean(pr.draft) && !disabled, (el) => el.child(div().flex_none().px(6).h(18).rounded(4).flex().items_center().border_1().border_color(t.border)
+        .text_size(10).text_color(t.muted).child("borrador")))
+      .when(resolvingThis, (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child("resolviendo…")))
+      .when(disabled, (el) => el.child(div().flex_none().px(6).h(18).rounded(4).flex().items_center().border_1().border_color(t.blocked)
+        .text_size(10).text_color(t.blocked).child(disabledReason)));
+  }
+
   hostBadge(host) {
     const t = theme();
     const azure = host === "azure";
@@ -1604,6 +1740,52 @@ export default class BondBoard extends View {
 
   createWhat() {
     const t = theme();
+    const e = this.errors ?? {};
+    if (this.createKind === "pr") {
+      const rows = [];
+      if (this.pickedPr && !this.prChoosing) {
+        rows.push(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).child(this.createPrRow(this.pickedPr, true)))
+          .child(this.button("pr-change", "Cambiar", "plain", () => { this.prChoosing = true; })));
+      } else {
+        const q = String(this.prQuery.value() ?? "").trim();
+        const looksUrl = /^https?:\/\//.test(q);
+        const list = this.prResults ?? [];
+        const loading = this.prSearching || this.prResolving;
+        const errList = Object.entries(this.prSearchErrors ?? {}).map(([k, v]) => ({
+          host: k,
+          text: `${k === "azure" ? "Azure" : k === "github" ? "GitHub" : "API"}: ${formatSourceError(v)}`,
+          notConfigured: String(v).endsWith("_not_configured"),
+        }));
+        rows.push(h_flex().gap(6).items_center()
+          .child(div().flex_1().child(Input.new(this.prQuery).h(28).px(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .when(looksUrl, (el) => el.child(this.button("pr-use-url", this.prResolving ? "Resolviendo…" : "Usar URL", "plain", (cx) => this.resolvePr(q, cx)))));
+        rows.push(v_flex().id("pr-list").max_h(150).overflow_y_scrollbar().gap(1)
+          .when(loading, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim).child(this.prResolving ? "Resolviendo URL…" : "Buscando PRs…")))
+          .when(Boolean(this.prResolveError), (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.blocked).child(this.prResolveError)))
+          .children(errList.map((err) => h_flex().gap(8).items_center().px(6).py(2)
+            .child(div().flex_1().text_size(UI.text.small).text_color(t.blocked).child(err.text))
+            .when(err.notConfigured && (err.host === "github" || err.host === "azure"), (el) =>
+              el.child(this.button(`pr-open-settings-${err.host}`, "Abrir Ajustes", "plain", () => openOverlay(settingsOverlay({ section: err.host })))))))
+          .when(!loading && !this.prResolveError && errList.length === 0 && list.length === 0, (el) => el.child(div().px(6).py(3).text_size(UI.text.small).text_color(t.dim)
+            .child("No hay PRs abiertas que coincidan: busca por texto, owner/repo o pega la URL de una PR o rama")))
+          .children(list.slice(0, 40).map((pr) => this.createPrRow(pr))));
+      }
+      rows.push(h_flex().gap(10).items_start()
+        .child(v_flex().flex_1().gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Título"))
+          .child(Input.new(this.fields.title).h(30).px(9).rounded(UI.radius).border_1().border_color(e.title ? t.blocked : t.input).bg(t.background).text_size(12.5))
+          .when(Boolean(e.title), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(e.title)))));
+      const storyHint = this.pickedPr
+        ? (this.pickedPr.kind === "pr" && this.pickedPr.number ? `desde PR #${this.pickedPr.number}` : `desde rama ${this.pickedPr.head}`)
+        : "elige una PR o rama";
+      rows.push(v_flex().gap(3)
+        .child(h_flex().items_center()
+          .child(div().flex_1().text_size(UI.text.small).font_medium().text_color(t.muted).child("Historia (lo que lee el agente; editable)"))
+          .child(div().text_size(UI.text.small).text_color(t.dim).child(storyHint)))
+        .child(Textarea.new(this.story).h(80).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)));
+      return this.createBlock(1, "Qué", "de qué PR o rama parte el ticket", rows, e.source_pr_url);
+    }
+
     const lq = (s) => String(s ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
     const has = (text, words) => words.every((w) => String(text).toLowerCase().includes(w));
     const src = (id, label) => this.choice(`src-${id}`, label, this.source === id, () => {
@@ -1647,7 +1829,6 @@ export default class BondBoard extends View {
           .children(list.slice(0, 40).map((it) => this.createIssueRow(it))));
       }
     }
-    const e = this.errors ?? {};
     rows.push(h_flex().gap(10).items_start()
       .child(v_flex().flex_1().gap(3).child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Título"))
         .child(Input.new(this.fields.title).h(30).px(9).rounded(UI.radius).border_1().border_color(e.title ? t.blocked : t.input).bg(t.background).text_size(12.5))
@@ -1663,6 +1844,22 @@ export default class BondBoard extends View {
   createWhere() {
     const t = theme();
     const e = this.errors ?? {};
+    if (this.createKind === "pr") {
+      const pr = this.pickedPr;
+      const rows = !pr
+        ? [div().text_size(UI.text.small).text_color(t.dim).child("Elige primero una PR o pega su URL arriba: el repo, la rama y la base salen de ella.")]
+        : [
+            h_flex().id("pr-where-repo").h(30).px(8).gap(8).items_center().rounded(UI.radius).bg(t.selected).border_1().border_color(t.accent).min_w(0)
+              .child(this.hostBadge(pr.host))
+              .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(String(pr.repo_label || pr.repo_url || "")))
+              .when(Boolean(pr.is_hub), (el) => el.child(div().id("pr-where-hub").flex_none().px(6).h(18).rounded(4).flex().items_center()
+                .border_1().border_color(t.accent).text_size(10).font_semibold().text_color(t.accent).child("hub"))),
+            h_flex().id("pr-where-branch").gap(8).items_center().px(2)
+              .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Rama fija:"))
+              .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${pr.head} → ${pr.base}`)),
+          ];
+      return this.createBlock(2, "Dónde", "repo, rama y base fijados por la PR", rows, null);
+    }
     // Un repo o un hub: se elige igual; si trae hub.toml, el alta lo detecta y pasa a modo hub.
     const rows = [];
     {
@@ -1750,7 +1947,7 @@ export default class BondBoard extends View {
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
           .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field("Tope USD", Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))
-        .when(this.mode !== "repo", (el) => el.child(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
+        .when(this.mode !== "repo" || Boolean(this.createKind === "pr" && this.pickedPr?.is_hub), (el) => el.child(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
           .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null)));
       rows.push(box);
     }
@@ -1759,6 +1956,25 @@ export default class BondBoard extends View {
 
   createSummary() {
     const t = theme();
+    if (this.createKind === "pr") {
+      const pr = this.pickedPr;
+      if (!pr) {
+        return h_flex().id("create-summary").gap(8).items_center().px(14).py(9).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).text_size(12).min_w(0)
+          .child(div().flex_none().text_color(t.dim).child("elige una PR o rama"))
+          .child(div().flex_none().text_color(t.dim).child("·"))
+          .child(div().flex_none().child(this.agent));
+      }
+      const prLabel = pr.kind === "pr" && pr.number ? `PR #${pr.number} · rama ${pr.head} → ${pr.base}` : `rama ${pr.head} → ${pr.base}`;
+      const where = pr.is_hub ? `${pr.repo_label || pr.repo_url} (hub)` : (pr.repo_label || pr.repo_url);
+      return h_flex().id("create-summary").gap(8).items_center().px(14).py(9).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).text_size(12).min_w(0)
+        .child(div().flex_none().text_color(t.accent).font_semibold().child(prLabel))
+        .child(div().flex_none().text_color(t.dim).child("·"))
+        .child(this.hostBadge(pr.host))
+        .child(div().flex_1().min_w(0).truncate().child(where))
+        .when(Boolean(pr.is_hub), (el) => el.child(div().flex_none().text_color(t.accent).child("hub")))
+        .child(div().flex_none().text_color(t.dim).child("·"))
+        .child(div().flex_none().child(this.agent));
+    }
     const it = this.pickedIssue;
     const what = it ? (it.key ?? (it.number ? `#${it.number}` : "issue")) : this.source === "manual" ? "historia a mano" : "sin issue";
     const where = this.mode === "hub" ? (this.repoSel?.label ? `${this.repoSel.label} (hub)` : String(this.fields.hub.value() ?? "") || "hub sin elegir")
@@ -1783,6 +1999,20 @@ export default class BondBoard extends View {
         .child(div().flex_1().text_size(UI.text.title + 2).font_family(UI.fontSans).font_semibold().child("Nuevo ticket"))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .child(v_flex().id("create-body").flex_1().min_h(0).px(16).py(12).gap(10).overflow_y_scrollbar()
+        .child(h_flex().id("create-kind").gap(6).items_center()
+          .child(this.choice("kind-scratch", "De cero", this.createKind === "scratch", () => {
+            this.createKind = "scratch";
+            this.errors = {};
+            this.error = null;
+          }))
+          .child(this.choice("kind-pr", "Desde una PR", this.createKind === "pr", (cx) => {
+            this.createKind = "pr";
+            this.errors = {};
+            this.error = null;
+            if (this.prResults === null && !this.prSearching) {
+              this.searchPrs(cx, "", "");
+            }
+          })))
         .child(this.createWhat()).child(this.createWhere()).child(this.createWho()))
       .child(v_flex().flex_none().gap(8).px(16).py(12).border_t_1().border_color(t.border)
         .child(this.createSummary())

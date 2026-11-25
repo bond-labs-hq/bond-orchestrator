@@ -4,6 +4,7 @@
 
 ### Novedades
 
+- **Nuevo ticket «Desde una PR» (UI):** el diálogo «Nuevo ticket» añade al principio el selector **De cero** | **Desde una PR**. En «Desde una PR» se pueden buscar PRs abiertas de GitHub y Azure DevOps (con debounce, chip de host, estados de carga/error/vacío y PRs de forks o cerradas deshabilitadas con el motivo) o pegar la URL de una PR o rama (`GET /api/v1/prs/resolve`). Al elegirla se rellenan el título y la historia (editables), quedan fijos el repo, la rama y la base (marcando `hub` si el repo lo es) y el resumen muestra `PR #n · rama X → base` (o `rama X → base` sin PR).
 - **Tickets desde una PR o rama remota (API):** `GET /api/v1/prs/search` busca PRs abiertas en GitHub (las que te implican o las de un repo) y Azure DevOps (las activas de un repo o de los proyectos de la organización); `GET /api/v1/prs/resolve` lee la URL de una PR o de una rama; `POST /api/v1/tickets` con `source_pr_url` crea el ticket sobre esa rama, con id `gh-<owner>-<repo>-pr-<n>` o `az-<org>-pr-<n>`. Se niegan forks y PRs cerradas.
 - **Ejecución y entrega sobre la rama de la PR (repo único):** al arrancar un ticket con `source_pr_url`, el run hace checkout de `origin/<rama>` (en lugar de partir de la base), recibe en el prompt la URL, título y descripción de la PR, y al entregar (`PUSH_SCRIPT`) exige fast-forward respecto a `origin/<rama>` sin `--force` (si la rama remota avanzó, bloquea el run con mensaje claro conservando el bundle) y enlaza la PR existente (`created: false`).
 
