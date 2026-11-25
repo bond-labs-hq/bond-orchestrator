@@ -387,7 +387,12 @@ export async function approveHubFixes(api, runId) {
 /** "Estimated cost" shown before launching: the run's budget cap and timeout. */
 export function launchSummary(ticket) {
   const budget = Number(ticket?.budget_usd || 0).toFixed(2);
-  return `Coste estimado: hasta $${budget} USD (tope del run) · ${timeoutLabel(ticket?.timeout_minutes)} · agente ${ticket?.agent ?? "pi"}`;
+  const base = `Coste estimado: hasta $${budget} USD (tope del run) · ${timeoutLabel(ticket?.timeout_minutes)} · agente ${ticket?.agent ?? "pi"}`;
+  if (ticket?.source_pr_url && ticket?.target_branch) {
+    const branch = ticket.base_branch ? `${ticket.target_branch} → ${ticket.base_branch}` : ticket.target_branch;
+    return `${base} · rama ${branch}`;
+  }
+  return base;
 }
 
 /** «sin timeout» for 0 or nothing (the default), «timeout N min» otherwise. */
@@ -481,6 +486,9 @@ export function validateNewTicket(form) {
   if (!title) errors.title = "Pon un título";
   else if (title.length > 200) errors.title = "Máximo 200 caracteres";
 
+  const sourcePrUrl = String(f.source_pr_url ?? "").trim();
+  const fromPr = f.kind === "pr" || Boolean(sourcePrUrl);
+
   // El botón «Lista de repos» ya no se ofrece en el dialog (TICKET_MODES), pero el modo
   // sigue siendo válido: la funcionalidad de equipo por lista de repos se conserva.
   const mode = ["repo", "list", "hub"].includes(f.mode) ? f.mode : "repo";
@@ -488,7 +496,7 @@ export function validateNewTicket(form) {
   if (!AGENTS.includes(agent)) errors.agent = `Agente desconocido: ${agent}`;
 
   const base = String(f.base ?? "").trim();
-  if (base && !BRANCH.test(base)) errors.base = "Rama no válida";
+  if (!fromPr && base && !BRANCH.test(base)) errors.base = "Rama no válida";
 
   const model = agent === "pi" && f.model ? String(f.model).trim() : null;
 
@@ -497,10 +505,18 @@ export function validateNewTicket(form) {
   // Plan bond-app-ajustes-imagen P4: only sent when ticked (privileged container).
   if (f.docker === true) body.docker = true;
   if (model) body.model = model;
-  if (mode !== "repo" && f.team_engine) {
+  if ((mode !== "repo" || f.is_hub) && f.team_engine) {
     body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";
   }
-  if (mode === "repo") {
+  if (fromPr) {
+    if (!sourcePrUrl) {
+      errors.source_pr_url = "Elige una PR o pega su URL";
+    } else if (!/^https:\/\/.+/.test(sourcePrUrl)) {
+      errors.source_pr_url = "URL no válida: pega la URL de una PR o rama de GitHub o Azure Repos";
+    } else {
+      body.source_pr_url = sourcePrUrl;
+    }
+  } else if (mode === "repo") {
     const url = String(f.repo ?? "").trim();
     if (!GITHUB_URL.test(url) && !AZURE_URL.test(url)) {
       errors.repo = "URL de GitHub (https://github.com/org/repo) o de Azure Repos (https://dev.azure.com/org/proyecto/_git/repo)";
@@ -663,4 +679,49 @@ export async function getDeletePreview(api, ticketId) {
  */
 export function needsWizard(state) {
   return Boolean(state) && state.complete === false && state.setup_done === false;
+}
+
+const SOURCE_ERROR_MESSAGES = {
+  source_invalid: "URL no válida: pega la URL de una PR o rama de GitHub o Azure Repos",
+  source_not_found: "No se encontró esa PR o rama (o la credencial no tiene acceso)",
+  source_fork: "La PR viene de un fork: bond-app no puede hacer push a su rama",
+  source_closed: "La PR está cerrada o mergeada: solo se pueden usar PRs abiertas",
+  source_azure_hub: "Los hubs de Azure DevOps todavía no se pueden lanzar desde una PR",
+  github_not_configured: "GitHub no está configurado: conéctalo en Ajustes",
+  azure_not_configured: "Azure DevOps no está configurado: conéctalo en Ajustes",
+  github_api_error: "Error al consultar GitHub",
+  azure_api_error: "Error al consultar Azure DevOps",
+  ticket_invalid: "No se pudo crear el ticket con esa PR (¿ya existe un ticket para ella?)",
+};
+
+/** Map API error codes from PR search/resolve/create (`source_*`, `github_*`, `azure_*`) to Spanish. */
+export function formatSourceError(err) {
+  const code = String(err?.message ?? err ?? "").trim();
+  if (!code) return "Error desconocido";
+  if (SOURCE_ERROR_MESSAGES[code]) return SOURCE_ERROR_MESSAGES[code];
+  if (code.startsWith("github_api_error")) return "Error al consultar GitHub";
+  if (code.startsWith("azure_api_error")) return "Error al consultar Azure DevOps";
+  return code;
+}
+
+/** Split `owner/repo` (optionally followed by filter words) from a plain search query. */
+export function parsePrSearchInput(raw) {
+  const s = String(raw ?? "").trim();
+  const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\s+(.*))?$/.exec(s);
+  if (m) return { repo: m[1], q: (m[2] ?? "").trim() };
+  return { repo: "", q: s };
+}
+
+/** P3: search open pull requests in GitHub and Azure DevOps. */
+export async function searchPullRequests(api, { q = "", repo = "" } = {}) {
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (repo) params.set("repo", repo);
+  const qs = params.toString();
+  return api(`/prs/search${qs ? `?${qs}` : ""}`);
+}
+
+/** P3: resolve a PR or branch URL (GitHub or Azure Repos) to its metadata. */
+export async function resolvePullRequest(api, url) {
+  return api(`/prs/resolve?url=${encodeURIComponent(String(url ?? "").trim())}`);
 }

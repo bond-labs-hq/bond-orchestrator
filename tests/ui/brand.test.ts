@@ -306,6 +306,88 @@ describe('brand.js and the P6 models', () => {
     assert.match(board.validateNewTicket({ title: 't', mode: 'hub', hub: 'http://github.com/o/h', budget: '1', timeout: '5' }).errors.hub, /URL/);
   });
 
+  it('P3: validates a ticket from PR (source_pr_url), formats launchSummary and maps source_* errors', async () => {
+    const base = { title: 'Arreglar PR', agent: 'pi', budget: '2', timeout: '0' };
+    const okPr = board.validateNewTicket({
+      ...base,
+      kind: 'pr',
+      source_pr_url: 'https://github.com/org/api/pull/42',
+      story: 'Historia editada',
+    });
+    assert.strictEqual(okPr.ok, true, JSON.stringify(okPr.errors));
+    assert.deepStrictEqual(okPr.body, {
+      title: 'Arreglar PR',
+      agent: 'pi',
+      bondify: true,
+      source_pr_url: 'https://github.com/org/api/pull/42',
+      budget_usd: 2,
+      timeout_minutes: 0,
+      verify_commands: [],
+      story: 'Historia editada',
+    });
+    assert.strictEqual(okPr.body.repo_url, undefined);
+    assert.strictEqual(okPr.body.base_branch, undefined);
+
+    // Hub PR carries team_engine when is_hub is set
+    const okHubPr = board.validateNewTicket({
+      ...base,
+      kind: 'pr',
+      source_pr_url: 'https://github.com/org/hub/pull/7',
+      is_hub: true,
+      team_engine: 'herdr',
+    });
+    assert.strictEqual(okHubPr.ok, true);
+    assert.strictEqual(okHubPr.body.team_engine, 'herdr');
+
+    // Missing or invalid source_pr_url when kind === 'pr'
+    const missingPr = board.validateNewTicket({ ...base, kind: 'pr', source_pr_url: '' });
+    assert.strictEqual(missingPr.ok, false);
+    assert.ok(missingPr.errors.source_pr_url);
+    const badUrlPr = board.validateNewTicket({ ...base, kind: 'pr', source_pr_url: 'not-a-url' });
+    assert.strictEqual(badUrlPr.ok, false);
+    assert.ok(badUrlPr.errors.source_pr_url);
+
+    // launchSummary includes branch for PR tickets and stays unchanged for scratch tickets
+    assert.strictEqual(
+      board.launchSummary({ budget_usd: 2, timeout_minutes: 0, agent: 'pi' }),
+      'Coste estimado: hasta $2.00 USD (tope del run) · sin timeout · agente pi'
+    );
+    assert.strictEqual(
+      board.launchSummary({
+        budget_usd: 2,
+        timeout_minutes: 0,
+        agent: 'pi',
+        source_pr_url: 'https://github.com/org/api/pull/42',
+        target_branch: 'feat/x',
+        base_branch: 'main',
+      }),
+      'Coste estimado: hasta $2.00 USD (tope del run) · sin timeout · agente pi · rama feat/x → main'
+    );
+
+    // parsePrSearchInput splits owner/repo and filter words
+    assert.deepStrictEqual(board.parsePrSearchInput('org/api'), { repo: 'org/api', q: '' });
+    assert.deepStrictEqual(board.parsePrSearchInput('org/api login fix'), { repo: 'org/api', q: 'login fix' });
+    assert.deepStrictEqual(board.parsePrSearchInput('login fix'), { repo: '', q: 'login fix' });
+
+    // formatSourceError maps source_* / github_* / azure_* to Spanish
+    assert.match(board.formatSourceError('source_fork'), /fork/);
+    assert.match(board.formatSourceError('source_closed'), /cerrada o mergeada/);
+    assert.match(board.formatSourceError('source_not_found'), /No se encontró/);
+    assert.match(board.formatSourceError('github_not_configured'), /Ajustes/);
+    assert.match(board.formatSourceError('azure_not_configured'), /Ajustes/);
+    assert.match(board.formatSourceError(new Error('source_azure_hub')), /Azure DevOps/);
+
+    // searchPullRequests and resolvePullRequest hit the P1 endpoints
+    const calls: string[] = [];
+    const fakeApi = async (p: string) => { calls.push(p); return {}; };
+    await board.searchPullRequests(fakeApi, { q: 'auth', repo: 'org/api' });
+    await board.resolvePullRequest(fakeApi, 'https://github.com/org/api/pull/42');
+    assert.deepStrictEqual(calls, [
+      '/prs/search?q=auth&repo=org%2Fapi',
+      '/prs/resolve?url=https%3A%2F%2Fgithub.com%2Forg%2Fapi%2Fpull%2F42',
+    ]);
+  });
+
   it('creating a ticket is one POST /tickets and nothing else (it lands in Ready, D4)', async () => {
     const calls: Array<{ path: string; method?: string }> = [];
     await board.createTicket(async (p: string, o: { method?: string }) => {

@@ -800,6 +800,59 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(asRepo.includes('Hub detectado, tratado como repo normal') && asRepo.includes('Usarlo como hub') && !asRepo.includes('org/hub (hub)'));
   });
 
+  it('Nuevo ticket «Desde una PR» (P3): selector De cero | Desde una PR, búsqueda, forks/cerradas deshabilitadas, resumen y hub', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
+    const dir = path.join(scratch, 'bond-board-create-pr');
+    fs.cpSync(path.join(modsDir, 'bond-board'), dir, { recursive: true, filter: (src) => !/gpui-kit\.d\.ts$|jsconfig\.json$/.test(src) });
+    const main = path.join(dir, 'main.js');
+    let src = fs.readFileSync(main, 'utf8');
+    src = src.replace(/(import \{[^}]*?)\bprops, /, '$1') + `\nfunction props() { return ${JSON.stringify({ view: 'create', overlay: 'o1' })}; }\n`;
+    const spec = (patches: Array<[string, string]> = []) => {
+      let out = src;
+      for (const [a, b] of patches) {
+        assert.ok(out.includes(a), `'${a}' found`);
+        out = out.replace(a, b);
+      }
+      fs.writeFileSync(main, out);
+      return execFileSync('herdr-app', ['check', dir, '--print-spec'], { env: { ...process.env, HERDR_APP_HOME: path.join(scratch, 'home') }, encoding: 'utf8', stdio: 'pipe', timeout: 60_000 });
+    };
+
+    // 1. Selector visible al principio: De cero (por defecto) | Desde una PR.
+    const scratchSpec = spec();
+    assert.match(scratchSpec, /check passed/);
+    assert.ok(scratchSpec.includes('kind-scratch') && scratchSpec.includes('kind-pr') && scratchSpec.includes('De cero') && scratchSpec.includes('Desde una PR'));
+
+    // 2. Modo «Desde una PR»: lista con loading/error/vacío, chip de host y PR de fork deshabilitada.
+    const prList = spec([
+      ['this.createKind = "scratch";', 'this.createKind = "pr";'],
+      ['this.prResults = null;', 'this.prResults = [{ url: "https://github.com/org/api/pull/42", host: "github", number: 42, title: "Arreglar login", repo_label: "org/api", draft: false }, { url: "https://dev.azure.com/acme/P/_git/web/pullrequest/9", host: "azure", number: 9, title: "Fork PR", repo_label: "acme/P/web", is_fork: true }];'],
+    ]);
+    assert.ok(prList.includes('pr-list') && prList.includes('Arreglar login') && prList.includes('#42'));
+    assert.ok(prList.includes('"GitHub"') && prList.includes('"Azure"'));
+    assert.ok(prList.includes('fork, solo lectura'), 'PR de fork deshabilitada con motivo');
+    assert.ok(prList.includes('Elige primero una PR o pega su URL arriba'), 'Dónde espera la PR');
+
+    // 3. PR elegida: rellena Qué (título/historia editables), fija Dónde (sin buscador ni base editable) y resumen «PR #n · rama X → base».
+    const prPicked = spec([
+      ['this.createKind = "scratch";', 'this.createKind = "pr";'],
+      ['this.pickedPr = null;', 'this.pickedPr = { kind: "pr", host: "github", url: "https://github.com/org/api/pull/42", repo_url: "https://github.com/org/api.git", repo_label: "org/api", number: 42, title: "Arreglar login", body: "Detalle", head: "feat/login", base: "main", state: "open", is_fork: false, is_hub: false };'],
+      ['this.prChoosing = true;', 'this.prChoosing = false;'],
+    ]);
+    assert.ok(prPicked.includes('pr-change') && prPicked.includes('desde PR #42'));
+    assert.ok(prPicked.includes('pr-where-repo') && prPicked.includes('pr-where-branch') && prPicked.includes('feat/login → main'));
+    assert.ok(!prPicked.includes('repo-change') && !prPicked.includes('rf-todos'), 'repo y base no editables');
+    assert.ok(prPicked.includes('PR #42 · rama feat/login → main'), 'resumen con PR, rama y base');
+
+    // 4. Rama sin PR y hub: resumen «rama X → base» y «hub» (y Motor de equipo al abrir Opciones).
+    const branchHub = spec([
+      ['this.createKind = "scratch";', 'this.createKind = "pr";'],
+      ['this.pickedPr = null;', 'this.pickedPr = { kind: "branch", host: "github", url: "https://github.com/org/hub/tree/feat/x", repo_url: "https://github.com/org/hub.git", repo_label: "org/hub", title: "feat/x", body: "", head: "feat/x", base: "main", state: "open", is_fork: false, is_hub: true };'],
+      ['this.prChoosing = true;', 'this.prChoosing = false;'],
+      ['this.optionsOpen = false;', 'this.optionsOpen = true;'],
+    ]);
+    assert.ok(branchHub.includes('rama feat/x → main') && !branchHub.includes('PR #'));
+    assert.ok(branchHub.includes('pr-where-hub') && branchHub.includes('"hub"') && branchHub.includes('Motor de equipo'));
+  });
+
   it('Ajustes P1 (2026-11-24): diálogo modal con secciones y marcas; el asistente recorre las mismas secciones (Agentes → GitHub → Imagen)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {
     const checkSpec = (dir: string) =>
       execFileSync('herdr-app', ['check', dir, '--print-spec'], {
