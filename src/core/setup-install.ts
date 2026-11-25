@@ -1,0 +1,922 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+import { loadConfig } from '../config.ts';
+import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
+import { install, type InstallOptions, type InstallResult } from '../../scripts/app-install.ts';
+import {
+  normalizePlatform,
+  readBondVersionFromEnv,
+  runDoctor,
+  type CommandOutput,
+  type DoctorDeps,
+  type DoctorPlatform,
+} from './doctor.ts';
+
+const execFileAsync = promisify(execFile);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export const HERDR_APP_MANIFEST_URL = 'https://releases.herdr.dev/app/latest.json';
+export const HERDR_CORE_MANIFEST_URL = 'https://releases.herdr.dev/core/latest.json';
+export const NPM_PUBLIC_REGISTRY_ARG = '--@jmanuelcorral:registry=https://registry.npmjs.org/';
+
+export interface ReleaseTarget {
+  url: string;
+  sha256: string;
+}
+
+export interface ReleaseManifest {
+  version: string;
+  targets: Record<string, ReleaseTarget>;
+}
+
+export interface FetchResponseLike {
+  ok: boolean;
+  status: number;
+  statusText?: string;
+  json: () => Promise<unknown>;
+  arrayBuffer: () => Promise<ArrayBuffer>;
+}
+
+export type FetchLike = (url: string) => Promise<FetchResponseLike>;
+
+export interface SetupRecord {
+  version: string;
+  at: string;
+  herdr_app: string | null;
+  hc: string | null;
+  bond: string | null;
+  platform: DoctorPlatform;
+}
+
+export interface SetupOptions {
+  yes?: boolean;
+  noLauncher?: boolean;
+  dryRun?: boolean;
+  port?: number;
+  host?: string;
+  dataDir?: string;
+  home?: string;
+  runnerImage?: string;
+  deps?: SetupDeps;
+}
+
+export interface SetupDeps {
+  fetch?: FetchLike;
+  runCommand?: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
+  homeDir?: string;
+  dataDir?: string;
+  herdrAppHome?: string;
+  xdgDataHome?: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  nodeVersion?: string;
+  pathEnv?: string;
+  isTTY?: boolean;
+  prompt?: (question: string) => Promise<string>;
+  log?: (line: string) => void;
+  errorLog?: (line: string) => void;
+  openHerdrApp?: (opts: { home?: string | null; herdrAppBin?: string | null }) => Promise<void>;
+  installApp?: (opts: InstallOptions) => InstallResult;
+  doctorDeps?: Partial<DoctorDeps>;
+  now?: () => Date;
+  bondAppVersion?: string;
+}
+
+export interface SetupStepResult {
+  id: string;
+  ok: boolean;
+  skipped?: boolean;
+  detail: string;
+}
+
+export interface SetupResult {
+  ok: boolean;
+  dryRun: boolean;
+  steps: SetupStepResult[];
+  record: SetupRecord | null;
+}
+
+function readPackageVersion(): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as { version?: unknown };
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 120_000): Promise<CommandOutput> {
+  try {
+    const { stdout, stderr } = await execFileAsync(cmd, args, {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+    });
+    return { ok: true, stdout: stdout || '', stderr: stderr || '' };
+  } catch (err: unknown) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    return {
+      ok: false,
+      stdout: typeof e.stdout === 'string' ? e.stdout : '',
+      stderr: typeof e.stderr === 'string' ? e.stderr : '',
+      error: e.message || String(err),
+    };
+  }
+}
+
+async function defaultPrompt(question: string): Promise<string> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
+}
+
+function extractSemver(text: string): string | null {
+  const m = /(\d+\.\d+\.\d+)/.exec(text);
+  return m ? m[1] : null;
+}
+
+export function resolveTargetKey(platform: NodeJS.Platform, arch: string): string | null {
+  if (platform === 'linux' && arch === 'x64') return 'linux-x86_64';
+  if (platform === 'linux' && arch === 'arm64') return 'linux-aarch64';
+  if (platform === 'darwin' && arch === 'arm64') return 'macos-aarch64';
+  if (platform === 'darwin' && arch === 'x64') return 'macos-x86_64';
+  if (platform === 'win32' && arch === 'x64') return 'windows-x86_64';
+  return null;
+}
+
+function isYesAnswer(answer: string, defaultYes = false): boolean {
+  const norm = answer.trim().toLowerCase();
+  if (!norm) return defaultYes;
+  return norm === 'y' || norm === 'yes' || norm === 's' || norm === 'si' || norm === 'sí';
+}
+
+function isDirInPath(dir: string, pathEnv: string): boolean {
+  const resolved = path.resolve(dir);
+  return pathEnv
+    .split(path.delimiter)
+    .filter(Boolean)
+    .some((entry) => path.resolve(entry) === resolved);
+}
+
+async function detectBinaryVersion(
+  name: string,
+  localBinDir: string,
+  platform: NodeJS.Platform,
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>
+): Promise<{ version: string | null; binPath: string | null }> {
+  const direct = await runCommand(name, ['--version'], 10_000);
+  if (direct.ok) {
+    return { version: extractSemver(direct.stdout), binPath: name };
+  }
+  const exe = platform === 'win32' ? `${name}.exe` : name;
+  const candidate = path.join(localBinDir, exe);
+  if (fs.existsSync(candidate)) {
+    const localRes = await runCommand(candidate, ['--version'], 10_000);
+    if (localRes.ok) {
+      return { version: extractSemver(localRes.stdout), binPath: candidate };
+    }
+  }
+  return { version: null, binPath: null };
+}
+
+async function fetchManifest(fetchFn: FetchLike, url: string): Promise<ReleaseManifest> {
+  const res = await fetchFn(url);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''} fetching ${url}`);
+  }
+  const data = (await res.json()) as Partial<ReleaseManifest>;
+  if (!data || typeof data.version !== 'string' || !data.targets || typeof data.targets !== 'object') {
+    throw new Error(`Invalid release manifest format from ${url}`);
+  }
+  return data as ReleaseManifest;
+}
+
+async function downloadAndVerify(
+  fetchFn: FetchLike,
+  url: string,
+  expectedSha256: string
+): Promise<{ ok: true; buffer: Buffer } | { ok: false; actualSha256: string; error: string }> {
+  const res = await fetchFn(url);
+  if (!res.ok) {
+    return {
+      ok: false,
+      actualSha256: '',
+      error: `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''} downloading ${url}`,
+    };
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  const actual = crypto.createHash('sha256').update(buffer).digest('hex').toLowerCase();
+  const expected = expectedSha256.trim().toLowerCase();
+  if (actual !== expected) {
+    return {
+      ok: false,
+      actualSha256: actual,
+      error: `sha256 mismatch (expected ${expected}, got ${actual})`,
+    };
+  }
+  return { ok: true, buffer };
+}
+
+async function extractArchive(
+  archivePath: string,
+  destDir: string,
+  platform: NodeJS.Platform,
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>
+): Promise<void> {
+  fs.mkdirSync(destDir, { recursive: true });
+  if (archivePath.endsWith('.zip')) {
+    if (platform === 'win32') {
+      const res = await runCommand(
+        'powershell',
+        ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${destDir}' -Force`],
+        60_000
+      );
+      if (!res.ok) throw new Error(res.stderr || res.error || 'Expand-Archive failed');
+      return;
+    }
+    const res = await runCommand('unzip', ['-q', archivePath, '-d', destDir], 60_000);
+    if (!res.ok) throw new Error(res.stderr || res.error || 'unzip failed');
+    return;
+  }
+  const res = await runCommand('tar', ['-xzf', archivePath, '-C', destDir], 60_000);
+  if (!res.ok) throw new Error(res.stderr || res.error || 'tar extraction failed');
+}
+
+function copyDirRecursive(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const from = path.join(src, entry.name);
+    const to = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(from, to);
+    } else if (entry.isSymbolicLink()) {
+      const target = fs.readlinkSync(from);
+      fs.rmSync(to, { force: true });
+      fs.symlinkSync(target, to);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(from, to);
+    }
+  }
+}
+
+function findFileRecursive(rootDir: string, fileName: string): string | null {
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isFile() && entry.name === fileName) return full;
+    if (entry.isDirectory()) {
+      const found = findFileRecursive(full, fileName);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function replaceSymlinkOrCopy(target: string, linkPath: string, isWindows: boolean): void {
+  fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+  fs.rmSync(linkPath, { force: true });
+  if (isWindows) {
+    fs.copyFileSync(target, linkPath);
+  } else {
+    fs.symlinkSync(target, linkPath);
+  }
+}
+
+async function installHerdrAppFromManifest(params: {
+  fetchFn: FetchLike;
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
+  platform: NodeJS.Platform;
+  arch: string;
+  homeDir: string;
+  localBinDir: string;
+  installedVersion: string | null;
+  dryRun: boolean;
+}): Promise<{ ok: boolean; version: string | null; installed: boolean; detail: string; binPath?: string }> {
+  const { fetchFn, runCommand, platform, arch, homeDir, localBinDir, installedVersion, dryRun } = params;
+  const targetKey = resolveTargetKey(platform, arch);
+  if (!targetKey) {
+    return { ok: false, version: installedVersion, installed: false, detail: `unsupported platform ${platform}/${arch}` };
+  }
+
+  let manifest: ReleaseManifest;
+  try {
+    manifest = await fetchManifest(fetchFn, HERDR_APP_MANIFEST_URL);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      version: installedVersion,
+      installed: false,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const target = manifest.targets[targetKey];
+  if (!target || typeof target.url !== 'string' || typeof target.sha256 !== 'string') {
+    const hint =
+      platform === 'darwin' && arch === 'x64'
+        ? ' (macOS Intel is not published yet; Apple Silicon only)'
+        : '';
+    return {
+      ok: false,
+      version: installedVersion,
+      installed: false,
+      detail: `no herdr-app release target for '${targetKey}'${hint}`,
+    };
+  }
+
+  if (installedVersion && compareVersions(installedVersion, manifest.version) >= 0) {
+    return {
+      ok: true,
+      version: installedVersion,
+      installed: false,
+      detail: `${installedVersion} already >= ${manifest.version}`,
+    };
+  }
+
+  if (dryRun) {
+    return {
+      ok: true,
+      version: manifest.version,
+      installed: false,
+      detail: `would download herdr-app ${manifest.version} (${targetKey}) and verify sha256`,
+    };
+  }
+
+  const dl = await downloadAndVerify(fetchFn, target.url, target.sha256);
+  if (!dl.ok) {
+    return {
+      ok: false,
+      version: installedVersion,
+      installed: false,
+      detail: `aborted without modifying installed files: ${dl.error}`,
+    };
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-herdr-app-'));
+  try {
+    const ext = target.url.endsWith('.zip') ? '.zip' : '.tar.gz';
+    const archivePath = path.join(tmpRoot, `herdr-app${ext}`);
+    const extractDir = path.join(tmpRoot, 'extract');
+    fs.writeFileSync(archivePath, dl.buffer);
+    await extractArchive(archivePath, extractDir, platform, runCommand);
+
+    const exeName = platform === 'win32' ? 'herdr-app.exe' : 'herdr-app';
+    const nestedDir = path.join(extractDir, 'herdr-app');
+    const nestedBin = path.join(nestedDir, exeName);
+    const flatBin = path.join(extractDir, exeName);
+    const srcDir = fs.existsSync(nestedBin) ? nestedDir : fs.existsSync(flatBin) ? extractDir : null;
+    if (!srcDir) {
+      return {
+        ok: false,
+        version: installedVersion,
+        installed: false,
+        detail: `archive did not contain '${exeName}'`,
+      };
+    }
+
+    const installDir = path.join(homeDir, '.local', 'share', 'herdr-app');
+    const stageDir = path.join(homeDir, '.local', 'share', `.herdr-app.tmp-${process.pid}`);
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    copyDirRecursive(srcDir, stageDir);
+    const stagedBin = path.join(stageDir, exeName);
+    if (platform !== 'win32') {
+      fs.chmodSync(stagedBin, 0o755);
+    }
+    fs.rmSync(installDir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(installDir), { recursive: true });
+    fs.renameSync(stageDir, installDir);
+
+    const installedBin = path.join(installDir, exeName);
+    const linkPath = path.join(localBinDir, exeName);
+    replaceSymlinkOrCopy(installedBin, linkPath, platform === 'win32');
+
+    return {
+      ok: true,
+      version: manifest.version,
+      installed: true,
+      detail: `installed ${manifest.version} to ${installDir} (linked ${linkPath})`,
+      binPath: linkPath,
+    };
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+async function installHcFromManifest(params: {
+  fetchFn: FetchLike;
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
+  platform: NodeJS.Platform;
+  arch: string;
+  localBinDir: string;
+  installedVersion: string | null;
+  dryRun: boolean;
+}): Promise<{ ok: boolean; version: string | null; installed: boolean; detail: string }> {
+  const { fetchFn, runCommand, platform, arch, localBinDir, installedVersion, dryRun } = params;
+  const targetKey = resolveTargetKey(platform, arch);
+  if (!targetKey) {
+    return { ok: false, version: installedVersion, installed: false, detail: `unsupported platform ${platform}/${arch}` };
+  }
+
+  let manifest: ReleaseManifest;
+  try {
+    manifest = await fetchManifest(fetchFn, HERDR_CORE_MANIFEST_URL);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      version: installedVersion,
+      installed: false,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const target = manifest.targets[targetKey];
+  if (!target || typeof target.url !== 'string' || typeof target.sha256 !== 'string') {
+    return {
+      ok: false,
+      version: installedVersion,
+      installed: false,
+      detail: `no herdr-core release target for '${targetKey}'`,
+    };
+  }
+
+  if (installedVersion && compareVersions(installedVersion, manifest.version) >= 0) {
+    return {
+      ok: true,
+      version: installedVersion,
+      installed: false,
+      detail: `${installedVersion} already >= ${manifest.version}`,
+    };
+  }
+
+  if (dryRun) {
+    return {
+      ok: true,
+      version: manifest.version,
+      installed: false,
+      detail: `would download herdr-core ${manifest.version} (${targetKey}) and verify sha256`,
+    };
+  }
+
+  const dl = await downloadAndVerify(fetchFn, target.url, target.sha256);
+  if (!dl.ok) {
+    return {
+      ok: false,
+      version: installedVersion,
+      installed: false,
+      detail: `aborted without modifying installed files: ${dl.error}`,
+    };
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-hc-'));
+  try {
+    const ext = target.url.endsWith('.zip') ? '.zip' : '.tar.gz';
+    const archivePath = path.join(tmpRoot, `herdr-core${ext}`);
+    const extractDir = path.join(tmpRoot, 'extract');
+    fs.writeFileSync(archivePath, dl.buffer);
+    await extractArchive(archivePath, extractDir, platform, runCommand);
+
+    const coreName = platform === 'win32' ? 'herdr-core.exe' : 'herdr-core';
+    const hcName = platform === 'win32' ? 'hc.exe' : 'hc';
+    const extractedCore = findFileRecursive(extractDir, coreName);
+    if (!extractedCore) {
+      return {
+        ok: false,
+        version: installedVersion,
+        installed: false,
+        detail: `archive did not contain '${coreName}'`,
+      };
+    }
+
+    fs.mkdirSync(localBinDir, { recursive: true });
+    const coreDest = path.join(localBinDir, coreName);
+    const coreStage = path.join(localBinDir, `.${coreName}.tmp-${process.pid}`);
+    fs.copyFileSync(extractedCore, coreStage);
+    if (platform !== 'win32') {
+      fs.chmodSync(coreStage, 0o755);
+    }
+    fs.renameSync(coreStage, coreDest);
+
+    const hcLink = path.join(localBinDir, hcName);
+    if (platform === 'win32') {
+      replaceSymlinkOrCopy(coreDest, hcLink, true);
+    } else {
+      replaceSymlinkOrCopy(coreName, hcLink, false);
+    }
+
+    return {
+      ok: true,
+      version: manifest.version,
+      installed: true,
+      detail: `installed ${manifest.version} to ${coreDest} (linked ${hcLink} -> ${coreName})`,
+    };
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+export function readSetupRecord(dataDir: string): SetupRecord | null {
+  const filePath = path.join(dataDir, 'setup.json');
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<SetupRecord>;
+    if (parsed && typeof parsed.version === 'string' && typeof parsed.at === 'string') {
+      return parsed as SetupRecord;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function sameSetupRecord(a: SetupRecord | null, b: SetupRecord): boolean {
+  if (!a) return false;
+  return (
+    a.version === b.version &&
+    a.herdr_app === b.herdr_app &&
+    a.hc === b.hc &&
+    a.bond === b.bond &&
+    a.platform === b.platform
+  );
+}
+
+export async function runSetup(options: SetupOptions = {}): Promise<SetupResult> {
+  const deps = options.deps ?? {};
+  const fetchFn: FetchLike = deps.fetch ?? (globalThis.fetch as unknown as FetchLike);
+  const runCommand = deps.runCommand ?? defaultRunCommand;
+  const platform = deps.platform ?? process.platform;
+  const arch = deps.arch ?? process.arch;
+  const normPlatform = normalizePlatform(platform);
+  const homeDir = deps.homeDir ?? os.homedir();
+  const dataDir = options.dataDir ?? deps.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app');
+  const herdrAppHome =
+    options.home ?? deps.herdrAppHome ?? process.env.HERDR_APP_HOME ?? path.join(homeDir, '.config', 'herdr-app');
+  const xdgDataHome =
+    deps.xdgDataHome ??
+    (process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
+      ? process.env.XDG_DATA_HOME
+      : path.join(homeDir, '.local', 'share'));
+  const localBinDir = path.join(homeDir, '.local', 'bin');
+  const pathEnv = deps.pathEnv ?? process.env.PATH ?? '';
+  const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const promptFn = deps.prompt ?? defaultPrompt;
+  const log = deps.log ?? console.log;
+  const errorLog = deps.errorLog ?? console.error;
+  const installAppFn = deps.installApp ?? install;
+  const nowFn = deps.now ?? (() => new Date());
+  const dryRun = Boolean(options.dryRun);
+  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
+  const bondAppVersion = deps.bondAppVersion ?? readPackageVersion();
+
+  const steps: SetupStepResult[] = [];
+  const logStep = (icon: '✓' | '✗' | '!', label: string, detail: string, fix?: string) => {
+    log(`  ${icon} ${label}: ${detail}`);
+    if (fix) log(`    fix: ${fix}`);
+  };
+
+  log(`bond-app setup (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+
+  // Step 1: Requirements (Node >= 22.15, Docker usable without sudo) via doctor
+  const doctorReport = await runDoctor({
+    port,
+    host,
+    dataDir,
+    home: herdrAppHome,
+    runnerImage: options.runnerImage,
+    deps: {
+      ...deps.doctorDeps,
+      runCommand,
+      nodeVersion: deps.nodeVersion,
+      platform,
+    },
+  });
+
+  const nodeCheck = doctorReport.checks.find((c) => c.id === 'node')!;
+  const dockerCheck = doctorReport.checks.find((c) => c.id === 'docker')!;
+
+  if (nodeCheck.status === 'fail') {
+    logStep('✗', nodeCheck.name, nodeCheck.detail, nodeCheck.fix);
+    steps.push({ id: 'node', ok: false, detail: nodeCheck.detail });
+    return { ok: false, dryRun, steps, record: null };
+  }
+  logStep('✓', nodeCheck.name, nodeCheck.detail);
+  steps.push({ id: 'node', ok: true, detail: nodeCheck.detail });
+
+  if (dockerCheck.status === 'fail') {
+    logStep('✗', dockerCheck.name, dockerCheck.detail, dockerCheck.fix);
+    steps.push({ id: 'docker', ok: false, detail: dockerCheck.detail });
+    return { ok: false, dryRun, steps, record: null };
+  }
+  logStep(dockerCheck.status === 'warn' ? '!' : '✓', dockerCheck.name, dockerCheck.detail, dockerCheck.fix);
+  steps.push({ id: 'docker', ok: true, detail: dockerCheck.detail });
+
+  // Step 2: herdr-app & hc (only install/update if missing or below minimum; verify sha256 before extract)
+  const detectedHerdrApp = await detectBinaryVersion('herdr-app', localBinDir, platform, runCommand);
+  let herdrAppVersion = detectedHerdrApp.version;
+  let herdrAppBinPath = detectedHerdrApp.binPath;
+  const herdrAppNeedsInstall =
+    !herdrAppVersion || compareVersions(herdrAppVersion, MIN_HERDR_APP_VERSION) < 0;
+
+  if (!herdrAppNeedsInstall) {
+    const detail = `${herdrAppVersion} (>= ${MIN_HERDR_APP_VERSION})`;
+    logStep('✓', 'herdr-app', detail);
+    steps.push({ id: 'herdr-app', ok: true, skipped: true, detail });
+  } else {
+    const res = await installHerdrAppFromManifest({
+      fetchFn,
+      runCommand,
+      platform,
+      arch,
+      homeDir,
+      localBinDir,
+      installedVersion: herdrAppVersion,
+      dryRun,
+    });
+    if (!res.ok) {
+      logStep('✗', 'herdr-app', res.detail);
+      steps.push({ id: 'herdr-app', ok: false, detail: res.detail });
+      return { ok: false, dryRun, steps, record: null };
+    }
+    herdrAppVersion = res.version;
+    if (res.binPath) herdrAppBinPath = res.binPath;
+    logStep('✓', 'herdr-app', res.detail);
+    steps.push({ id: 'herdr-app', ok: true, detail: res.detail });
+  }
+
+  const detectedHc = await detectBinaryVersion('hc', localBinDir, platform, runCommand);
+  let hcVersion = detectedHc.version;
+  const hcNeedsInstall = !hcVersion || compareVersions(hcVersion, MIN_HC_VERSION) < 0;
+
+  if (!hcNeedsInstall) {
+    const detail = `${hcVersion} (>= ${MIN_HC_VERSION})`;
+    logStep('✓', 'hc (herdr-core)', detail);
+    steps.push({ id: 'hc', ok: true, skipped: true, detail });
+  } else {
+    const res = await installHcFromManifest({
+      fetchFn,
+      runCommand,
+      platform,
+      arch,
+      localBinDir,
+      installedVersion: hcVersion,
+      dryRun,
+    });
+    if (!res.ok) {
+      logStep('✗', 'hc (herdr-core)', res.detail);
+      steps.push({ id: 'hc', ok: false, detail: res.detail });
+      return { ok: false, dryRun, steps, record: null };
+    }
+    hcVersion = res.version;
+    logStep('✓', 'hc (herdr-core)', res.detail);
+    steps.push({ id: 'hc', ok: true, detail: res.detail });
+  }
+
+  if (!isDirInPath(localBinDir, pathEnv)) {
+    logStep(
+      '!',
+      'PATH',
+      `${localBinDir} is not in PATH`,
+      normPlatform === 'windows'
+        ? `Add ${localBinDir} to your user PATH`
+        : `Add to your shell profile: export PATH="$HOME/.local/bin:$PATH"`
+    );
+  }
+
+  // Step 3: bond CLI and bond-app global npm packages (only if missing or below minimum)
+  const targetBondVersion = readBondVersionFromEnv();
+  const bondRes = await runCommand('bond', ['--version'], 10_000);
+  let bondVersion = bondRes.ok ? extractSemver(bondRes.stdout) : null;
+  const bondNeedsInstall = !bondRes.ok || (bondVersion !== null && compareVersions(bondVersion, targetBondVersion) < 0);
+
+  if (!bondNeedsInstall) {
+    const detail = `${bondVersion ?? 'installed'} (>= ${targetBondVersion})`;
+    logStep('✓', 'bond CLI', detail);
+    steps.push({ id: 'bond', ok: true, skipped: true, detail });
+  } else if (dryRun) {
+    const detail = `would run: npm install -g @jmanuelcorral/bond@${targetBondVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
+    logStep('✓', 'bond CLI', detail);
+    steps.push({ id: 'bond', ok: true, skipped: true, detail });
+    bondVersion = targetBondVersion;
+  } else {
+    const npmRes = await runCommand(
+      'npm',
+      ['install', '-g', `@jmanuelcorral/bond@${targetBondVersion}`, NPM_PUBLIC_REGISTRY_ARG],
+      180_000
+    );
+    if (!npmRes.ok) {
+      const fix = `npm install -g @jmanuelcorral/bond@${targetBondVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
+      logStep('✗', 'bond CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond', ok: false, detail: 'npm install failed' });
+      return { ok: false, dryRun, steps, record: null };
+    }
+    const postBond = await runCommand('bond', ['--version'], 10_000);
+    bondVersion = (postBond.ok ? extractSemver(postBond.stdout) : null) ?? targetBondVersion;
+    const detail = `installed ${bondVersion}`;
+    logStep('✓', 'bond CLI', detail);
+    steps.push({ id: 'bond', ok: true, detail });
+  }
+
+  const bondAppRes = await runCommand('bond-app', ['--version'], 10_000);
+  const installedBondAppVer = bondAppRes.ok ? extractSemver(bondAppRes.stdout) : null;
+  const bondAppNeedsInstall =
+    !bondAppRes.ok || (installedBondAppVer !== null && compareVersions(installedBondAppVer, bondAppVersion) < 0);
+
+  if (!bondAppNeedsInstall) {
+    const detail = `${installedBondAppVer ?? bondAppVersion} (>= ${bondAppVersion})`;
+    logStep('✓', 'bond-app CLI', detail);
+    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+  } else if (dryRun) {
+    const detail = `would run: npm install -g @jmanuelcorral/bond-app@${bondAppVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
+    logStep('✓', 'bond-app CLI', detail);
+    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+  } else {
+    const npmRes = await runCommand(
+      'npm',
+      ['install', '-g', `@jmanuelcorral/bond-app@${bondAppVersion}`, NPM_PUBLIC_REGISTRY_ARG],
+      180_000
+    );
+    if (!npmRes.ok) {
+      const fix = `npm install -g @jmanuelcorral/bond-app@${bondAppVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
+      logStep('✗', 'bond-app CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
+      return { ok: false, dryRun, steps, record: null };
+    }
+    const detail = `installed ${bondAppVersion}`;
+    logStep('✓', 'bond-app CLI', detail);
+    steps.push({ id: 'bond-app', ok: true, detail });
+  }
+
+  // Step 4: Layout, mods, themes + optional desktop launcher
+  let wantLauncher = false;
+  if (options.noLauncher) {
+    wantLauncher = false;
+  } else if (options.yes) {
+    wantLauncher = true;
+  } else if (isTTY && !dryRun) {
+    const ans = await promptFn('  Install desktop launcher «bond»? [y/N] ');
+    wantLauncher = isYesAnswer(ans, false);
+  }
+
+  if (dryRun) {
+    const detail = `would install layout, mods and themes into ${herdrAppHome}${wantLauncher ? ' (with launcher)' : ''}`;
+    logStep('✓', 'Layout, mods & themes', detail);
+    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
+  } else {
+    try {
+      const tokenFile = path.join(path.resolve(dataDir), 'token');
+      const res = installAppFn({
+        home: herdrAppHome,
+        api: `http://${host}:${port}/api/v1`,
+        tokenFile,
+        check: false,
+        skipVersionCheck: true,
+        force: false,
+        launcher: wantLauncher,
+        dataHome: xdgDataHome,
+        customHome: Boolean(options.home || deps.herdrAppHome || process.env.HERDR_APP_HOME),
+      });
+      const detail = `installed in ${res.home} (${res.mods.length} mods, ${res.themes.length} themes${res.launcher ? ', launcher' : ''})`;
+      logStep('✓', 'Layout, mods & themes', detail);
+      steps.push({ id: 'app-integration', ok: true, detail });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logStep('✗', 'Layout, mods & themes', msg);
+      steps.push({ id: 'app-integration', ok: false, detail: msg });
+      return { ok: false, dryRun, steps, record: null };
+    }
+  }
+
+  // Step 5: Data dir (~/.bond-app, 0700) and API token (0600)
+  if (dryRun) {
+    const detail = `would ensure ${dataDir} (0700) and token (0600)`;
+    logStep('✓', 'Data dir & token', detail);
+    steps.push({ id: 'data-dir', ok: true, skipped: true, detail });
+  } else {
+    loadConfig({ dataDir, host, port });
+    const detail = `${dataDir} (0700) and token (0600) ready`;
+    logStep('✓', 'Data dir & token', detail);
+    steps.push({ id: 'data-dir', ok: true, detail });
+  }
+
+  // Step 6: Runner image (check only, never build — D5)
+  const imageCheck = doctorReport.checks.find((c) => c.id === 'runner-image');
+  if (imageCheck) {
+    const icon = imageCheck.status === 'ok' ? '✓' : '!';
+    const detail =
+      imageCheck.status === 'ok'
+        ? imageCheck.detail
+        : `${imageCheck.detail} — build it in the herdr-app wizard`;
+    logStep(icon, 'Runner image', detail);
+    steps.push({ id: 'runner-image', ok: true, detail });
+  }
+
+  // Step 7: Open herdr-app with the bond layout (without touching the window further)
+  if (dryRun) {
+    const detail = `would open herdr-app with layout 'bond'`;
+    logStep('✓', 'Open herdr-app', detail);
+    steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail });
+  } else if (deps.openHerdrApp) {
+    try {
+      await deps.openHerdrApp({ home: herdrAppHome, herdrAppBin: herdrAppBinPath });
+      const detail = 'opened with layout bond';
+      logStep('✓', 'Open herdr-app', detail);
+      steps.push({ id: 'open-herdr-app', ok: true, detail });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logStep('!', 'Open herdr-app', `${msg} (run 'bond-app open' later)`);
+      steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
+    }
+  } else {
+    const { openHerdrApp } = await import('../cli.ts');
+    try {
+      await openHerdrApp({ home: herdrAppHome, herdrAppBin: herdrAppBinPath });
+      const detail = 'opened with layout bond';
+      logStep('✓', 'Open herdr-app', detail);
+      steps.push({ id: 'open-herdr-app', ok: true, detail });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logStep('!', 'Open herdr-app', `${msg} (run 'bond-app open' later)`);
+      steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
+    }
+  }
+
+  // Step 8: Write ~/.bond-app/setup.json (idempotent: skip rewrite if unchanged)
+  const record: SetupRecord = {
+    version: bondAppVersion,
+    at: nowFn().toISOString(),
+    herdr_app: herdrAppVersion,
+    hc: hcVersion,
+    bond: bondVersion,
+    platform: normPlatform,
+  };
+
+  if (dryRun) {
+    const detail = `would write ${path.join(dataDir, 'setup.json')}`;
+    logStep('✓', 'setup.json', detail);
+    steps.push({ id: 'setup-record', ok: true, skipped: true, detail });
+  } else {
+    const existing = readSetupRecord(dataDir);
+    const setupPath = path.join(dataDir, 'setup.json');
+    if (sameSetupRecord(existing, record)) {
+      logStep('✓', 'setup.json', `unchanged (${setupPath})`);
+      steps.push({ id: 'setup-record', ok: true, skipped: true, detail: 'unchanged' });
+      return { ok: true, dryRun, steps, record: existing };
+    }
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(setupPath, JSON.stringify(record, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    logStep('✓', 'setup.json', `written (${setupPath})`);
+    steps.push({ id: 'setup-record', ok: true, detail: `written (${setupPath})` });
+  }
+
+  void errorLog;
+  return { ok: true, dryRun, steps, record };
+}
+
+export function warnFirstRunIfNeeded(opts: { dataDir?: string; deps?: SetupDeps } = {}): void {
+  const deps = opts.deps ?? {};
+  const homeDir = deps.homeDir ?? os.homedir();
+  const dataDir = opts.dataDir ?? deps.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app');
+  if (readSetupRecord(dataDir)) return;
+  const log = deps.log ?? console.log;
+  log("bond-app: initial setup has not been run yet. Run 'bond-app setup' to configure it.");
+}
+
+export async function maybeHandleFirstRun(opts: {
+  fromStart: boolean;
+  dataDir?: string;
+  deps?: SetupDeps;
+}): Promise<{ ranSetup: boolean; setupOk: boolean }> {
+  const deps = opts.deps ?? {};
+  const homeDir = deps.homeDir ?? os.homedir();
+  const dataDir = opts.dataDir ?? deps.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app');
+  if (readSetupRecord(dataDir)) {
+    return { ranSetup: false, setupOk: true };
+  }
+
+  const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const log = deps.log ?? console.log;
+  const promptFn = deps.prompt ?? defaultPrompt;
+
+  if (!isTTY) {
+    log("bond-app: initial setup has not been run yet. Run 'bond-app setup' to configure it.");
+    return { ranSetup: false, setupOk: true };
+  }
+
+  const msg = opts.fromStart
+    ? "bond-app has not been set up yet. Run 'bond-app setup' first? [y/N] "
+    : "bond-app has not been set up yet. Run 'bond-app setup' now? [y/N] ";
+  const ans = await promptFn(msg);
+  if (!isYesAnswer(ans, false)) {
+    return { ranSetup: false, setupOk: true };
+  }
+
+  const res = await runSetup({ dataDir, deps });
+  return { ranSetup: true, setupOk: res.ok };
+}
