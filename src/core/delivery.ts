@@ -209,14 +209,19 @@ export const PUSH_SCRIPT = [
   .replace('${PUSH_EXIT_WORKFLOWS}', String(PUSH_EXIT.workflows))
   .replace('${PUSH_EXIT_NON_FF}', String(PUSH_EXIT.nonFastForward));
 
+export type SiblingPullRequest = string | { name: string; url?: string | null };
+
 /** The pull request's body: the ticket summary, the run and its verification. */
-export function pullRequestBody(ticket: Ticket, run: Run, verification: string[], target?: { base: string; others: string[] }): string {
+export function pullRequestBody(ticket: Ticket, run: Run, verification: string[], target?: { base: string; others: SiblingPullRequest[] }): string {
   const lines = [`## ${ticket.title}`, ''];
   if (ticket.description) lines.push(ticket.description.trim(), '');
   if (ticket.prompt) lines.push('**Encargo al agente**', '', '> ' + ticket.prompt.trim().split('\n').join('\n> '), '');
   lines.push(`- Ticket: \`${ticket.id}\``, `- Run: \`${run.id}\``, `- Agente: ${ticket.agent}${ticket.model ? ` (${ticket.model})` : ''}`);
   lines.push(`- Rama: \`${ticket.target_branch}\` → \`${target?.base ?? ticket.base_branch}\``);
-  if (target && target.others.length > 0) lines.push(`- Mismo ticket en: ${target.others.join(', ')}`);
+  if (target && target.others.length > 0) {
+    const formatted = target.others.map((o) => (typeof o === 'string' ? o : o.url ? `[${o.name}](${o.url})` : o.name));
+    lines.push(`- Mismo ticket en: ${formatted.join(', ')}`);
+  }
   if (verification.length > 0) {
     lines.push('', '**Verificación**', '', ...verification.map((v) => `- ${v}`));
   } else {

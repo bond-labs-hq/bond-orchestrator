@@ -143,9 +143,11 @@ export class HubSession {
    * Clone an existing hub on its base and mount its repos. Repos without a supported url,
    * without a credential for their host/org, or that the token cannot read, are left out
    * and reported (the analysis turns them into gaps): the mount itself only fails if the
-   * hub cannot be cloned or read.
+   * hub cannot be cloned or read. When `targetBranch` is given (D5, ticket from PR),
+   * creates a local branch from `origin/<targetBranch>` in the hub and in every repo where
+   * that remote branch exists, without moving off their base.
    */
-  async mountExisting(hubUrl: string, hubBase: string, token: TokenForRepo): Promise<MountResult> {
+  async mountExisting(hubUrl: string, hubBase: string, token: TokenForRepo, targetBranch?: string): Promise<MountResult> {
     const hubToken = resolveRepoToken(token, hubUrl);
     if (!hubToken) throw new HubMountError(`the hub ${hubUrl} has no credential`);
     const err = await this.clone(hubUrl, HUB_DIR, hubToken);
@@ -153,12 +155,18 @@ export class HubSession {
     const hasBase = await this.runner(['git', '-C', HUB_DIR, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${hubBase}`]);
     if (hasBase.exitCode !== 0) throw new HubMountError(`the hub has no base branch '${hubBase}'`);
     await this.mustRunner(['git', '-C', HUB_DIR, 'checkout', '-q', '-B', hubBase, `origin/${hubBase}`], 'hub checkout');
+    if (targetBranch && targetBranch !== hubBase) {
+      const hasTarget = await this.runner(['git', '-C', HUB_DIR, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${targetBranch}`]);
+      if (hasTarget.exitCode === 0) {
+        await this.mustRunner(['git', '-C', HUB_DIR, 'branch', '-f', targetBranch, `origin/${targetBranch}`], 'hub branch');
+      }
+    }
     const hub = await this.readHubToml(hubUrl);
-    return this.mountRepos(hub, token);
+    return this.mountRepos(hub, token, undefined, targetBranch);
   }
 
   /** Clone each repo of hub.toml and put it where hub.toml says. */
-  async mountRepos(hub: HubToml, token: TokenForRepo, only?: Set<string>): Promise<MountResult> {
+  async mountRepos(hub: HubToml, token: TokenForRepo, only?: Set<string>, targetBranch?: string): Promise<MountResult> {
     const inaccessible: Record<string, string> = {};
     const missingBases: string[] = [];
     const sources: Array<{ name: string; source: string }> = [];
@@ -184,6 +192,12 @@ export class HubSession {
         missingBases.push(r.name);
       } else {
         await this.mustRunner(['git', '-C', clonePath, 'checkout', '-q', '-B', r.base, `origin/${r.base}`], `checkout of ${r.name}`);
+      }
+      if (targetBranch && targetBranch !== r.base) {
+        const hasTarget = await this.runner(['git', '-C', clonePath, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${targetBranch}`]);
+        if (hasTarget.exitCode === 0) {
+          await this.mustRunner(['git', '-C', clonePath, 'branch', '-f', targetBranch, `origin/${targetBranch}`], `branch of ${r.name}`);
+        }
       }
       if (r.link !== 'symlink') {
         await this.placeSubmodule(r.path, clonePath, r.name);

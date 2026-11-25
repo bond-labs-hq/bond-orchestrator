@@ -505,7 +505,7 @@ export function validateNewTicket(form) {
   // Plan bond-app-ajustes-imagen P4: only sent when ticked (privileged container).
   if (f.docker === true) body.docker = true;
   if (model) body.model = model;
-  if ((mode !== "repo" || f.is_hub) && f.team_engine) {
+  if ((mode !== "repo" || f.is_hub || Boolean(f.hub_url)) && f.team_engine) {
     body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";
   }
   if (fromPr) {
@@ -515,6 +515,8 @@ export function validateNewTicket(form) {
       errors.source_pr_url = "URL no válida: pega la URL de una PR o rama de GitHub o Azure Repos";
     } else {
       body.source_pr_url = sourcePrUrl;
+      const hubUrl = String(f.hub_url ?? "").trim();
+      if (hubUrl) body.hub_url = hubUrl;
     }
   } else if (mode === "repo") {
     const url = String(f.repo ?? "").trim();
@@ -721,7 +723,9 @@ export async function searchPullRequests(api, { q = "", repo = "" } = {}) {
   return api(`/prs/search${qs ? `?${qs}` : ""}`);
 }
 
-/** P3: resolve a PR or branch URL (GitHub or Azure Repos) to its metadata. */
-export async function resolvePullRequest(api, url) {
-  return api(`/prs/resolve?url=${encodeURIComponent(String(url ?? "").trim())}`);
+/** P3/P5: resolve a PR or branch URL (GitHub or Azure Repos) to its metadata (and optional hub). */
+export async function resolvePullRequest(api, url, hubUrl) {
+  const params = new URLSearchParams({ url: String(url ?? "").trim() });
+  if (hubUrl) params.set("hub_url", String(hubUrl).trim());
+  return api(`/prs/resolve?${params.toString()}`);
 }
