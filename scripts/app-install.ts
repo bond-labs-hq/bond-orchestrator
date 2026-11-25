@@ -331,6 +331,91 @@ export function install(opts: InstallOptions): InstallResult {
   return { home: opts.home, mods: modNames, layout: layoutDest, versions, checked, themes: themeNames, launcher };
 }
 
+export interface AppIntegrationCheckResult {
+  installed: boolean;
+  upToDate: boolean;
+  missing: string[];
+  outdated: string[];
+  foreign: string[];
+}
+
+/**
+ * Read-only check of layout, mods and themes in `home` against the copies in `app/`.
+ * Never writes or modifies files in `home`.
+ */
+export function checkAppInstalled(home: string): AppIntegrationCheckResult {
+  const modsSrc = path.join(appDir, 'mods');
+  const modNames = fs.readdirSync(modsSrc).filter((n) => n.startsWith('bond-')).sort();
+  const modsDest = path.join(home, 'mods');
+  const layoutsDest = path.join(home, 'layouts');
+  const themesSrc = path.join(appDir, 'themes');
+  const themesDest = path.join(home, 'themes');
+  const themeNames = fs.readdirSync(themesSrc).filter((n) => n.endsWith('.json')).sort();
+
+  const missing: string[] = [];
+  const outdated: string[] = [];
+  const foreign: string[] = [];
+
+  const layoutSrc = path.join(appDir, 'layouts', `${LAYOUT}.json`);
+  const layoutDest = path.join(layoutsDest, `${LAYOUT}.json`);
+  if (!fs.existsSync(layoutDest)) {
+    missing.push(`layout:${LAYOUT}`);
+  } else if (!layoutHashes(layoutDest).includes(sha256(layoutSrc))) {
+    outdated.push(`layout:${LAYOUT}`);
+  }
+
+  for (const name of themeNames) {
+    const dest = path.join(themesDest, name);
+    if (!fs.existsSync(dest)) {
+      missing.push(`theme:${name}`);
+    } else if (sha256(dest) !== sha256(path.join(themesSrc, name))) {
+      outdated.push(`theme:${name}`);
+    }
+  }
+
+  const expectedVersion = appVersion();
+  for (const name of modNames) {
+    const srcMod = path.join(modsSrc, name);
+    const destMod = path.join(modsDest, name);
+    if (!fs.existsSync(destMod)) {
+      missing.push(`mod:${name}`);
+      continue;
+    }
+    if (!readMarker(destMod)) {
+      foreign.push(`mod:${name}`);
+      continue;
+    }
+    if (name === 'bond-titlebar') {
+      const verFile = path.join(destMod, 'version.js');
+      if (!fs.existsSync(verFile) || fs.readFileSync(verFile, 'utf8') !== versionJs(expectedVersion)) {
+        outdated.push(`mod:${name}`);
+        continue;
+      }
+    }
+    if (!dirFilesMatch(srcMod, destMod)) {
+      outdated.push(`mod:${name}`);
+    }
+  }
+
+  const installed = missing.length === 0;
+  const upToDate = installed && outdated.length === 0 && foreign.length === 0;
+  return { installed, upToDate, missing, outdated, foreign };
+}
+
+function dirFilesMatch(src: string, dest: string): boolean {
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (SKIP.has(entry.name) || entry.name === 'config.js') continue;
+    const from = path.join(src, entry.name);
+    const to = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      if (!fs.existsSync(to) || !dirFilesMatch(from, to)) return false;
+    } else if (entry.isFile()) {
+      if (!fs.existsSync(to) || sha256(from) !== sha256(to)) return false;
+    }
+  }
+  return true;
+}
+
 // ---- P6: the opt-in «bond» desktop launcher ----
 
 export function launcherPaths(dataDir: string): LauncherPaths {

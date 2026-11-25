@@ -4,6 +4,10 @@
 
 ### Novedades
 
+- **Diagnóstico `bond-app doctor [--json]` (instalador P1):** nuevo subcomando y módulo reutilizable (`src/core/doctor.ts`) que comprueba sin modificar nada Node (`>=22.15.0`), Docker (CLI, daemon sin `sudo`, espacio libre ~4 GB), `herdr-app`, `hc`, `bond`, `gh` (opcional), layout/mods/temas instalados y al día, permisos de directorio de datos y token, salud del orquestador e imagen `bond-app-runner` (presencia y receta `dev.bond-app.recipe`), con arreglos exactos por plataforma (`linux`, `macos`, `windows`) y código de salida distinto de 0 si falla algo imprescindible.
+- **Canal `bond-app pr` por HTTP con token por run (D6, instalador P1):** sustituye el socket Unix montado en `/var/run/bond-app/bond-app.sock` por un servidor HTTP dedicado por run (en la pasarela de la red bridge del run en Linux o `127.0.0.1` vía `host.docker.internal` con `--add-host host.docker.internal:host-gateway`) autorizado con un token Bearer único por run inyectado por stdin en `/var/run/bond-app/pr.env` (`0600`).
+- **Documentación de canales oficiales de `herdr-app` y `hc`:** confirmado y documentado en el README el formato real de los manifiestos JSON públicos (`releases.herdr.dev/app/latest.json` y `releases.herdr.dev/core/latest.json`), sus binarios (`herdr-app` y `herdr-core` con enlace `hc`) y rutas de instalación.
+
 - **PR de un hub y verticales desde una PR (D5, D6, D8):**
   - Las PRs o ramas de un hub (GitHub o Azure DevOps) crean un ticket de hub (`hub_url`, `hub_base = base`, `target_branch = head`), y `GET /api/v1/prs/resolve` devuelve `hub: { url, name, base, repos: [{ name, url, base, branch_exists, pr_url }] }` con el estado de la rama y PR abierta en cada repo del hub.
   - Al resolver la PR o rama de un repo normal, `resolve` propone en `hubs: [{ url, name }]` los hubs conocidos que listan ese repo (en Azure, repos de la organización con `hub.toml` cacheados; en GitHub, favoritos y recientes); `GET /api/v1/prs/resolve?url=…&hub_url=…` permite consultar otro hub y `POST /tickets` con `source_pr_url` + `hub_url` crea el ticket sobre ese hub.

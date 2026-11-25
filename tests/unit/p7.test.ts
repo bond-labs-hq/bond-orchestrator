@@ -224,13 +224,20 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     const updatedTicket = ticketRepo.get(ticket.id)!;
     assert.strictEqual(updatedTicket.story, 'User authentication bug\n\nWhen logging in with oauth, session expires.');
 
-    // Check that bond-app socket was created and mounted in container
-    assert.ok(docker.lastStartOptions?.extraMounts?.some((b) => b.includes('/var/run/bond-app')));
+    // Check that bond-app PR channel config and script were written via injectStdin (no unix socket mount)
+    assert.ok(!docker.lastStartOptions?.extraMounts?.some((b) => b.includes('/var/run/bond-app')));
+
+    const prEnvCall = docker.stdinCalls.find((c) => c.command[2]?.includes('/var/run/bond-app/pr.env'));
+    assert.ok(prEnvCall, 'pr.env must be injected via stdin');
+    assert.ok(prEnvCall.command[2]?.includes('chmod 0600 /var/run/bond-app/pr.env'));
+    assert.match(prEnvCall.input, /BOND_APP_PR_URL=http:\/\/.+:\d+\/pr/);
+    assert.match(prEnvCall.input, /BOND_APP_PR_TOKEN=[a-f0-9]{64}/);
 
     // Check that /usr/local/bin/bond-app was written to container via injectStdin
     const scriptCall = docker.stdinCalls.find((c) => c.command[2]?.includes('/usr/local/bin/bond-app'));
     assert.ok(scriptCall);
-    assert.ok(scriptCall.input.includes('/var/run/bond-app/bond-app.sock'));
+    assert.ok(scriptCall.input.includes('/var/run/bond-app/pr.env'));
+    assert.ok(scriptCall.input.includes('Authorization: Bearer $BOND_APP_PR_TOKEN'));
     assert.ok(scriptCall.input.includes('bond-app pr takes no parameters'));
 
     // Check that ticket.story is included in agent command
@@ -634,9 +641,26 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     const reregistered = await orchestrator.reregisterLostMachines();
     assert.ok(reregistered.includes(run.id), 'finished run machine was reregistered in hc');
 
-    // MEDIUM-3: ensureRunSocketServer recreates unix socket
-    const socketDir = orchestrator.ensureRunSocketServer(run.id);
-    assert.ok(fs.existsSync(path.join(socketDir, 'bond-app.sock')));
+    // MEDIUM-3 / D6: ensureRunPrServer recreates HTTP server with per-run token and enforces auth
+    const channel = await orchestrator.ensureRunPrServer(run.id);
+    assert.match(channel.url, /^http:\/\/(host\.docker\.internal|\d+\.\d+\.\d+\.\d+):\d+\/pr$/);
+    assert.match(channel.token, /^[a-f0-9]{64}$/);
+
+    const testUrl = channel.url.replace('host.docker.internal', '127.0.0.1');
+    const unauthRes = await fetch(testUrl, { method: 'POST' });
+    assert.strictEqual(unauthRes.status, 401);
+
+    const wrongTokenRes = await fetch(testUrl, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong-token' },
+    });
+    assert.strictEqual(wrongTokenRes.status, 401);
+
+    const okRes = await fetch(testUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${channel.token}` },
+    });
+    assert.strictEqual(okRes.status, 200);
   });
 
   it('criterion 8: getRunTeamStatus and GET /api/v1/runs/:id/team-status', async () => {

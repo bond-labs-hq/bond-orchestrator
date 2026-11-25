@@ -165,7 +165,18 @@ export class DockerClient {
     // (hc machine --via). --init reaps the processes docker exec sessions leave behind.
     // P7 (Ampliación): BOND_TEAM_NO_TABLE=1 disables bond team's live table.
     // P3 (D-BB): BOND_APP=1 selects hc transport in bond; passed defensively for older runner images.
-    args.push('--network', network, '--init', '-e', 'BOND_TEAM_NO_TABLE=1', '-e', 'BOND_APP=1');
+    // D6 (instalador P1): host.docker.internal lets the container reach the host's PR channel.
+    args.push(
+      '--network',
+      network,
+      '--add-host',
+      'host.docker.internal:host-gateway',
+      '--init',
+      '-e',
+      'BOND_TEAM_NO_TABLE=1',
+      '-e',
+      'BOND_APP=1'
+    );
 
     if (options.docker) {
       // dockerd needs the privileges the hardened profile drops; nothing else changes.
