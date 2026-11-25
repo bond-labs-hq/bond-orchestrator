@@ -144,9 +144,9 @@ export default class BondBoard extends View {
       this.pickedIssue = null;
       this.carryBody = true; // lleva el cuerpo de la issue a la historia salvo que se desmarque
       this.bondify = true; // bondifica el repo si no lo está salvo que se desmarque (P4, D-U)
-      // Plan bond-app-ajustes-imagen P4: «Docker en el run». Se pre-marca si el repo trae
-      // devcontainer, salvo que la persona ya lo haya tocado.
-      this.docker = false;
+      // «Docker en el run»: marcado por defecto (decisión 2026-11-25: se trabaja casi siempre
+      // con devcontainers); la persona lo desmarca para un ticket concreto.
+      this.docker = true;
       this.dockerTouched = false;
       this.devcontainerRepo = null; // "owner/repo" con devcontainer detectado
       this.devcontainerChecked = null; // último "owner/repo@base" consultado

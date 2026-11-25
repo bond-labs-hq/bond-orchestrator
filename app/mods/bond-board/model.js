@@ -502,8 +502,8 @@ export function validateNewTicket(form) {
 
   const body = { title, agent };
   body.bondify = f.bondify !== undefined ? Boolean(f.bondify) : true;
-  // Plan bond-app-ajustes-imagen P4: only sent when ticked (privileged container).
-  if (f.docker === true) body.docker = true;
+  // «Docker en el run»: on unless unticked (decision 2026-11-25); always sent explicitly.
+  body.docker = f.docker !== false;
   if (model) body.model = model;
   if ((mode !== "repo" || f.is_hub || Boolean(f.hub_url)) && f.team_engine) {
     body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";

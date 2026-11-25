@@ -242,7 +242,7 @@ describe('brand.js and the P6 models', () => {
     const base = { title: 'Arreglar login', agent: 'pi', budget: '2', timeout: '30' };
     let r = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', base: 'main', verify: 'npm test\n\n npm run lint ' });
     assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
-    assert.deepStrictEqual(r.body, { title: 'Arreglar login', agent: 'pi', bondify: true, repo_url: 'https://github.com/org/api', base_branch: 'main', budget_usd: 2, timeout_minutes: 30, verify_commands: ['npm test', 'npm run lint'] });
+    assert.deepStrictEqual(r.body, { title: 'Arreglar login', agent: 'pi', bondify: true, docker: true, repo_url: 'https://github.com/org/api', base_branch: 'main', budget_usd: 2, timeout_minutes: 30, verify_commands: ['npm test', 'npm run lint'] });
 
     // P4 (D-U): bondify default true, explicit false
     const rBondifyFalse = board.validateNewTicket({ ...base, mode: 'repo', repo: 'https://github.com/org/api', bondify: false });
@@ -319,6 +319,7 @@ describe('brand.js and the P6 models', () => {
       title: 'Arreglar PR',
       agent: 'pi',
       bondify: true,
+      docker: true,
       source_pr_url: 'https://github.com/org/api/pull/42',
       budget_usd: 2,
       timeout_minutes: 0,

@@ -216,9 +216,9 @@ llegan con el equipo, no antes (M-1).
 **Docker en el run (plan bond-app-ajustes-imagen P4):** para proyectos con devcontainer o
 compose. Requiere el grupo **docker** del catálogo en la imagen (docker-ce, buildx, compose del
 repo apt oficial de Docker y la CLI de devcontainers fijada; `runner` entra en el grupo
-`docker`). El ticket lo pide con la casilla «Docker en el run» del alta (`docker: true` en la
-API), que se marca sola si el repo trae `.devcontainer/` o `.devcontainer.json`
-(`GET /api/v1/repos/devcontainer`). Solo esos runs arrancan su contenedor con `--privileged`,
+`docker`). El ticket lo pide con la casilla «Docker en el run» del alta, **marcada por defecto**
+(decisión 2026-11-25: se trabaja casi siempre con devcontainers; se desmarca por ticket). El
+alta manda siempre `docker` explícito; en la API, un ticket sin el campo sigue sin Docker. Solo esos runs arrancan su contenedor con `--privileged`,
 un volumen anónimo propio para `/var/lib/docker` (se borra con el contenedor, `docker rm -v`) y
 `BOND_DIND=1`, con el que el entrypoint levanta `dockerd` antes de bajar a `runner`; el resto
 de runs siguen con el perfil endurecido. Si el ticket pide Docker y la imagen no lo lleva, el run
