@@ -110,7 +110,7 @@ export const SECTIONS = [
   { id: "image", label: "Imagen" },
   { id: "advanced", label: "Avanzado" },
 ];
-export const WIZARD_STEPS = ["agents", "github", "image"];
+export const WIZARD_STEPS = ["agents", "github", "integrations", "image"];
 
 /** Agents whose tickets block without a credential (their login is driven here). */
 const BLOCKING = new Set(["agy", "claude"]);
@@ -286,11 +286,15 @@ export default class BondSettings extends View {
     this.setup = null; // W-P2 «Configuración»: el agregado de GET /setup
     this.conn = null; // «Orquestador»: { state, detail } de diagnose()
     this.connBusy = null; // "reconnect" | "restart" | "start" mientras dura la acción
+    this.doctor = null; // GET /doctor: informe de doctor sin secretos
+    this.doctorBusy = false;
+    this.doctorError = null;
+    this.doctorLoaded = false;
     // Every piece of progress lives in the orchestrator (selection, credentials, gh), so
     // Esc never loses anything: the dialog reopens showing the real state (D-W2).
     this.wizSelection = null; // the selection while its PUT /setup is in flight
     this.rbBusy = false;
-    // Wizard: steps 1..3 over WIZARD_STEPS; settings: the asked section, else the first
+    // Wizard: steps 1..4 over WIZARD_STEPS; settings: the asked section, else the first
     // one with something pending once the state arrives (null until then).
     this.step = Math.min(WIZARD_STEPS.length, Math.max(1, Number(p.step) || 1));
     this.section = SECTIONS.some((x) => x.id === p.section) ? p.section : null;
@@ -310,6 +314,10 @@ export default class BondSettings extends View {
   // Re-reads everything the dialog shows (the aggregate, the credential dates, gh), so a
   // credential saved in its own dialog on top shows up here without reopening.
   load(cx) {
+    if (!this.doctorLoaded) {
+      this.doctorLoaded = true;
+      this.loadDoctor(cx);
+    }
     cx.spawn(async (cx) => {
       if (!this.connBusy) this.conn = await diagnose();
       try {
@@ -339,6 +347,24 @@ export default class BondSettings extends View {
       if (!this.section) {
         const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds });
         this.section = ["orchestrator", "agents", "github", "image"].find((id) => marks[id]) ?? "agents";
+      }
+      cx.notify();
+    });
+  }
+
+  loadDoctor(cx) {
+    if (this.doctorBusy) return;
+    this.doctorBusy = true;
+    this.doctorError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.doctor = (await api("/doctor")) ?? null;
+        this.doctorError = null;
+      } catch (e) {
+        this.doctorError = String(e?.message ?? e);
+      } finally {
+        this.doctorBusy = false;
       }
       cx.notify();
     });
@@ -1232,6 +1258,14 @@ export default class BondSettings extends View {
       .child(this.note("Reconstruir trae las versiones fijadas de bond, hc, los agentes y las herramientas. No toca las credenciales."));
   }
 
+  integrationsWizardSection() {
+    return v_flex().id("wiz-integrations").gap(18)
+      .child(this.note("Paso opcional: configura Azure DevOps y/o Jira si tus tickets trabajan con ellos, o pulsa Saltar / Siguiente para hacerlo más tarde en Ajustes."))
+      .child(this.azureSection())
+      .child(div().h(1).bg(theme().border))
+      .child(this.jiraSection());
+  }
+
   advancedSection() {
     const t = theme();
     const s = this.setup;
@@ -1244,6 +1278,7 @@ export default class BondSettings extends View {
         .child(row("API", apiUrl()))
         .child(row("Asistente", s ? (s.setup_done ? "terminado" : "sin terminar") : "—"))
         .child(row("Credenciales", "En el orquestador, 0600; llegan a cada run por stdin.")))
+      .child(this.doctorBlock())
       .child(this.favoritesBlock())
       .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
         this.view = "wizard";
@@ -1251,6 +1286,31 @@ export default class BondSettings extends View {
         this.error = null;
         cx.notify();
       })));
+  }
+
+  doctorBlock() {
+    const t = theme();
+    const d = this.doctor;
+    const iconFor = (status) => (status === "ok" ? "✓" : status === "warn" ? "!" : "✗");
+    const toneFor = (status) => (status === "ok" ? "ok" : status === "warn" ? "waiting" : "error");
+    const summaryText = d?.summary
+      ? `${d.platform ?? ""} · ${d.summary.ok ?? 0} bien · ${d.summary.warn ?? 0} avisos · ${d.summary.fail ?? 0} fallos`
+      : null;
+    return v_flex().id("doctor-block").gap(8)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Estado de la instalación"))
+        .child(this.button("doctor-refresh", this.doctorBusy ? "Actualizando…" : "Actualizar", false, (cx) => this.loadDoctor(cx))))
+      .when(Boolean(summaryText), (el) => el.child(div().id("doctor-summary").text_size(UI.text.small).text_color(t.muted).child(summaryText)))
+      .when(Boolean(this.doctorError), (el) => el.child(div().id("doctor-error").text_size(UI.text.small).text_color(t.blocked).child(this.doctorError)))
+      .when(!d && !this.doctorError, (el) => el.child(this.note(this.doctorBusy ? "Comprobando…" : "Sin datos de diagnóstico.")))
+      .when(Boolean(d?.checks?.length), (el) => el.child(v_flex().gap(6).children(d.checks.map((c) =>
+        v_flex().id(`doctor-check-${c.id}`).gap(2).p(8).rounded(UI.radius).border_1().border_color(t.border).bg(t.background)
+          .child(h_flex().gap(8).items_center()
+            .child(div().w(14).flex_none().text_size(UI.text.small).font_semibold().text_color(this.tone(t, toneFor(c.status))).child(iconFor(c.status)))
+            .child(div().flex_1().min_w(0).text_size(UI.text.small).font_semibold().text_color(t.foreground).child(c.name))
+            .child(div().flex_none().text_size(UI.text.tiny).text_color(this.tone(t, toneFor(c.status))).child(c.status)))
+          .child(div().pl(22).text_size(UI.text.small).text_color(t.muted).child(c.detail))
+          .when(Boolean(c.fix), (fixEl) => fixEl.child(div().id(`doctor-fix-${c.id}`).pl(22).text_size(UI.text.tiny).text_color(t.dim).child(`Solución: ${c.fix}`)))))));
   }
 
   /** The ★ repos of the new-ticket dialog («Dónde»): listed here to remove them. */
@@ -1325,9 +1385,10 @@ export default class BondSettings extends View {
     const wizard = this.view === "wizard";
     const current = this.currentSection();
     const marks = sectionMarks({ conn: this.conn, setup: this.setup, creds: this.creds, jira: this.jira });
+    const WIZARD_LABELS = { integrations: "Azure DevOps y Jira" };
     const nav = wizard
       ? WIZARD_STEPS.map((id, i) => {
-        const label = SECTIONS.find((x) => x.id === id).label;
+        const label = WIZARD_LABELS[id] ?? SECTIONS.find((x) => x.id === id).label;
         const mark = i + 1 < this.step ? { mark: "✓", tone: "ok" } : marks[id] ?? null;
         return this.navItem(id, `${i + 1}  ${label}`, current === id, mark, (cx) => this.goTo(cx, id));
       })
@@ -1338,12 +1399,14 @@ export default class BondSettings extends View {
       github: () => this.githubSection(),
       azure: () => this.azureSection(),
       jira: () => this.jiraSection(),
+      integrations: () => this.integrationsWizardSection(),
       image: () => this.imageSection(),
       advanced: () => this.advancedSection(),
     }[current]();
     const actions = [];
     if (wizard) {
       if (this.step > 1) actions.push(this.button("wiz-back", "Atrás", false, (cx) => this.wizBack(cx)));
+      if (current === "integrations") actions.push(this.button("wiz-skip", "Saltar", false, (cx) => this.wizNext(cx)));
       actions.push(this.step < WIZARD_STEPS.length
         ? this.button("wiz-next", "Siguiente", true, (cx) => this.wizNext(cx))
         : this.button("wiz-finish", this.busy ? "Guardando…" : "Finalizar", true, (cx) => this.wizFinish(cx)));

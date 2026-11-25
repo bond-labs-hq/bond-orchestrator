@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
-import { install, type InstallOptions, type InstallResult } from '../../scripts/app-install.ts';
+import { install, removeApp, removeLauncher, type InstallOptions, type InstallResult } from '../../scripts/app-install.ts';
 import {
   normalizePlatform,
   readBondVersionFromEnv,
@@ -18,7 +18,15 @@ import {
   type DoctorDeps,
   type DoctorPlatform,
 } from './doctor.ts';
-import { installService, type ServiceActionResult, type ServiceDeps, type ServiceOptions } from './service.ts';
+import {
+  getServiceStatus,
+  installService,
+  restartService,
+  uninstallService,
+  type ServiceActionResult,
+  type ServiceDeps,
+  type ServiceOptions,
+} from './service.ts';
 import {
   defaultDataDir,
   defaultHerdrAppHome,
@@ -96,9 +104,13 @@ export interface SetupDeps {
   errorLog?: (line: string) => void;
   openHerdrApp?: (opts: { home?: string | null; herdrAppBin?: string | null }) => Promise<void>;
   installApp?: (opts: InstallOptions) => InstallResult;
+  removeApp?: (home: string) => { removed: string[]; kept: string[] };
+  removeLauncher?: (dataDir: string, opts?: { platform?: NodeJS.Platform }) => { removed: string[]; kept: string[] };
   doctorDeps?: Partial<DoctorDeps>;
   serviceDeps?: ServiceDeps;
   installService?: (opts: ServiceOptions) => Promise<ServiceActionResult>;
+  restartService?: (opts: ServiceOptions) => Promise<ServiceActionResult>;
+  uninstallService?: (opts: ServiceOptions) => Promise<ServiceActionResult>;
   checkHealth?: (host: string, port: number, timeoutMs?: number) => Promise<{ ok: boolean; statusCode?: number; data?: unknown }>;
   serviceWaitTimeoutMs?: number;
   now?: () => Date;
@@ -1022,4 +1034,347 @@ export async function maybeHandleFirstRun(opts: {
 
   const res = await runSetup({ dataDir, deps });
   return { ranSetup: true, setupOk: res.ok };
+}
+
+export interface UpdateOptions {
+  dryRun?: boolean;
+  port?: number;
+  host?: string;
+  dataDir?: string;
+  home?: string;
+  runnerImage?: string;
+  deps?: SetupDeps;
+}
+
+export interface UpdateResult {
+  ok: boolean;
+  dryRun: boolean;
+  steps: SetupStepResult[];
+  imageOutdated: boolean;
+}
+
+export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResult> {
+  const deps = options.deps ?? {};
+  const runCommand = deps.runCommand ?? defaultRunCommand;
+  const platform = deps.platform ?? process.platform;
+  const normPlatform = normalizePlatform(platform);
+  const homeDir = deps.homeDir ?? os.homedir();
+  const pathCtx = { platform, homeDir };
+  const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
+  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
+  const log = deps.log ?? console.log;
+  const installAppFn = deps.installApp ?? install;
+  const restartSvcFn = deps.restartService ?? restartService;
+  const dryRun = Boolean(options.dryRun);
+  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
+
+  const steps: SetupStepResult[] = [];
+  const logStep = (icon: '✓' | '✗' | '!', label: string, detail: string, fix?: string) => {
+    log(`  ${icon} ${label}: ${detail}`);
+    if (fix) log(`    fix: ${fix}`);
+  };
+
+  log(`bond-app update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+
+  // 1. Update @jmanuelcorral/bond-app via npm (public registry)
+  if (dryRun) {
+    const detail = `would run: npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
+    logStep('✓', 'bond-app', detail);
+    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+  } else {
+    const npmRes = await runCommand(
+      'npm',
+      ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
+      180_000
+    );
+    if (!npmRes.ok) {
+      const fix = `npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
+      logStep('✗', 'bond-app', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
+      return { ok: false, dryRun, steps, imageOutdated: false };
+    }
+    const verRes = await runCommand('bond-app', ['--version'], 10_000);
+    const ver = verRes.ok ? extractSemver(verRes.stdout) : null;
+    const detail = ver ? `updated to ${ver}` : 'updated';
+    logStep('✓', 'bond-app', detail);
+    steps.push({ id: 'bond-app', ok: true, detail });
+  }
+
+  // 2. Update @jmanuelcorral/bond via npm (public registry)
+  if (dryRun) {
+    const detail = `would run: npm install -g @jmanuelcorral/bond@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
+    logStep('✓', 'bond CLI', detail);
+    steps.push({ id: 'bond', ok: true, skipped: true, detail });
+  } else {
+    const npmRes = await runCommand(
+      'npm',
+      ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
+      180_000
+    );
+    if (!npmRes.ok) {
+      const fix = `npm install -g @jmanuelcorral/bond@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
+      logStep('✗', 'bond CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond', ok: false, detail: 'npm install failed' });
+      return { ok: false, dryRun, steps, imageOutdated: false };
+    }
+    const verRes = await runCommand('bond', ['--version'], 10_000);
+    const ver = verRes.ok ? extractSemver(verRes.stdout) : null;
+    const detail = ver ? `updated to ${ver}` : 'updated';
+    logStep('✓', 'bond CLI', detail);
+    steps.push({ id: 'bond', ok: true, detail });
+  }
+
+  // 3. Reinstall layout, mods and themes into herdr-app
+  if (dryRun) {
+    const detail = `would reinstall layout, mods and themes into ${herdrAppHome}`;
+    logStep('✓', 'Layout, mods & themes', detail);
+    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
+  } else {
+    try {
+      const tokenFile = path.join(path.resolve(dataDir), 'token');
+      const res = installAppFn({
+        home: herdrAppHome,
+        api: `http://${host}:${port}/api/v1`,
+        tokenFile,
+        check: false,
+        skipVersionCheck: true,
+        force: false,
+        launcher: false,
+        dataHome: xdgDataHome,
+        customHome: Boolean(options.home || deps.herdrAppHome || process.env.HERDR_APP_HOME),
+        platform,
+      });
+      const detail = `reinstalled in ${res.home} (${res.mods.length} mods, ${res.themes.length} themes)`;
+      logStep('✓', 'Layout, mods & themes', detail);
+      steps.push({ id: 'app-integration', ok: true, detail });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logStep('✗', 'Layout, mods & themes', msg);
+      steps.push({ id: 'app-integration', ok: false, detail: msg });
+      return { ok: false, dryRun, steps, imageOutdated: false };
+    }
+  }
+
+  // 4. Restart user service if installed
+  const serviceDeps: ServiceDeps = {
+    runCommand,
+    platform,
+    homeDir,
+    ...deps.serviceDeps,
+  };
+  const svcStatus = await getServiceStatus({ port, host, dataDir, deps: serviceDeps });
+  if (svcStatus.supported && svcStatus.installed) {
+    if (dryRun) {
+      const detail = `would restart user service (${svcStatus.serviceName})`;
+      logStep('✓', 'User service', detail);
+      steps.push({ id: 'service', ok: true, skipped: true, detail });
+    } else {
+      const svcRes = await restartSvcFn({
+        port,
+        host,
+        dataDir,
+        runnerImage: options.runnerImage,
+        deps: serviceDeps,
+      });
+      if (svcRes.ok) {
+        logStep('✓', 'User service', svcRes.detail);
+        steps.push({ id: 'service', ok: true, detail: svcRes.detail });
+      } else {
+        logStep('!', 'User service', svcRes.detail);
+        steps.push({ id: 'service', ok: true, skipped: true, detail: svcRes.detail });
+      }
+    }
+  } else {
+    const detail = 'not installed (skipped)';
+    logStep('✓', 'User service', detail);
+    steps.push({ id: 'service', ok: true, skipped: true, detail });
+  }
+
+  // 5. Check runner image recipe without rebuilding (D5)
+  const doctorReport = await runDoctor({
+    port,
+    host,
+    dataDir,
+    home: herdrAppHome,
+    runnerImage: options.runnerImage,
+    deps: {
+      ...deps.doctorDeps,
+      runCommand,
+      nodeVersion: deps.nodeVersion,
+      platform,
+      serviceDeps,
+    },
+  });
+  const imageCheck = doctorReport.checks.find((c) => c.id === 'runner-image');
+  let imageOutdated = false;
+  if (imageCheck && imageCheck.status !== 'ok') {
+    imageOutdated = true;
+    logStep(
+      '!',
+      'Runner image',
+      `${imageCheck.detail} — rebuild it in Settings → Image (not rebuilt automatically)`,
+      imageCheck.fix
+    );
+    steps.push({ id: 'runner-image', ok: true, detail: imageCheck.detail });
+  } else if (imageCheck) {
+    logStep('✓', 'Runner image', imageCheck.detail);
+    steps.push({ id: 'runner-image', ok: true, detail: imageCheck.detail });
+  }
+
+  return { ok: true, dryRun, steps, imageOutdated };
+}
+
+export interface UninstallOptions {
+  purge?: boolean;
+  yes?: boolean;
+  dryRun?: boolean;
+  port?: number;
+  host?: string;
+  dataDir?: string;
+  home?: string;
+  deps?: SetupDeps;
+}
+
+export interface UninstallResult {
+  ok: boolean;
+  dryRun: boolean;
+  purged: boolean;
+  steps: SetupStepResult[];
+}
+
+export async function runUninstall(options: UninstallOptions = {}): Promise<UninstallResult> {
+  const deps = options.deps ?? {};
+  const runCommand = deps.runCommand ?? defaultRunCommand;
+  const platform = deps.platform ?? process.platform;
+  const normPlatform = normalizePlatform(platform);
+  const homeDir = deps.homeDir ?? os.homedir();
+  const pathCtx = { platform, homeDir };
+  const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
+  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
+  const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const promptFn = deps.prompt ?? defaultPrompt;
+  const log = deps.log ?? console.log;
+  const removeAppFn = deps.removeApp ?? removeApp;
+  const removeLauncherFn = deps.removeLauncher ?? removeLauncher;
+  const uninstallSvcFn = deps.uninstallService ?? uninstallService;
+  const dryRun = Boolean(options.dryRun);
+  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
+
+  const steps: SetupStepResult[] = [];
+  let allOk = true;
+  let purged = false;
+  const logStep = (icon: '✓' | '✗' | '!', label: string, detail: string) => {
+    log(`  ${icon} ${label}: ${detail}`);
+  };
+
+  log(`bond-app uninstall (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+
+  // 1. User service
+  const serviceDeps: ServiceDeps = {
+    runCommand,
+    platform,
+    homeDir,
+    ...deps.serviceDeps,
+  };
+  const svcStatus = await getServiceStatus({ port, host, dataDir, deps: serviceDeps });
+  if (svcStatus.supported && svcStatus.installed) {
+    if (dryRun) {
+      const detail = `would uninstall user service (${svcStatus.serviceName})`;
+      logStep('✓', 'User service', detail);
+      steps.push({ id: 'service', ok: true, skipped: true, detail });
+    } else {
+      const svcRes = await uninstallSvcFn({ port, host, dataDir, deps: serviceDeps });
+      if (svcRes.ok) {
+        logStep('✓', 'User service', svcRes.detail);
+        steps.push({ id: 'service', ok: true, detail: svcRes.detail });
+      } else {
+        logStep('✗', 'User service', svcRes.detail);
+        steps.push({ id: 'service', ok: false, detail: svcRes.detail });
+        allOk = false;
+      }
+    }
+  } else {
+    const detail = 'not installed (skipped)';
+    logStep('✓', 'User service', detail);
+    steps.push({ id: 'service', ok: true, skipped: true, detail });
+  }
+
+  // 2. Layout, mods and themes (only those installed by bond-app)
+  if (dryRun) {
+    const detail = `would remove bond-app layout, mods and themes from ${herdrAppHome}`;
+    logStep('✓', 'Layout, mods & themes', detail);
+    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
+  } else {
+    const { removed, kept } = removeAppFn(herdrAppHome);
+    const detail = removed.length
+      ? `removed ${removed.length} item(s)${kept.length ? `; kept ${kept.length} foreign/edited` : ''}`
+      : kept.length
+        ? `nothing removed; kept ${kept.length} foreign/edited`
+        : 'not installed (skipped)';
+    logStep('✓', 'Layout, mods & themes', detail);
+    steps.push({ id: 'app-integration', ok: true, detail });
+  }
+
+  // 3. Desktop launcher
+  if (dryRun) {
+    const detail = `would remove bond desktop launcher from ${xdgDataHome}`;
+    logStep('✓', 'Desktop launcher', detail);
+    steps.push({ id: 'launcher', ok: true, skipped: true, detail });
+  } else {
+    const { removed, kept } = removeLauncherFn(xdgDataHome, { platform });
+    const detail = removed.length
+      ? `removed ${removed.length} file(s)${kept.length ? `; kept ${kept.length} foreign/edited` : ''}`
+      : kept.length
+        ? `nothing removed; kept ${kept.length} foreign/edited`
+        : 'not installed (skipped)';
+    logStep('✓', 'Desktop launcher', detail);
+    steps.push({ id: 'launcher', ok: true, detail });
+  }
+
+  // 4. Data directory (~/.bond-app) — only with --purge and confirmation (or --yes)
+  if (!options.purge) {
+    const detail = `preserved ${dataDir} (use --purge to remove database, token and credentials)`;
+    logStep('✓', 'Data dir', detail);
+    steps.push({ id: 'data-dir', ok: true, skipped: true, detail });
+  } else if (dryRun) {
+    const detail = `would remove ${dataDir}`;
+    logStep('✓', 'Data dir', detail);
+    steps.push({ id: 'data-dir', ok: true, skipped: true, detail });
+  } else if (!fs.existsSync(dataDir)) {
+    const detail = `${dataDir} does not exist (skipped)`;
+    logStep('✓', 'Data dir', detail);
+    steps.push({ id: 'data-dir', ok: true, skipped: true, detail });
+  } else {
+    let confirmed = Boolean(options.yes);
+    if (!confirmed) {
+      if (!isTTY) {
+        const detail = `refusing to purge ${dataDir} without --yes in non-interactive mode`;
+        logStep('✗', 'Data dir', detail);
+        steps.push({ id: 'data-dir', ok: false, detail });
+        allOk = false;
+      } else {
+        const ans = await promptFn(`  Remove ${dataDir} (database, token and credentials)? [y/N] `);
+        confirmed = isYesAnswer(ans, false);
+        if (!confirmed) {
+          const detail = `preserved ${dataDir} (cancelled)`;
+          logStep('✓', 'Data dir', detail);
+          steps.push({ id: 'data-dir', ok: true, skipped: true, detail });
+        }
+      }
+    }
+    if (confirmed) {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      purged = true;
+      const detail = `removed ${dataDir}`;
+      logStep('✓', 'Data dir', detail);
+      steps.push({ id: 'data-dir', ok: true, detail });
+    }
+  }
+
+  log('  Note: herdr-app, hc and bond were not uninstalled (they may be used by other projects).');
+  return { ok: allOk, dryRun, purged, steps };
 }

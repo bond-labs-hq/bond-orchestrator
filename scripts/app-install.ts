@@ -639,6 +639,75 @@ function writeLauncher(opts: InstallOptions): LauncherPaths {
 }
 
 /**
+ * Remove layout, mods and themes that bond-app installed in `home`.
+ * Never removes foreign mods, edited layouts, or themes not matching bond-app's marker.
+ */
+export function removeApp(home: string): { removed: string[]; kept: string[] } {
+  const modsSrc = path.join(appDir, 'mods');
+  const modsDest = path.join(home, 'mods');
+  const layoutsDest = path.join(home, 'layouts');
+  const themesSrc = path.join(appDir, 'themes');
+  const themesDest = path.join(home, 'themes');
+
+  const srcModNames = fs.existsSync(modsSrc)
+    ? fs.readdirSync(modsSrc).filter((n) => n.startsWith('bond-')).sort()
+    : [];
+  const destModNames = fs.existsSync(modsDest)
+    ? fs.readdirSync(modsDest).filter((n) => n.startsWith('bond-')).sort()
+    : [];
+  const modNames = [...new Set([...srcModNames, ...destModNames])].sort();
+
+  const previous = modNames.map((n) => readMarker(path.join(modsDest, n))).find((m) => m) ?? null;
+
+  const removed: string[] = [];
+  const kept: string[] = [];
+
+  for (const name of modNames) {
+    const dest = path.join(modsDest, name);
+    if (!fs.existsSync(dest) && !isSymlink(dest)) continue;
+    if (!isSymlink(dest) && readMarker(dest)) {
+      fs.rmSync(dest, { recursive: true, force: true });
+      removed.push(dest);
+    } else {
+      kept.push(dest);
+    }
+  }
+
+  const layoutDest = path.join(layoutsDest, `${LAYOUT}.json`);
+  const previewDest = path.join(layoutsDest, `${LAYOUT}.svg`);
+  for (const [dest, key] of [[layoutDest, 'layout_sha256'], [previewDest, 'preview_sha256']] as const) {
+    if (!fs.existsSync(dest) && !isSymlink(dest)) continue;
+    if (!isSymlink(dest) && previous?.[key]) {
+      const ours = key === 'layout_sha256' ? layoutHashes(dest) : [sha256(dest)];
+      if (ours.includes(previous[key]!)) {
+        fs.rmSync(dest);
+        removed.push(dest);
+        continue;
+      }
+    }
+    kept.push(dest);
+  }
+
+  const srcThemeNames = fs.existsSync(themesSrc)
+    ? fs.readdirSync(themesSrc).filter((n) => n.endsWith('.json'))
+    : [];
+  const markerThemeNames = Object.keys(previous?.themes_sha256 ?? {});
+  const themeNames = [...new Set([...srcThemeNames, ...markerThemeNames])].sort();
+  for (const name of themeNames) {
+    const dest = path.join(themesDest, name);
+    if (!fs.existsSync(dest) && !isSymlink(dest)) continue;
+    if (!isSymlink(dest) && previous?.themes_sha256?.[name] === sha256(dest)) {
+      fs.rmSync(dest);
+      removed.push(dest);
+    } else {
+      kept.push(dest);
+    }
+  }
+
+  return { removed, kept };
+}
+
+/**
  * Remove what --launcher wrote: only the exact copies in its manifest. An edited or foreign
  * file stays (and is listed in `kept`).
  */
@@ -668,10 +737,23 @@ export function removeLauncher(dataDir: string, opts: { platform?: NodeJS.Platfo
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   try {
     const argv = process.argv.slice(2);
-    if (argv.includes('--remove-launcher')) {
-      const { removed, kept } = removeLauncher(dataHome());
-      console.log(removed.length ? `bond-app: launcher removed:\n  ${removed.join('\n  ')}` : 'bond-app: no bond launcher to remove');
-      if (kept.length) console.log(`  kept (edited, or not bond-app's):\n  ${kept.join('\n  ')}`);
+    const wantsRemove = argv.includes('--remove');
+    const wantsRemoveLauncher = argv.includes('--remove-launcher');
+    if (wantsRemove || wantsRemoveLauncher) {
+      if (wantsRemove) {
+        const homeArg = (() => {
+          const i = argv.indexOf('--home');
+          return i !== -1 && argv[i + 1] ? argv[i + 1] : null;
+        })() || process.env.HERDR_APP_HOME || defaultHerdrAppHome();
+        const { removed, kept } = removeApp(homeArg);
+        console.log(removed.length ? `bond-app: app integration removed:\n  ${removed.join('\n  ')}` : 'bond-app: no bond-app integration to remove');
+        if (kept.length) console.log(`  kept (edited, or not bond-app's):\n  ${kept.join('\n  ')}`);
+      }
+      if (wantsRemoveLauncher) {
+        const { removed, kept } = removeLauncher(dataHome());
+        console.log(removed.length ? `bond-app: launcher removed:\n  ${removed.join('\n  ')}` : 'bond-app: no bond launcher to remove');
+        if (kept.length) console.log(`  kept (edited, or not bond-app's):\n  ${kept.join('\n  ')}`);
+      }
       process.exit(0);
     }
     const res = install(parseInstallArgs(argv));

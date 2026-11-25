@@ -1018,16 +1018,25 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.match(down, /check passed/);
     assert.ok(down.includes('"No responde"') && down.includes('"Arrancar"') && down.includes('nav-mark-orchestrator'));
 
-    // 5. Asistente: tres pasos con las mismas secciones y botones de paso.
+    // 5. Asistente: cuatro pasos con «Azure DevOps y Jira» opcional/saltable entre GitHub e Imagen.
     const w1 = settings('wiz-1', { view: 'wizard', step: 1 }, [withSetup(SETUP()), withCreds(CREDS_PI)]);
     assert.match(w1, /check passed/);
-    assert.ok(w1.includes('Configuración inicial') && w1.includes('Paso 1 de 3') && w1.includes('bond-wizard'));
-    assert.ok(w1.includes('1  Agentes') && w1.includes('2  GitHub') && w1.includes('3  Imagen') && !w1.includes('nav-advanced'));
+    assert.ok(w1.includes('Configuración inicial') && w1.includes('Paso 1 de 4') && w1.includes('bond-wizard'));
+    assert.ok(
+      w1.includes('1  Agentes') && w1.includes('2  GitHub') && w1.includes('3  Azure DevOps y Jira') && w1.includes('4  Imagen')
+      && !w1.includes('nav-advanced'),
+    );
     assert.ok(w1.includes('agent-row-pi') && w1.includes('"Siguiente"') && !w1.includes('"Atrás"'));
+
     const w3 = settings('wiz-3', { view: 'wizard', step: 3 }, [withSetup(SETUP())]);
-    assert.ok(w3.includes('Paso 3 de 3') && w3.includes('"Finalizar"') && w3.includes('"Atrás"') && w3.includes('"Construir"'));
-    assert.ok(w3.includes('Al finalizar quedará pendiente: GitHub · imagen del runner'));
-    assert.ok(w3.includes('"✓"'), 'pasos anteriores marcados');
+    assert.match(w3, /check passed/);
+    assert.ok(w3.includes('Paso 3 de 4') && w3.includes('wiz-integrations') && w3.includes('wiz-skip') && w3.includes('"Saltar"'));
+    assert.ok(w3.includes('azure-save') && w3.includes('jira-save') && w3.includes('"Siguiente"') && w3.includes('"Atrás"'));
+
+    const w4 = settings('wiz-4', { view: 'wizard', step: 4 }, [withSetup(SETUP())]);
+    assert.ok(w4.includes('Paso 4 de 4') && w4.includes('"Finalizar"') && w4.includes('"Atrás"') && w4.includes('"Construir"'));
+    assert.ok(w4.includes('Al finalizar quedará pendiente: GitHub · imagen del runner'));
+    assert.ok(w4.includes('"✓"'), 'pasos anteriores marcados');
 
     // 6. Comportamiento en el código: la selección se guarda con cada clic, Esc cierra sin
     //    perder nada, y Agentes exige selección y una credencial para seguir.
@@ -1046,8 +1055,13 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     const favNone = settings('dlg-fav-none', { view: 'settings', section: 'advanced' }, [withSetup(SETUP()), withConn('ok')]);
     assert.ok(favNone.includes('Repos favoritos') && favNone.includes('Sin favoritos'));
     const favs = settings('dlg-fav', { view: 'settings', section: 'advanced' }, [withSetup(SETUP()), withConn('ok'),
-      ['this.favorites = null;', 'this.favorites = ["https://github.com/org/web", "https://dev.azure.com/acme/Web%20App/_git/api"];']]);
+      ['this.favorites = null;', 'this.favorites = ["https://github.com/org/web", "https://dev.azure.com/acme/Web%20App/_git/api"];'],
+      ['this.doctor = null;', 'this.doctor = { ok: false, platform: "linux", summary: { ok: 1, warn: 1, fail: 1 }, checks: [{ id: "node", name: "Node.js", status: "ok", essential: true, detail: "v22.15.0" }, { id: "gh", name: "GitHub CLI", status: "warn", essential: false, detail: "not found", fix: "install gh" }, { id: "docker", name: "Docker", status: "fail", essential: true, detail: "daemon down", fix: "systemctl start docker" }] };']]);
     assert.ok(favs.includes('org/web') && favs.includes('acme/Web App/api') && favs.includes('fav-del-https___github.com_org_web'));
+    assert.ok(favs.includes('doctor-block') && favs.includes('Estado de la instalación') && favs.includes('doctor-refresh') && favs.includes('"Actualizar"'));
+    assert.ok(favs.includes('doctor-summary') && favs.includes('1 bien · 1 avisos · 1 fallos'));
+    assert.ok(favs.includes('doctor-check-node') && favs.includes('doctor-check-gh') && favs.includes('doctor-check-docker'));
+    assert.ok(favs.includes('doctor-fix-docker') && favs.includes('Solución: systemctl start docker'));
     const brandSrc = fs.readFileSync(path.join(modsDir, 'bond-settings', 'brand.js'), 'utf8');
     assert.match(brandSrc, /export function settingsOverlay/);
     assert.match(fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8'), /openOverlay\(settingsOverlay\(\)\)/);

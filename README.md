@@ -17,8 +17,9 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   comando y entorno, y «Arrancar» si no responde), **Agentes** (solo los elegidos, con su
   credencial y caducidad, una acción por agente, «Añadir agente» y aviso si la imagen no lo
   lleva), **GitHub** (un único estado), **Imagen** (qué agentes lleva, cuáles faltan y
-  «Reconstruir») y **Avanzado**. El asistente de primera configuración es el mismo diálogo
-  recorrido paso a paso: Agentes → GitHub → Imagen (`view: "wizard"`).
+  «Reconstruir») y **Avanzado** (incluye «Estado de la instalación» con el informe de
+  `GET /api/v1/doctor`). El asistente de primera configuración es el mismo diálogo
+  recorrido paso a paso: Agentes → GitHub → Azure DevOps y Jira (opcional) → Imagen (`view: "wizard"`).
   `bond-pane` es la cabecera de cada panel, como la de herdr-app (icono, agente y terminal,
   carpeta, estado, botones dividir, ampliar y cerrar); en un agente de run, cerrar oculta.
   `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Settings,
@@ -227,11 +228,13 @@ anfitrión y nunca se monta su socket.
 
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
 `!complete && !setup_done`, `bond-board` abre una vez por sesión el overlay del asistente en
-`bond-settings`, que es el mismo diálogo de Ajustes recorrido en tres pasos: **Agentes**
+`bond-settings`, que es el mismo diálogo de Ajustes recorrido en cuatro pasos: **Agentes**
 (añadir y conectar; para seguir hace falta al menos uno elegido y uno con credencial),
-**GitHub** e **Imagen** (estado y «Construir», con la selección). Cada cambio se guarda al
-momento (`PUT /setup`); «Finalizar» escribe `setup_done` y el asistente no vuelve a salir; Esc
-lo cierra sin perder nada. Ajustes → Avanzado lo vuelve a abrir.
+**GitHub**, **Azure DevOps y Jira** (opcional y saltable, con el mismo guardado en
+`PUT /settings/azure-devops` y `PUT /settings/jira`) e **Imagen** (estado y «Construir», con
+la selección). Cada cambio se guarda al momento (`PUT /setup`); «Finalizar» escribe
+`setup_done` y el asistente no vuelve a salir; Esc lo cierra sin perder nada. Ajustes → Avanzado
+lo vuelve a abrir.
 
 **Modelos y sugerencias en el asistente (W-P4):** en el formulario de pi nadie teclea ids de
 modelos: «Cargar del provider» pide al orquestador hacer de proxy —`POST /setup/models
@@ -403,7 +406,7 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
 
 ## Arrancar y CLI bond-app
 
-Instalación rápida en una línea (con Node `>=22.15.0` y Docker ya instalados):
+Instalación rápida en una línea (con Node `>=22.15.0` y Docker ya instalados, en Linux `x86_64`/`arm64`, macOS Apple Silicon y Windows `x86_64` con Docker Desktop):
 
 ```sh
 npx -y @jmanuelcorral/bond-app@latest setup
@@ -445,7 +448,11 @@ Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. No debe
 
 - `bond-app setup [opciones]` — Instalador idempotente: comprueba requisitos, instala/actualiza `herdr-app`, `hc`, `bond` y `bond-app`, instala layout/mods/temas, prepara `~/.bond-app` y el token, comprueba la imagen runner, instala el servicio de usuario del orquestador (esperando a la API), abre `herdr-app` con el layout `bond` y escribe `~/.bond-app/setup.json`.
   - Opciones: `--yes` (`-y`), `--no-launcher`, `--no-service`, `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`.
-- `bond-app service <acción> [opciones]` — Gestiona el orquestador como servicio de usuario (`status`, `install`, `start`, `stop`, `restart`, `uninstall`): en Linux usa `systemd --user` (`~/.config/systemd/user/bond-app.service`) y en macOS `launchd` (`~/Library/LaunchAgents/dev.bond-app.orchestrator.plist`, logs en `~/.bond-app/orchestrator.log`); conserva `BOND_APP_DATA_DIR` y `RUNNER_IMAGE` en la unidad. En Windows devuelve «no soportado aún» (planificado en P5).
+- `bond-app update [opciones]` — Actualiza `@jmanuelcorral/bond-app` y `@jmanuelcorral/bond` por npm (registro público), reinstala layout/mods/temas en `herdr-app`, reinicia el servicio de usuario si está instalado y avisa si la receta de la imagen runner queda desactualizada (sin reconstruirla).
+  - Opciones: `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`.
+- `bond-app uninstall [opciones]` — Quita el servicio de usuario, el layout/mods/temas que instaló `bond-app` (conserva los ajenos o editados) y el lanzador. Conserva `~/.bond-app` salvo con `--purge` y confirmación (o `--yes`). Nunca desinstala `herdr-app`, `hc` ni `bond`.
+  - Opciones: `--purge`, `--yes` (`-y`), `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`.
+- `bond-app service <acción> [opciones]` — Gestiona el orquestador como servicio de usuario (`status`, `install`, `start`, `stop`, `restart`, `uninstall`): en Linux usa `systemd --user` (`~/.config/systemd/user/bond-app.service`), en macOS Apple Silicon `launchd` (`~/Library/LaunchAgents/dev.bond-app.orchestrator.plist`, logs en `~/.bond-app/orchestrator.log`) y en Windows una tarea programada al iniciar sesión (`bond-app` vía `schtasks`); conserva `BOND_APP_DATA_DIR` y `RUNNER_IMAGE`.
   - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--image <nombre>`, `--name <nombre>`, `--json`.
 - `bond-app start [opciones]` — Arranca el orquestador en primer plano (si el servicio de usuario ya ocupa el puerto, avisa con `bond-app service stop`).
   - Directorio de datos por defecto: `~/.bond-app` (o `$BOND_APP_DATA_DIR`).

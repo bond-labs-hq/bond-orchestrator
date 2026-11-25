@@ -22,6 +22,7 @@ import { githubParts } from '../core/hub.ts';
 import { azureRepoUrl, parseAzureRepoUrl, validateRepoUrl } from '../core/repo-host.ts';
 import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
+import { runDoctor, type DoctorDeps, type DoctorOptions, type DoctorReport } from '../core/doctor.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import {
   isValidAgent,
@@ -40,6 +41,9 @@ import {
 export interface ServerHooks {
   /** Stop like Ctrl+C and start again with the same argv and environment (Ajustes «Reiniciar»). */
   onRestart?: () => void;
+  /** Injectable doctor runner / deps for tests. */
+  runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
+  doctorDeps?: DoctorDeps;
 }
 
 export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}): Server {
@@ -1040,6 +1044,23 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           sendJson(200, repo.getAzureDevOpsSummary());
           return;
         }
+      }
+
+      // P4 (instalador): installation diagnostics report (no secrets).
+      if (pathname === '/api/v1/doctor' && method === 'GET') {
+        const report = await (hooks.runDoctor ?? runDoctor)({
+          port: orchestrator.config.port,
+          host: orchestrator.config.host,
+          dataDir: orchestrator.config.dataDir,
+          runnerImage: orchestrator.config.runnerImage,
+          deps: {
+            checkHealth: async () => ({ ok: true, statusCode: 200 }),
+            fetchSetupState: async () => await orchestrator.getSetupState(),
+            ...hooks.doctorDeps,
+          },
+        });
+        sendJson(200, report);
+        return;
       }
 
       // W-P1 (wizard): aggregated setup state. GET says what is missing; PUT stores the

@@ -664,4 +664,17 @@ describe('HTTP REST API & SSE', () => {
       }
     });
   });
+
+  it('GET /api/v1/doctor requires auth and returns doctor report without secrets', async () => {
+    const unauthRes = await fetch(`http://127.0.0.1:${port}/api/v1/doctor`);
+    assert.strictEqual(unauthRes.status, 401);
+
+    const res = await request('/api/v1/doctor');
+    assert.strictEqual(res.status, 200, res.rawBody);
+    assert.ok(typeof res.body.ok === 'boolean');
+    assert.ok(['linux', 'macos', 'windows'].includes(res.body.platform));
+    assert.ok(Array.isArray(res.body.checks) && res.body.checks.length > 0);
+    assert.ok(res.body.summary && typeof res.body.summary.ok === 'number');
+    assert.ok(!res.rawBody.includes(orchestrator.config.authToken), 'doctor response must never expose authToken');
+  });
 });

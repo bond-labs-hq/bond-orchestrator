@@ -18,7 +18,14 @@ import type { ServerHooks } from './server/app.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
 import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
 import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
-import { maybeHandleFirstRun, runSetup, warnFirstRunIfNeeded, type SetupDeps } from './core/setup-install.ts';
+import {
+  maybeHandleFirstRun,
+  runSetup,
+  runUninstall,
+  runUpdate,
+  warnFirstRunIfNeeded,
+  type SetupDeps,
+} from './core/setup-install.ts';
 import {
   getServiceStatus,
   installService,
@@ -666,6 +673,95 @@ export async function handleSetup(args: string[], deps?: SetupDeps): Promise<num
   return res.ok ? 0 : 1;
 }
 
+export async function handleUpdate(args: string[], deps?: SetupDeps): Promise<number> {
+  let dryRun = false;
+  let port: number | undefined = undefined;
+  let host: string | undefined = undefined;
+  let dataDir: string | undefined = undefined;
+  let home: string | undefined = undefined;
+  let runnerImage: string | undefined = undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--port') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--port requires a value');
+      port = parseInt(v, 10);
+    } else if (arg === '--host') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--host requires a value');
+      host = v;
+    } else if (arg === '--data-dir') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--data-dir requires a value');
+      dataDir = path.resolve(v);
+    } else if (arg === '--home') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--home requires a value');
+      home = path.resolve(v);
+    } else if (arg === '--image') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--image requires a value');
+      runnerImage = v;
+    } else if (arg === '-h' || arg === '--help') {
+      printUpdateHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for update`);
+    }
+  }
+
+  const res = await runUpdate({ dryRun, port, host, dataDir, home, runnerImage, deps });
+  return res.ok ? 0 : 1;
+}
+
+export async function handleUninstall(args: string[], deps?: SetupDeps): Promise<number> {
+  let purge = false;
+  let yes = false;
+  let dryRun = false;
+  let port: number | undefined = undefined;
+  let host: string | undefined = undefined;
+  let dataDir: string | undefined = undefined;
+  let home: string | undefined = undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--purge') {
+      purge = true;
+    } else if (arg === '--yes' || arg === '-y') {
+      yes = true;
+    } else if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--port') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--port requires a value');
+      port = parseInt(v, 10);
+    } else if (arg === '--host') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--host requires a value');
+      host = v;
+    } else if (arg === '--data-dir') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--data-dir requires a value');
+      dataDir = path.resolve(v);
+    } else if (arg === '--home') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--home requires a value');
+      home = path.resolve(v);
+    } else if (arg === '-h' || arg === '--help') {
+      printUninstallHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for uninstall`);
+    }
+  }
+
+  const res = await runUninstall({ purge, yes, dryRun, port, host, dataDir, home, deps });
+  return res.ok ? 0 : 1;
+}
+
 export async function handleService(args: string[], deps?: ServiceDeps): Promise<number> {
   if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
     printServiceHelp();
@@ -755,6 +851,8 @@ export function printHelp(): void {
 
 Commands:
   setup     Check requirements, install binaries/mods, prepare ~/.bond-app and open herdr-app
+  update    Update bond-app and bond via npm, reinstall mods, restart service and check image
+  uninstall Remove service, bond-app mods/layout/themes and launcher (data only with --purge)
   service   Manage the orchestrator user service (status|install|start|stop|restart|uninstall)
   start     Run the orchestrator in the foreground (default data dir: ~/.bond-app)
   install   Install bond layout, mods and themes into herdr-app
@@ -865,6 +963,41 @@ Options:
 `);
 }
 
+function printUpdateHelp(): void {
+  console.log(`Usage: bond-app update [options]
+
+Update bond-app and bond via npm (public registry), reinstall layout/mods/themes,
+restart the user service if installed, and warn if the runner image recipe is outdated.
+
+Options:
+  --dry-run          Show what would be done without modifying anything
+  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --image <name>     Runner image name (default: bond-app-runner:p5 or $RUNNER_IMAGE)
+  -h, --help         Show this help
+`);
+}
+
+function printUninstallHelp(): void {
+  console.log(`Usage: bond-app uninstall [options]
+
+Remove the orchestrator user service, bond-app's layout/mods/themes and desktop launcher.
+Preserves ~/.bond-app unless --purge is given. Never uninstalls herdr-app, hc or bond.
+
+Options:
+  --purge            Also remove ~/.bond-app (database, token and credentials)
+  --yes, -y          Confirm --purge without prompting
+  --dry-run          Show what would be done without modifying anything
+  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  -h, --help         Show this help
+`);
+}
+
 function printServiceHelp(): void {
   console.log(`Usage: bond-app service <action> [options]
 
@@ -908,6 +1041,10 @@ export async function runCli(argv: string[], setupDeps?: SetupDeps): Promise<num
   switch (cmd) {
     case 'setup':
       return await handleSetup(rest, setupDeps);
+    case 'update':
+      return await handleUpdate(rest, setupDeps);
+    case 'uninstall':
+      return await handleUninstall(rest, setupDeps);
     case 'service':
       return await handleService(rest, setupDeps?.serviceDeps);
     case 'start':
