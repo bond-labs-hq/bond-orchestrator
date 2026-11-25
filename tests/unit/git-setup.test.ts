@@ -95,4 +95,27 @@ describe('git en el run (decisión 2026-11-25)', () => {
     assert.ok(!/:\s*string\[\]/.test(js));
     assert.doesNotThrow(() => new Function(`return ${js.replace(/\(\)$/, '')}`));
   });
+
+  it('bond sync antes del agente: su commit aparte y su evento; con bondify=false o sin launcher bond no se toca', async () => {
+    const h = harness();
+    try {
+      const t = h.tickets.create({ title: 'a', repo_url: 'https://github.com/octo/api.git' });
+      const run = h.orch.createRun(t.id);
+      const execs: string[][] = [];
+      (h.orch.dockerClient as unknown as Record<string, unknown>).exec = async (_c: string, cmd: string[]) => {
+        execs.push(cmd);
+        return { stdout: 'committed\nmessage=chore: bond sync (bond 1.16.8)\n', stderr: '', exitCode: 0 };
+      };
+      (h.orch as unknown as { config: { runnerLauncher: string } }).config.runnerLauncher = 'bond';
+      assert.strictEqual(await h.orch.syncBondRepo('c', t, run.id), true);
+      assert.ok(execs[0].join(' ').includes('bond sync'), 'ejecuta bond sync');
+      assert.ok(execs[0].join(' ').includes('git status --porcelain'), 'solo con el árbol limpio');
+      const off = h.tickets.create({ title: 'b', repo_url: 'https://github.com/octo/api2.git', bondify: false });
+      assert.strictEqual(await h.orch.syncBondRepo('c', off, run.id), false);
+      assert.strictEqual(execs.length, 1, 'bondify=false no sincroniza');
+    } finally {
+      await h.orch.stop();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
 });

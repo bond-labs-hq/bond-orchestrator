@@ -315,3 +315,24 @@ function gitSetupInContainer() {
 
 /** The command that runs gitSetupInContainer (its config on stdin). */
 export const GIT_SETUP_COMMAND = ['sh', '-c', 'set -eu; umask 077; exec node -e "$1"', 'bond-git-setup', `(${gitSetupInContainer.toString()})()`];
+
+/**
+ * Decision 2026-11-25 (bond sync en el run): in /workspace/repo, if it is a bond repo with a
+ * clean tree, run `bond sync` and commit whatever it rewrote as `chore: bond sync (bond X)`
+ * (the person's identity is already configured). Prints `committed` and `message=...` when
+ * it made a commit, `clean` when there was nothing to sync, `skipped` otherwise.
+ */
+export const BOND_SYNC_COMMIT_SCRIPT = [
+  'set -eu',
+  'cd /workspace/repo',
+  'command -v bond >/dev/null 2>&1 && [ -f .bond/bond.toml ] || { echo skipped; exit 0; }',
+  '[ -z "$(git status --porcelain)" ] || { echo skipped; exit 0; }',
+  'bond sync </dev/null >/dev/null',
+  '[ -n "$(git status --porcelain)" ] || { echo clean; exit 0; }',
+  "v=$(bond --version 2>/dev/null | head -n1 | tr -d '\\r')",
+  'msg="chore: bond sync (bond ${v:-?})"',
+  'git add -A',
+  'git commit -q -m "$msg"',
+  'echo committed',
+  "printf 'message=%s\\n' \"$msg\"",
+].join('\n');

@@ -28,6 +28,7 @@ import {
   tail,
   TREE_SCRIPT,
   GIT_SETUP_COMMAND,
+  BOND_SYNC_COMMIT_SCRIPT,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
 import { AzureDevOpsApiError, AzureDevOpsClient } from '../runner/azure-devops-client.ts';
@@ -3957,6 +3958,7 @@ exit 1
 
       if (!options.skipClone) {
         await this.bondifyRepo(containerInfo.containerName, ticket, run.id);
+        await this.syncBondRepo(containerInfo.containerName, ticket, run.id);
       }
 
       assertQueued();
@@ -4286,6 +4288,37 @@ exit 1
         }
       }
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Decision 2026-11-25 (usuario: «una vez usemos las nuevas skills de bond, esas quedan en el
+   * repo»): before the agent starts, `bond sync` with the image's bond in a repo that already
+   * uses bond, and what it rewrote (catalog skills, agent config, manifest, AGENTS.md) goes in
+   * its own commit, `chore: bond sync (bond X.Y.Z)`, signed with the person's identity. The
+   * PR carries it apart from the ticket's work and the agent starts on a clean tree (before,
+   * `bond tui` synced after the start and the changes ended up mixed in the delivery).
+   * Only on a clean tree; a failure is an event, never a stop. Returns whether it committed.
+   */
+  async syncBondRepo(containerName: string | null | undefined, ticket: Ticket, runId: string): Promise<boolean> {
+    if (this.config.runnerLauncher !== 'bond' || ticket.bondify === false || !containerName) return false;
+    try {
+      const res = await this.dockerClient.exec(
+        containerName,
+        ['sh', '-c', BOND_SYNC_COMMIT_SCRIPT],
+        'runner',
+        60000
+      );
+      const run = this.runRepo?.get?.(runId);
+      const committed = /^committed$/m.test(res.stdout);
+      if (res.exitCode !== 0) {
+        if (run) this.agentEvent(run, 'bond.sync_failed', { exitCode: res.exitCode, stderr: String(res.stderr).slice(0, 500) });
+        return false;
+      }
+      if (committed && run) this.agentEvent(run, 'bond.sync_done', { commit: /^message=(.*)$/m.exec(res.stdout)?.[1] ?? 'chore: bond sync' });
+      return committed;
     } catch {
       return false;
     }
