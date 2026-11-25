@@ -10,6 +10,7 @@ import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runne
 import { LABEL_RECIPE, runnerRecipeHash } from '../runner/image-builder.ts';
 import { checkAppInstalled, type AppIntegrationCheckResult } from '../../scripts/app-install.ts';
 import { checkHttpHealth } from '../cli.ts';
+import { getServiceStatus, type ServiceDeps } from './service.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -59,6 +60,7 @@ export interface DoctorDeps {
   nodeVersion?: string;
   platform?: NodeJS.Platform;
   expectedRecipeHash?: () => string;
+  serviceDeps?: ServiceDeps;
 }
 
 export interface DoctorOptions {
@@ -548,6 +550,50 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           windows: `Start the orchestrator: bond-app start --port ${port}`,
         }),
     meta: { host, port, running: healthOk },
+  });
+
+  // 9b. User service status
+  const svcStatus = await getServiceStatus({
+    port,
+    host,
+    dataDir,
+    deps: {
+      runCommand,
+      platform: deps.platform,
+      ...deps.serviceDeps,
+    },
+  });
+  let svcStatusVal: DoctorStatus = 'warn';
+  let svcDetail = svcStatus.detail;
+  let svcFix: string | undefined;
+  if (!svcStatus.supported || !svcStatus.available) {
+    svcStatusVal = 'warn';
+  } else if (svcStatus.installed && svcStatus.active) {
+    svcStatusVal = 'ok';
+  } else if (svcStatus.installed && !svcStatus.active) {
+    svcStatusVal = 'warn';
+    svcFix = 'bond-app service start';
+  } else {
+    svcStatusVal = 'warn';
+    svcDetail = 'not installed (orchestrator runs manually with bond-app start)';
+    svcFix = 'bond-app service install';
+  }
+  checks.push({
+    id: 'service',
+    name: 'User service',
+    status: svcStatusVal,
+    essential: false,
+    detail: svcDetail,
+    fix: svcFix,
+    meta: {
+      manager: svcStatus.manager,
+      supported: svcStatus.supported,
+      available: svcStatus.available,
+      installed: svcStatus.installed,
+      active: svcStatus.active,
+      enabled: svcStatus.enabled,
+      unitPath: svcStatus.unitPath,
+    },
   });
 
   // 10. Runner image

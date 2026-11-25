@@ -20,6 +20,16 @@ import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
 import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
 import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
 import { maybeHandleFirstRun, runSetup, warnFirstRunIfNeeded, type SetupDeps } from './core/setup-install.ts';
+import {
+  getServiceStatus,
+  installService,
+  restartService,
+  startService,
+  stopService,
+  uninstallService,
+  type ServiceAction,
+  type ServiceDeps,
+} from './core/service.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -277,6 +287,36 @@ export async function handleStart(
     }
   } else {
     warnFirstRunIfNeeded({ dataDir: overrides.dataDir, deps: setupDeps });
+  }
+
+  const startPort = overrides.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const startHost = overrides.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
+  const startDataDir =
+    overrides.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(os.homedir(), '.bond-app');
+
+  if (bootstrapFn === bootstrap || setupDeps?.serviceDeps || setupDeps?.checkHealth) {
+    const svcStatus = await getServiceStatus({
+      port: startPort,
+      host: startHost,
+      dataDir: startDataDir,
+      deps: setupDeps?.serviceDeps,
+    });
+    if (svcStatus.active) {
+      console.error(
+        `bond-app: port ${startPort} is already in use by the bond-app user service (${svcStatus.serviceName}).`
+      );
+      console.error('Stop it first with: bond-app service stop');
+      return 1;
+    }
+
+    const checkHealthFn = setupDeps?.checkHealth ?? checkHttpHealth;
+    const existingHealth = await checkHealthFn(startHost, startPort, 1000).catch(() => ({ ok: false }));
+    if (existingHealth.ok) {
+      console.error(
+        `bond-app: port ${startPort} is already in use by a running orchestrator at http://${startHost}:${startPort}.`
+      );
+      return 1;
+    }
   }
 
   return new Promise<number>((resolve, reject) => {
@@ -552,6 +592,7 @@ export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<n
 export async function handleSetup(args: string[], deps?: SetupDeps): Promise<number> {
   let yes = false;
   let noLauncher = false;
+  let noService = false;
   let dryRun = false;
   let port: number | undefined = undefined;
   let host: string | undefined = undefined;
@@ -565,6 +606,8 @@ export async function handleSetup(args: string[], deps?: SetupDeps): Promise<num
       yes = true;
     } else if (arg === '--no-launcher') {
       noLauncher = true;
+    } else if (arg === '--no-service') {
+      noService = true;
     } else if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--port') {
@@ -598,6 +641,7 @@ export async function handleSetup(args: string[], deps?: SetupDeps): Promise<num
   const res = await runSetup({
     yes,
     noLauncher,
+    noService,
     dryRun,
     port,
     host,
@@ -609,11 +653,96 @@ export async function handleSetup(args: string[], deps?: SetupDeps): Promise<num
   return res.ok ? 0 : 1;
 }
 
+export async function handleService(args: string[], deps?: ServiceDeps): Promise<number> {
+  if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
+    printServiceHelp();
+    return 0;
+  }
+
+  const sub = args[0] as ServiceAction;
+  const validActions: ServiceAction[] = ['status', 'install', 'start', 'stop', 'restart', 'uninstall'];
+  if (!validActions.includes(sub)) {
+    throw new Error(`unknown service action '${args[0]}' (expected: ${validActions.join('|')})`);
+  }
+
+  let port: number | undefined = undefined;
+  let host: string | undefined = undefined;
+  let dataDir: string | undefined = undefined;
+  let runnerImage: string | undefined = undefined;
+  let serviceName: string | undefined = undefined;
+  let json = false;
+
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--port requires a value');
+      port = parseInt(v, 10);
+    } else if (arg === '--host') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--host requires a value');
+      host = v;
+    } else if (arg === '--data-dir') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--data-dir requires a value');
+      dataDir = path.resolve(v);
+    } else if (arg === '--image') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--image requires a value');
+      runnerImage = v;
+    } else if (arg === '--name') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--name requires a value');
+      serviceName = v;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '-h' || arg === '--help') {
+      printServiceHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for service ${sub}`);
+    }
+  }
+
+  const opts = { port, host, dataDir, runnerImage, serviceName, deps };
+
+  if (sub === 'status') {
+    const st = await getServiceStatus(opts);
+    if (json) {
+      console.log(JSON.stringify(st, null, 2));
+      return st.supported && st.active ? 0 : 1;
+    }
+    console.log(`bond-app service (${st.manager}): ${st.detail}`);
+    if (st.unitPath) console.log(`  unit: ${st.unitPath}`);
+    console.log(`  installed: ${st.installed ? 'yes' : 'no'}, active: ${st.active ? 'yes' : 'no'}`);
+    return st.supported && st.active ? 0 : 1;
+  }
+
+  const actionMap = {
+    install: installService,
+    start: startService,
+    stop: stopService,
+    restart: restartService,
+    uninstall: uninstallService,
+  } as const;
+
+  const res = await actionMap[sub](opts);
+  if (json) {
+    console.log(JSON.stringify(res, null, 2));
+  } else if (res.ok) {
+    console.log(`bond-app service ${sub}: ${res.detail}`);
+  } else {
+    console.error(`bond-app service ${sub}: ${res.detail}`);
+  }
+  return res.ok ? 0 : 1;
+}
+
 export function printHelp(): void {
   console.log(`Usage: bond-app <command> [options]
 
 Commands:
   setup     Check requirements, install binaries/mods, prepare ~/.bond-app and open herdr-app
+  service   Manage the orchestrator user service (status|install|start|stop|restart|uninstall)
   start     Run the orchestrator in the foreground (default data dir: ~/.bond-app)
   install   Install bond layout, mods and themes into herdr-app
   open      Open herdr-app and switch to the bond layout
@@ -710,14 +839,39 @@ Idempotent installer: checks Node and Docker, installs/updates herdr-app and hc
 prepares ~/.bond-app and token, checks runner image, opens herdr-app and writes setup.json.
 
 Options:
-  --yes, -y          Accept defaults without interactive prompts (installs desktop launcher)
+  --yes, -y          Accept defaults without interactive prompts (installs desktop launcher and user service)
   --no-launcher      Skip installing the desktop launcher
+  --no-service       Skip installing the orchestrator user service (run manually with bond-app start)
   --dry-run          Show what would be done without modifying anything
   --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
   --image <name>     Runner image name (default: bond-app-runner:p5 or $RUNNER_IMAGE)
+  -h, --help         Show this help
+`);
+}
+
+function printServiceHelp(): void {
+  console.log(`Usage: bond-app service <action> [options]
+
+Manage the orchestrator user service (systemd --user on Linux, launchd on macOS).
+
+Actions:
+  status      Show service installation and running state
+  install     Write unit/plist file, enable and start the service
+  start       Start the installed service
+  stop        Stop the running service
+  restart     Restart the service
+  uninstall   Stop, disable and remove the unit/plist file
+
+Options:
+  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Loopback host to bind to (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --image <name>     Runner image name to store in service environment ($RUNNER_IMAGE)
+  --name <name>      Custom unit/label name (default: bond-app / dev.bond-app.orchestrator)
+  --json             Output result in JSON format
   -h, --help         Show this help
 `);
 }
@@ -741,6 +895,8 @@ export async function runCli(argv: string[], setupDeps?: SetupDeps): Promise<num
   switch (cmd) {
     case 'setup':
       return await handleSetup(rest, setupDeps);
+    case 'service':
+      return await handleService(rest, setupDeps?.serviceDeps);
     case 'start':
       return await handleStart(rest, bootstrap, relaunchSelf, setupDeps);
     case 'install':

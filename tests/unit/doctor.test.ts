@@ -32,6 +32,9 @@ describe('bond-app doctor (P1)', () => {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dataDir, 'token'), 'a'.repeat(64), { mode: 0o600 });
     fs.mkdirSync(homeDir, { recursive: true });
+    const unitDir = path.join(tmpDir, '.config', 'systemd', 'user');
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\n', 'utf8');
   });
 
   afterEach(() => {
@@ -47,6 +50,10 @@ describe('bond-app doctor (P1)', () => {
       checkHealth: async () => ({ ok: true, statusCode: 200 }),
       fetchSetupState: async () => null,
       checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
+      serviceDeps: {
+        homeDir: tmpDir,
+        xdgConfigHome: path.join(tmpDir, '.config'),
+      },
       runCommand: async (cmd, args) => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1, build ce12230');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
@@ -55,6 +62,9 @@ describe('bond-app doctor (P1)', () => {
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd('bond 1.16.8');
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
+        if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd('HOME=/tmp');
+        if (cmd === 'systemctl' && args[1] === 'is-active') return okCmd('active');
+        if (cmd === 'systemctl' && args[1] === 'is-enabled') return okCmd('enabled');
         return failCmd('unexpected command');
       },
       ...overrides,
@@ -71,7 +81,7 @@ describe('bond-app doctor (P1)', () => {
     assert.strictEqual(report.platform, 'linux');
     assert.strictEqual(report.summary.fail, 0);
     assert.strictEqual(report.summary.warn, 0);
-    assert.strictEqual(report.checks.length, 10);
+    assert.strictEqual(report.checks.length, 11);
     assert.ok(report.checks.every((c) => c.status === 'ok'));
   });
 
@@ -124,6 +134,9 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd('bond 1.16.8');
           if (cmd === 'gh') return failCmd('not found');
+          if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd('HOME=/tmp');
+          if (cmd === 'systemctl' && args[1] === 'is-active') return okCmd('active');
+          if (cmd === 'systemctl' && args[1] === 'is-enabled') return okCmd('enabled');
           return failCmd('unexpected');
         },
       }),

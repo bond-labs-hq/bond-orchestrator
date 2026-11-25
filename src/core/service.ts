@@ -1,0 +1,848 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+import type { CommandOutput } from './doctor.ts';
+
+const execFileAsync = promisify(execFile);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export const DEFAULT_SYSTEMD_UNIT = 'bond-app';
+export const DEFAULT_LAUNCHD_LABEL = 'dev.bond-app.orchestrator';
+
+export type ServiceAction = 'status' | 'install' | 'start' | 'stop' | 'restart' | 'uninstall';
+export type ServiceManager = 'systemd' | 'launchd' | 'windows';
+
+export interface ServiceDeps {
+  runCommand?: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  xdgConfigHome?: string;
+  nodePath?: string;
+  binPath?: string;
+  env?: NodeJS.ProcessEnv;
+  uid?: number;
+}
+
+export interface ServiceOptions {
+  port?: number;
+  host?: string;
+  dataDir?: string;
+  runnerImage?: string;
+  serviceName?: string;
+  deps?: ServiceDeps;
+}
+
+export interface ServiceStatusResult {
+  ok: boolean;
+  manager: ServiceManager;
+  supported: boolean;
+  available: boolean;
+  installed: boolean;
+  active: boolean;
+  enabled: boolean;
+  unitPath: string | null;
+  serviceName: string;
+  detail: string;
+}
+
+export interface ServiceActionResult {
+  ok: boolean;
+  action: ServiceAction;
+  manager: ServiceManager;
+  supported: boolean;
+  available: boolean;
+  installed: boolean;
+  active: boolean;
+  unitPath: string | null;
+  serviceName: string;
+  detail: string;
+}
+
+async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 15_000): Promise<CommandOutput> {
+  try {
+    const { stdout, stderr } = await execFileAsync(cmd, args, {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+    });
+    return { ok: true, stdout: stdout || '', stderr: stderr || '' };
+  } catch (err: unknown) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    return {
+      ok: false,
+      stdout: typeof e.stdout === 'string' ? e.stdout : '',
+      stderr: typeof e.stderr === 'string' ? e.stderr : '',
+      error: e.message || String(err),
+    };
+  }
+}
+
+function resolveManager(platform: NodeJS.Platform): ServiceManager {
+  if (platform === 'darwin') return 'launchd';
+  if (platform === 'win32') return 'windows';
+  return 'systemd';
+}
+
+function resolveServiceContext(options: ServiceOptions = {}) {
+  const deps = options.deps ?? {};
+  const env = deps.env ?? process.env;
+  const platform = deps.platform ?? process.platform;
+  const manager = resolveManager(platform);
+  const homeDir = deps.homeDir ?? os.homedir();
+  const xdgConfigHome =
+    deps.xdgConfigHome ??
+    (env.XDG_CONFIG_HOME && path.isAbsolute(env.XDG_CONFIG_HOME)
+      ? env.XDG_CONFIG_HOME
+      : path.join(homeDir, '.config'));
+
+  const port = options.port ?? parseInt(env.BOND_APP_PORT || '3000', 10);
+  const host = options.host ?? env.BOND_APP_HOST ?? '127.0.0.1';
+  const dataDir = path.resolve(options.dataDir ?? env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app'));
+  const runnerImage = options.runnerImage ?? (env.RUNNER_IMAGE || undefined);
+  const nodePath = deps.nodePath ?? process.execPath;
+  const binPath = path.resolve(deps.binPath ?? path.join(repoRoot, 'bin', 'bond-app.js'));
+  const runCommand = deps.runCommand ?? defaultRunCommand;
+  const uid = deps.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
+
+  const rawName = options.serviceName?.trim();
+  const serviceName =
+    manager === 'launchd'
+      ? rawName || DEFAULT_LAUNCHD_LABEL
+      : (rawName || DEFAULT_SYSTEMD_UNIT).replace(/\.service$/, '');
+
+  const unitPath =
+    manager === 'systemd'
+      ? path.join(xdgConfigHome, 'systemd', 'user', `${serviceName}.service`)
+      : manager === 'launchd'
+        ? path.join(homeDir, 'Library', 'LaunchAgents', `${serviceName}.plist`)
+        : null;
+
+  return {
+    manager,
+    platform,
+    homeDir,
+    xdgConfigHome,
+    port,
+    host,
+    dataDir,
+    runnerImage,
+    nodePath,
+    binPath,
+    runCommand,
+    uid,
+    serviceName,
+    unitPath,
+  };
+}
+
+function quoteSystemdArg(value: string): string {
+  if (/[\s"'\\$`]/.test(value)) {
+    return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  }
+  return value;
+}
+
+function quoteSystemdEnv(key: string, value: string): string {
+  if (/[\s"'\\]/.test(value)) {
+    return `"${key}=${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  }
+  return `${key}=${value}`;
+}
+
+export function renderSystemdUnit(params: {
+  nodePath: string;
+  binPath: string;
+  port: number;
+  host?: string;
+  dataDir: string;
+  runnerImage?: string;
+}): string {
+  const execParts = [
+    quoteSystemdArg(params.nodePath),
+    quoteSystemdArg(params.binPath),
+    'start',
+    '--port',
+    String(params.port),
+    '--data-dir',
+    quoteSystemdArg(params.dataDir),
+  ];
+  if (params.host && params.host !== '127.0.0.1') {
+    execParts.push('--host', quoteSystemdArg(params.host));
+  }
+
+  const envLines = [`Environment=${quoteSystemdEnv('BOND_APP_DATA_DIR', params.dataDir)}`];
+  if (params.runnerImage) {
+    envLines.push(`Environment=${quoteSystemdEnv('RUNNER_IMAGE', params.runnerImage)}`);
+  }
+
+  const logPath = path.join(params.dataDir, 'orchestrator.log');
+
+  return [
+    '[Unit]',
+    'Description=bond-app orchestrator',
+    'After=network-online.target',
+    'Wants=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `ExecStart=${execParts.join(' ')}`,
+    'Restart=on-failure',
+    'RestartSec=3',
+    ...envLines,
+    `StandardOutput=append:${quoteSystemdArg(logPath)}`,
+    `StandardError=append:${quoteSystemdArg(logPath)}`,
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    '',
+  ].join('\n');
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function renderLaunchdPlist(params: {
+  label: string;
+  nodePath: string;
+  binPath: string;
+  port: number;
+  host?: string;
+  dataDir: string;
+  runnerImage?: string;
+}): string {
+  const args = [
+    params.nodePath,
+    params.binPath,
+    'start',
+    '--port',
+    String(params.port),
+    '--data-dir',
+    params.dataDir,
+  ];
+  if (params.host && params.host !== '127.0.0.1') {
+    args.push('--host', params.host);
+  }
+
+  const envEntries = [`    <key>BOND_APP_DATA_DIR</key>`, `    <string>${escapeXml(params.dataDir)}</string>`];
+  if (params.runnerImage) {
+    envEntries.push(`    <key>RUNNER_IMAGE</key>`, `    <string>${escapeXml(params.runnerImage)}</string>`);
+  }
+
+  const logPath = path.join(params.dataDir, 'orchestrator.log');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>Label</key>',
+    `  <string>${escapeXml(params.label)}</string>`,
+    '  <key>ProgramArguments</key>',
+    '  <array>',
+    ...args.map((a) => `    <string>${escapeXml(a)}</string>`),
+    '  </array>',
+    '  <key>RunAtLoad</key>',
+    '  <true/>',
+    '  <key>KeepAlive</key>',
+    '  <true/>',
+    '  <key>EnvironmentVariables</key>',
+    '  <dict>',
+    ...envEntries,
+    '  </dict>',
+    '  <key>StandardOutPath</key>',
+    `  <string>${escapeXml(logPath)}</string>`,
+    '  <key>StandardErrorPath</key>',
+    `  <string>${escapeXml(logPath)}</string>`,
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
+}
+
+async function checkSystemdAvailable(
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>
+): Promise<{ available: boolean; reason?: string }> {
+  const res = await runCommand('systemctl', ['--user', 'show-environment'], 5_000);
+  if (res.ok) return { available: true };
+  const reason = (res.stderr || res.error || 'systemctl --user unavailable').trim();
+  return { available: false, reason };
+}
+
+export async function getServiceStatus(options: ServiceOptions = {}): Promise<ServiceStatusResult> {
+  const ctx = resolveServiceContext(options);
+
+  if (ctx.manager === 'windows') {
+    return {
+      ok: true,
+      manager: 'windows',
+      supported: false,
+      available: false,
+      installed: false,
+      active: false,
+      enabled: false,
+      unitPath: null,
+      serviceName: ctx.serviceName,
+      detail: 'Windows user service is not supported yet (planned for P5)',
+    };
+  }
+
+  if (ctx.manager === 'systemd') {
+    const unitFile = `${ctx.serviceName}.service`;
+    const installed = Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath));
+    const avail = await checkSystemdAvailable(ctx.runCommand);
+    if (!avail.available) {
+      return {
+        ok: true,
+        manager: 'systemd',
+        supported: true,
+        available: false,
+        installed,
+        active: false,
+        enabled: false,
+        unitPath: ctx.unitPath,
+        serviceName: ctx.serviceName,
+        detail: `systemd --user is not available (${avail.reason}); use 'bond-app start' in the foreground`,
+      };
+    }
+
+    const activeRes = await ctx.runCommand('systemctl', ['--user', 'is-active', unitFile], 5_000);
+    const active = activeRes.ok && activeRes.stdout.trim() === 'active';
+    const enabledRes = await ctx.runCommand('systemctl', ['--user', 'is-enabled', unitFile], 5_000);
+    const enabled = enabledRes.ok && enabledRes.stdout.trim() === 'enabled';
+
+    let detail = 'not installed';
+    if (installed && active) {
+      detail = `installed and active (${unitFile})`;
+    } else if (installed) {
+      detail = `installed but not active (${activeRes.stdout.trim() || 'inactive'})`;
+    } else if (active) {
+      detail = `active (${unitFile})`;
+    }
+
+    return {
+      ok: true,
+      manager: 'systemd',
+      supported: true,
+      available: true,
+      installed,
+      active,
+      enabled,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail,
+    };
+  }
+
+  // launchd (macOS)
+  const installed = Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath));
+  const domainTarget = `gui/${ctx.uid}/${ctx.serviceName}`;
+  const printRes = await ctx.runCommand('launchctl', ['print', domainTarget], 5_000);
+  const active = printRes.ok;
+
+  let detail = 'not installed';
+  if (installed && active) {
+    detail = `installed and active (${ctx.serviceName})`;
+  } else if (installed) {
+    detail = `installed but not active (${ctx.serviceName})`;
+  } else if (active) {
+    detail = `active (${ctx.serviceName})`;
+  }
+
+  return {
+    ok: true,
+    manager: 'launchd',
+    supported: true,
+    available: true,
+    installed,
+    active,
+    enabled: installed,
+    unitPath: ctx.unitPath,
+    serviceName: ctx.serviceName,
+    detail,
+  };
+}
+
+export async function installService(options: ServiceOptions = {}): Promise<ServiceActionResult> {
+  const ctx = resolveServiceContext(options);
+
+  if (ctx.manager === 'windows') {
+    return {
+      ok: false,
+      action: 'install',
+      manager: 'windows',
+      supported: false,
+      available: false,
+      installed: false,
+      active: false,
+      unitPath: null,
+      serviceName: ctx.serviceName,
+      detail: 'Windows user service is not supported yet (planned for P5); run bond-app start in the foreground',
+    };
+  }
+
+  if (ctx.manager === 'systemd') {
+    const avail = await checkSystemdAvailable(ctx.runCommand);
+    if (!avail.available) {
+      return {
+        ok: false,
+        action: 'install',
+        manager: 'systemd',
+        supported: true,
+        available: false,
+        installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+        active: false,
+        unitPath: ctx.unitPath,
+        serviceName: ctx.serviceName,
+        detail: `systemd --user is not available (${avail.reason}); running in foreground via 'bond-app start'`,
+      };
+    }
+
+    fs.mkdirSync(ctx.dataDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.dirname(ctx.unitPath!), { recursive: true });
+
+    const unitContent = renderSystemdUnit({
+      nodePath: ctx.nodePath,
+      binPath: ctx.binPath,
+      port: ctx.port,
+      host: ctx.host,
+      dataDir: ctx.dataDir,
+      runnerImage: ctx.runnerImage,
+    });
+    fs.writeFileSync(ctx.unitPath!, unitContent, { encoding: 'utf8', mode: 0o644 });
+
+    const reloadRes = await ctx.runCommand('systemctl', ['--user', 'daemon-reload'], 10_000);
+    if (!reloadRes.ok) {
+      return {
+        ok: false,
+        action: 'install',
+        manager: 'systemd',
+        supported: true,
+        available: true,
+        installed: true,
+        active: false,
+        unitPath: ctx.unitPath,
+        serviceName: ctx.serviceName,
+        detail: `systemctl --user daemon-reload failed: ${(reloadRes.stderr || reloadRes.error || '').trim()}`,
+      };
+    }
+
+    const unitFile = `${ctx.serviceName}.service`;
+    const enableRes = await ctx.runCommand('systemctl', ['--user', 'enable', '--now', unitFile], 15_000);
+    if (!enableRes.ok) {
+      return {
+        ok: false,
+        action: 'install',
+        manager: 'systemd',
+        supported: true,
+        available: true,
+        installed: true,
+        active: false,
+        unitPath: ctx.unitPath,
+        serviceName: ctx.serviceName,
+        detail: `systemctl --user enable --now ${unitFile} failed: ${(enableRes.stderr || enableRes.error || '').trim()}`,
+      };
+    }
+
+    return {
+      ok: true,
+      action: 'install',
+      manager: 'systemd',
+      supported: true,
+      available: true,
+      installed: true,
+      active: true,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: `installed and started ${ctx.unitPath}`,
+    };
+  }
+
+  // launchd (macOS)
+  fs.mkdirSync(ctx.dataDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.dirname(ctx.unitPath!), { recursive: true });
+
+  const plistContent = renderLaunchdPlist({
+    label: ctx.serviceName,
+    nodePath: ctx.nodePath,
+    binPath: ctx.binPath,
+    port: ctx.port,
+    host: ctx.host,
+    dataDir: ctx.dataDir,
+    runnerImage: ctx.runnerImage,
+  });
+  fs.writeFileSync(ctx.unitPath!, plistContent, { encoding: 'utf8', mode: 0o644 });
+
+  const domain = `gui/${ctx.uid}`;
+  await ctx.runCommand('launchctl', ['bootout', domain, ctx.unitPath!], 10_000);
+
+  const bootRes = await ctx.runCommand('launchctl', ['bootstrap', domain, ctx.unitPath!], 15_000);
+  if (!bootRes.ok) {
+    return {
+      ok: false,
+      action: 'install',
+      manager: 'launchd',
+      supported: true,
+      available: true,
+      installed: true,
+      active: false,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: `launchctl bootstrap ${domain} failed: ${(bootRes.stderr || bootRes.error || '').trim()}`,
+    };
+  }
+
+  return {
+    ok: true,
+    action: 'install',
+    manager: 'launchd',
+    supported: true,
+    available: true,
+    installed: true,
+    active: true,
+    unitPath: ctx.unitPath,
+    serviceName: ctx.serviceName,
+    detail: `installed and started ${ctx.unitPath}`,
+  };
+}
+
+export async function startService(options: ServiceOptions = {}): Promise<ServiceActionResult> {
+  const ctx = resolveServiceContext(options);
+
+  if (ctx.manager === 'windows') {
+    return {
+      ok: false,
+      action: 'start',
+      manager: 'windows',
+      supported: false,
+      available: false,
+      installed: false,
+      active: false,
+      unitPath: null,
+      serviceName: ctx.serviceName,
+      detail: 'Windows user service is not supported yet (planned for P5); run bond-app start in the foreground',
+    };
+  }
+
+  if (ctx.manager === 'systemd') {
+    const avail = await checkSystemdAvailable(ctx.runCommand);
+    if (!avail.available) {
+      return {
+        ok: false,
+        action: 'start',
+        manager: 'systemd',
+        supported: true,
+        available: false,
+        installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+        active: false,
+        unitPath: ctx.unitPath,
+        serviceName: ctx.serviceName,
+        detail: `systemd --user is not available (${avail.reason})`,
+      };
+    }
+    const unitFile = `${ctx.serviceName}.service`;
+    const res = await ctx.runCommand('systemctl', ['--user', 'start', unitFile], 15_000);
+    return {
+      ok: res.ok,
+      action: 'start',
+      manager: 'systemd',
+      supported: true,
+      available: true,
+      installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+      active: res.ok,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: res.ok ? `started ${unitFile}` : `systemctl --user start ${unitFile} failed: ${(res.stderr || res.error || '').trim()}`,
+    };
+  }
+
+  // launchd
+  const domain = `gui/${ctx.uid}`;
+  const target = `${domain}/${ctx.serviceName}`;
+  const kickRes = await ctx.runCommand('launchctl', ['kickstart', '-k', target], 15_000);
+  if (kickRes.ok) {
+    return {
+      ok: true,
+      action: 'start',
+      manager: 'launchd',
+      supported: true,
+      available: true,
+      installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+      active: true,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: `started ${ctx.serviceName}`,
+    };
+  }
+  if (ctx.unitPath && fs.existsSync(ctx.unitPath)) {
+    const bootRes = await ctx.runCommand('launchctl', ['bootstrap', domain, ctx.unitPath], 15_000);
+    return {
+      ok: bootRes.ok,
+      action: 'start',
+      manager: 'launchd',
+      supported: true,
+      available: true,
+      installed: true,
+      active: bootRes.ok,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: bootRes.ok
+        ? `started ${ctx.serviceName}`
+        : `launchctl bootstrap ${domain} failed: ${(bootRes.stderr || bootRes.error || '').trim()}`,
+    };
+  }
+  return {
+    ok: false,
+    action: 'start',
+    manager: 'launchd',
+    supported: true,
+    available: true,
+    installed: false,
+    active: false,
+    unitPath: ctx.unitPath,
+    serviceName: ctx.serviceName,
+    detail: `service ${ctx.serviceName} is not installed (run 'bond-app service install')`,
+  };
+}
+
+export async function stopService(options: ServiceOptions = {}): Promise<ServiceActionResult> {
+  const ctx = resolveServiceContext(options);
+
+  if (ctx.manager === 'windows') {
+    return {
+      ok: false,
+      action: 'stop',
+      manager: 'windows',
+      supported: false,
+      available: false,
+      installed: false,
+      active: false,
+      unitPath: null,
+      serviceName: ctx.serviceName,
+      detail: 'Windows user service is not supported yet (planned for P5)',
+    };
+  }
+
+  if (ctx.manager === 'systemd') {
+    const avail = await checkSystemdAvailable(ctx.runCommand);
+    if (!avail.available) {
+      return {
+        ok: false,
+        action: 'stop',
+        manager: 'systemd',
+        supported: true,
+        available: false,
+        installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+        active: false,
+        unitPath: ctx.unitPath,
+        serviceName: ctx.serviceName,
+        detail: `systemd --user is not available (${avail.reason})`,
+      };
+    }
+    const unitFile = `${ctx.serviceName}.service`;
+    const res = await ctx.runCommand('systemctl', ['--user', 'stop', unitFile], 15_000);
+    return {
+      ok: res.ok,
+      action: 'stop',
+      manager: 'systemd',
+      supported: true,
+      available: true,
+      installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+      active: !res.ok,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: res.ok ? `stopped ${unitFile}` : `systemctl --user stop ${unitFile} failed: ${(res.stderr || res.error || '').trim()}`,
+    };
+  }
+
+  // launchd
+  const domain = `gui/${ctx.uid}`;
+  const res = await ctx.runCommand('launchctl', ['bootout', domain, ctx.unitPath!], 15_000);
+  return {
+    ok: res.ok,
+    action: 'stop',
+    manager: 'launchd',
+    supported: true,
+    available: true,
+    installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+    active: !res.ok,
+    unitPath: ctx.unitPath,
+    serviceName: ctx.serviceName,
+    detail: res.ok ? `stopped ${ctx.serviceName}` : `launchctl bootout ${domain} failed: ${(res.stderr || res.error || '').trim()}`,
+  };
+}
+
+export async function restartService(options: ServiceOptions = {}): Promise<ServiceActionResult> {
+  const ctx = resolveServiceContext(options);
+
+  if (ctx.manager === 'windows') {
+    return {
+      ok: false,
+      action: 'restart',
+      manager: 'windows',
+      supported: false,
+      available: false,
+      installed: false,
+      active: false,
+      unitPath: null,
+      serviceName: ctx.serviceName,
+      detail: 'Windows user service is not supported yet (planned for P5)',
+    };
+  }
+
+  if (ctx.manager === 'systemd') {
+    const avail = await checkSystemdAvailable(ctx.runCommand);
+    if (!avail.available) {
+      return {
+        ok: false,
+        action: 'restart',
+        manager: 'systemd',
+        supported: true,
+        available: false,
+        installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+        active: false,
+        unitPath: ctx.unitPath,
+        serviceName: ctx.serviceName,
+        detail: `systemd --user is not available (${avail.reason})`,
+      };
+    }
+    const unitFile = `${ctx.serviceName}.service`;
+    const res = await ctx.runCommand('systemctl', ['--user', 'restart', unitFile], 15_000);
+    return {
+      ok: res.ok,
+      action: 'restart',
+      manager: 'systemd',
+      supported: true,
+      available: true,
+      installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+      active: res.ok,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: res.ok ? `restarted ${unitFile}` : `systemctl --user restart ${unitFile} failed: ${(res.stderr || res.error || '').trim()}`,
+    };
+  }
+
+  // launchd
+  const domain = `gui/${ctx.uid}`;
+  const target = `${domain}/${ctx.serviceName}`;
+  const kickRes = await ctx.runCommand('launchctl', ['kickstart', '-k', target], 15_000);
+  if (kickRes.ok) {
+    return {
+      ok: true,
+      action: 'restart',
+      manager: 'launchd',
+      supported: true,
+      available: true,
+      installed: Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath)),
+      active: true,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: `restarted ${ctx.serviceName}`,
+    };
+  }
+  if (ctx.unitPath && fs.existsSync(ctx.unitPath)) {
+    const bootRes = await ctx.runCommand('launchctl', ['bootstrap', domain, ctx.unitPath], 15_000);
+    return {
+      ok: bootRes.ok,
+      action: 'restart',
+      manager: 'launchd',
+      supported: true,
+      available: true,
+      installed: true,
+      active: bootRes.ok,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: bootRes.ok
+        ? `restarted ${ctx.serviceName}`
+        : `launchctl bootstrap ${domain} failed: ${(bootRes.stderr || bootRes.error || '').trim()}`,
+    };
+  }
+  return {
+    ok: false,
+    action: 'restart',
+    manager: 'launchd',
+    supported: true,
+    available: true,
+    installed: false,
+    active: false,
+    unitPath: ctx.unitPath,
+    serviceName: ctx.serviceName,
+    detail: `service ${ctx.serviceName} is not installed (run 'bond-app service install')`,
+  };
+}
+
+export async function uninstallService(options: ServiceOptions = {}): Promise<ServiceActionResult> {
+  const ctx = resolveServiceContext(options);
+
+  if (ctx.manager === 'windows') {
+    return {
+      ok: false,
+      action: 'uninstall',
+      manager: 'windows',
+      supported: false,
+      available: false,
+      installed: false,
+      active: false,
+      unitPath: null,
+      serviceName: ctx.serviceName,
+      detail: 'Windows user service is not supported yet (planned for P5)',
+    };
+  }
+
+  if (ctx.manager === 'systemd') {
+    const avail = await checkSystemdAvailable(ctx.runCommand);
+    const unitFile = `${ctx.serviceName}.service`;
+    if (avail.available) {
+      await ctx.runCommand('systemctl', ['--user', 'disable', '--now', unitFile], 15_000);
+    }
+    const existed = Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath));
+    if (ctx.unitPath && existed) {
+      fs.rmSync(ctx.unitPath, { force: true });
+    }
+    if (avail.available) {
+      await ctx.runCommand('systemctl', ['--user', 'daemon-reload'], 10_000);
+    }
+    return {
+      ok: true,
+      action: 'uninstall',
+      manager: 'systemd',
+      supported: true,
+      available: avail.available,
+      installed: false,
+      active: false,
+      unitPath: ctx.unitPath,
+      serviceName: ctx.serviceName,
+      detail: existed ? `uninstalled ${ctx.unitPath}` : `${unitFile} was not installed`,
+    };
+  }
+
+  // launchd
+  const domain = `gui/${ctx.uid}`;
+  const existed = Boolean(ctx.unitPath && fs.existsSync(ctx.unitPath));
+  if (ctx.unitPath) {
+    await ctx.runCommand('launchctl', ['bootout', domain, ctx.unitPath], 15_000);
+    if (existed) {
+      fs.rmSync(ctx.unitPath, { force: true });
+    }
+  }
+  return {
+    ok: true,
+    action: 'uninstall',
+    manager: 'launchd',
+    supported: true,
+    available: true,
+    installed: false,
+    active: false,
+    unitPath: ctx.unitPath,
+    serviceName: ctx.serviceName,
+    detail: existed ? `uninstalled ${ctx.unitPath}` : `${ctx.serviceName} was not installed`,
+  };
+}
