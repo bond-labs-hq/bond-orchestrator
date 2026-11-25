@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +16,26 @@ export const DEFAULT_LAUNCHD_LABEL = 'dev.bond-app.orchestrator';
 export type ServiceAction = 'status' | 'install' | 'start' | 'stop' | 'restart' | 'uninstall';
 export type ServiceManager = 'systemd' | 'launchd' | 'windows';
 
+/**
+ * The bond-app the service starts must outlive this process: run from `npx` (its cache,
+ * `…/_npx/<hash>/…`, is cleared at any time), point at the global install `setup` has just
+ * made instead. Any other copy (global install, a checkout) is used as it is.
+ */
+export function stableBinPath(current: string, npmGlobalRoot: () => string | null = defaultNpmGlobalRoot): string {
+  if (!/[\\/]_npx[\\/]/.test(current)) return current;
+  const root = npmGlobalRoot();
+  const global = root ? path.join(root, '@jmanuelcorral', 'bond-app', 'bin', 'bond-app.js') : null;
+  return global && fs.existsSync(global) ? global : current;
+}
+
+function defaultNpmGlobalRoot(): string | null {
+  try {
+    return execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['root', '-g'], { encoding: 'utf8', timeout: 15_000 }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ServiceDeps {
   runCommand?: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
   platform?: NodeJS.Platform;
@@ -23,6 +43,8 @@ export interface ServiceDeps {
   xdgConfigHome?: string;
   nodePath?: string;
   binPath?: string;
+  /** `npm root -g` (injectable): where the global bond-app lives when this copy is npx's. */
+  npmGlobalRoot?: () => string | null;
   env?: NodeJS.ProcessEnv;
   uid?: number;
 }
@@ -103,7 +125,7 @@ function resolveServiceContext(options: ServiceOptions = {}) {
   const dataDir = path.resolve(options.dataDir ?? env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app'));
   const runnerImage = options.runnerImage ?? (env.RUNNER_IMAGE || undefined);
   const nodePath = deps.nodePath ?? process.execPath;
-  const binPath = path.resolve(deps.binPath ?? path.join(repoRoot, 'bin', 'bond-app.js'));
+  const binPath = path.resolve(deps.binPath ?? stableBinPath(path.join(repoRoot, 'bin', 'bond-app.js'), deps.npmGlobalRoot));
   const runCommand = deps.runCommand ?? defaultRunCommand;
   const uid = deps.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
 

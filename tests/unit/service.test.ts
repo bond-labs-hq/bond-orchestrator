@@ -409,4 +409,23 @@ describe('bond-app service (P3)', () => {
     });
     assert.strictEqual(winCode, 1);
   });
+
+  it('stableBinPath: from npx, the service points at the global install; otherwise the copy itself', async () => {
+    const { stableBinPath } = await import('../../src/core/service.ts');
+    const fsm = await import('node:fs');
+    const osm = await import('node:os');
+    const pm = await import('node:path');
+    const root = fsm.mkdtempSync(pm.join(osm.tmpdir(), 'bond-npmroot-'));
+    try {
+      const npx = '/home/u/.npm/_npx/ab12/node_modules/@jmanuelcorral/bond-app/bin/bond-app.js';
+      assert.strictEqual(stableBinPath(npx, () => root), npx, 'no global install yet: keep the copy');
+      const global = pm.join(root, '@jmanuelcorral', 'bond-app', 'bin', 'bond-app.js');
+      fsm.mkdirSync(pm.dirname(global), { recursive: true });
+      fsm.writeFileSync(global, '');
+      assert.strictEqual(stableBinPath(npx, () => root), global);
+      assert.strictEqual(stableBinPath('/usr/lib/node_modules/@jmanuelcorral/bond-app/bin/bond-app.js', () => { throw new Error('not called'); }), '/usr/lib/node_modules/@jmanuelcorral/bond-app/bin/bond-app.js');
+    } finally {
+      fsm.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
