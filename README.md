@@ -403,7 +403,22 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
 
 ## Arrancar y CLI bond-app
 
-`bond-app` se distribuye como paquete npm público (`@jmanuelcorral/bond-app`) con el binario `bond-app`. Se puede instalar directamente desde npm, desde el repo o empaquetarlo localmente:
+Instalación rápida en una línea (con Node `>=22.15.0` y Docker ya instalados):
+
+```sh
+npx -y @jmanuelcorral/bond-app@latest setup
+```
+
+`bond-app setup` es idempotente y recorre estos pasos (`✓`/`✗` con el arreglo exacto por plataforma):
+1. Comprueba Node `>=22.15.0` y Docker usable sin `sudo` (si faltan, para con el comando exacto; nunca usa `sudo`).
+2. Si `herdr-app` o `hc` faltan o están por debajo del mínimo, los descarga de sus manifiestos oficiales (`releases.herdr.dev`), verifica el `sha256` antes de extraer e instala en `~/.local/share/herdr-app/` y `~/.local/bin/` (sin sustituir versiones iguales o superiores).
+3. Instala `@jmanuelcorral/bond` y `@jmanuelcorral/bond-app` globales por `npm` con `--@jmanuelcorral:registry=https://registry.npmjs.org/` si faltan o están por debajo.
+4. Instala el layout `bond`, los mods y los temas en `~/.config/herdr-app` (preguntando por el lanzador opcional).
+5. Prepara `~/.bond-app` (`0700`) y el token (`0600`).
+6. Comprueba la imagen runner (se construye después desde el asistente de la app, no en `setup`).
+7. Abre `herdr-app` con el layout `bond` y guarda `~/.bond-app/setup.json`.
+
+`bond-app` también se distribuye como paquete npm público (`@jmanuelcorral/bond-app`) con el binario `bond-app`. Se puede instalar directamente desde npm, desde el repo o empaquetarlo localmente:
 
 ```sh
 npm install -g @jmanuelcorral/bond-app
@@ -427,6 +442,8 @@ Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. No debe
 
 ### Comandos del binario `bond-app`
 
+- `bond-app setup [opciones]` — Instalador idempotente: comprueba requisitos, instala/actualiza `herdr-app`, `hc`, `bond` y `bond-app`, instala layout/mods/temas, prepara `~/.bond-app` y el token, comprueba la imagen runner, abre `herdr-app` con el layout `bond` y escribe `~/.bond-app/setup.json`.
+  - Opciones: `--yes` (`-y`), `--no-launcher`, `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`.
 - `bond-app start [opciones]` — Arranca el orquestador en primer plano.
   - Directorio de datos por defecto: `~/.bond-app` (o `$BOND_APP_DATA_DIR`).
   - Opciones: `--port <puerto>` (defecto 3000), `--host <ip>` (defecto 127.0.0.1, solo loopback por D13), `--data-dir <directorio>`.

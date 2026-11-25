@@ -19,6 +19,7 @@ import type { ServerHooks } from './server/app.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
 import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
 import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
+import { maybeHandleFirstRun, runSetup, warnFirstRunIfNeeded, type SetupDeps } from './core/setup-install.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
@@ -238,7 +239,8 @@ export function relaunchSelf(dataDir: string, spawnFn: typeof spawn = spawn): nu
 export async function handleStart(
   args: string[],
   bootstrapFn: (overrides?: any, hooks?: ServerHooks) => Promise<{ server: any; orchestrator: any; port: number }> = bootstrap,
-  relaunchFn: (dataDir: string) => unknown = relaunchSelf
+  relaunchFn: (dataDir: string) => unknown = relaunchSelf,
+  setupDeps?: SetupDeps
 ): Promise<number> {
   const overrides: Record<string, any> = {};
   for (let i = 0; i < args.length; i++) {
@@ -261,6 +263,20 @@ export async function handleStart(
     } else {
       throw new Error(`unknown option '${arg}' for start`);
     }
+  }
+
+  const isTTY = setupDeps?.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  if (isTTY) {
+    const firstRun = await maybeHandleFirstRun({
+      fromStart: true,
+      dataDir: overrides.dataDir,
+      deps: setupDeps,
+    });
+    if (firstRun.ranSetup && !firstRun.setupOk) {
+      return 1;
+    }
+  } else {
+    warnFirstRunIfNeeded({ dataDir: overrides.dataDir, deps: setupDeps });
   }
 
   return new Promise<number>((resolve, reject) => {
@@ -533,10 +549,71 @@ export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<n
   return report.ok ? 0 : 1;
 }
 
+export async function handleSetup(args: string[], deps?: SetupDeps): Promise<number> {
+  let yes = false;
+  let noLauncher = false;
+  let dryRun = false;
+  let port: number | undefined = undefined;
+  let host: string | undefined = undefined;
+  let dataDir: string | undefined = undefined;
+  let home: string | undefined = undefined;
+  let runnerImage: string | undefined = undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--yes' || arg === '-y') {
+      yes = true;
+    } else if (arg === '--no-launcher') {
+      noLauncher = true;
+    } else if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--port') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--port requires a value');
+      port = parseInt(v, 10);
+    } else if (arg === '--host') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--host requires a value');
+      host = v;
+    } else if (arg === '--data-dir') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--data-dir requires a value');
+      dataDir = path.resolve(v);
+    } else if (arg === '--home') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--home requires a value');
+      home = path.resolve(v);
+    } else if (arg === '--image') {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error('--image requires a value');
+      runnerImage = v;
+    } else if (arg === '-h' || arg === '--help') {
+      printSetupHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for setup`);
+    }
+  }
+
+  const res = await runSetup({
+    yes,
+    noLauncher,
+    dryRun,
+    port,
+    host,
+    dataDir,
+    home,
+    runnerImage,
+    deps,
+  });
+  return res.ok ? 0 : 1;
+}
+
 export function printHelp(): void {
   console.log(`Usage: bond-app <command> [options]
 
 Commands:
+  setup     Check requirements, install binaries/mods, prepare ~/.bond-app and open herdr-app
   start     Run the orchestrator in the foreground (default data dir: ~/.bond-app)
   install   Install bond layout, mods and themes into herdr-app
   open      Open herdr-app and switch to the bond layout
@@ -625,9 +702,34 @@ Options:
 `);
 }
 
-export async function runCli(argv: string[]): Promise<number> {
+function printSetupHelp(): void {
+  console.log(`Usage: bond-app setup [options]
+
+Idempotent installer: checks Node and Docker, installs/updates herdr-app and hc
+(with sha256 verification), installs bond CLI and bond-app, installs layout/mods/themes,
+prepares ~/.bond-app and token, checks runner image, opens herdr-app and writes setup.json.
+
+Options:
+  --yes, -y          Accept defaults without interactive prompts (installs desktop launcher)
+  --no-launcher      Skip installing the desktop launcher
+  --dry-run          Show what would be done without modifying anything
+  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --image <name>     Runner image name (default: bond-app-runner:p5 or $RUNNER_IMAGE)
+  -h, --help         Show this help
+`);
+}
+
+export async function runCli(argv: string[], setupDeps?: SetupDeps): Promise<number> {
   const [cmd, ...rest] = argv;
-  if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+  if (!cmd) {
+    printHelp();
+    const firstRun = await maybeHandleFirstRun({ fromStart: false, deps: setupDeps });
+    return firstRun.setupOk ? 0 : 1;
+  }
+  if (cmd === '-h' || cmd === '--help' || cmd === 'help') {
     printHelp();
     return 0;
   }
@@ -637,8 +739,10 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 
   switch (cmd) {
+    case 'setup':
+      return await handleSetup(rest, setupDeps);
     case 'start':
-      return await handleStart(rest);
+      return await handleStart(rest, bootstrap, relaunchSelf, setupDeps);
     case 'install':
       return await handleInstall(rest);
     case 'open':
