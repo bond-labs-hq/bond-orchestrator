@@ -401,7 +401,8 @@ describe('P5 second half', () => {
     o.runRepo.update(run.id, { state: 'analyzing', container_name: 'c', hc_machine: 'bond-x' });
     const log: string[] = [];
     (o.dockerClient as unknown as Record<string, unknown>).injectStdin = async (_c: string, cmd: string[]) => {
-      log.push(`write ${cmd[cmd.length - 1]}`);
+      const last = cmd[cmd.length - 1];
+      log.push(last.includes('gitSetupInContainer') ? 'git setup' : `write ${last}`);
       return { stdout: '', stderr: '', exitCode: 0 };
     };
     (o as unknown as Record<string, unknown>).hubSessionOf = () => ({
@@ -430,6 +431,8 @@ describe('P5 second half', () => {
       'write /home/runner/.pi/agent/models.json',
       // plan bond-app-azure-jira P0: the agent env arrives with the team, never before.
       'write /home/runner/.config/bond-app/agent-env.sh',
+      // Git with the person's identity and credentials: also with the team, after the analysis.
+      'git setup',
       'team',
     ]);
     assert.strictEqual(o.runRepo.get(run.id)!.state, 'running');

@@ -22,6 +22,7 @@
 
 ### Cambios
 
+- **Git dentro del run:** los agentes hacen commit con tu identidad (la misma que firma la entrega: la cuenta del PAT de Azure o tu login de GitHub con su noreply) y llegan al remoto con el token del run (un credential helper con un fichero 0600 por host, escrito por stdin). Pueden hacer `fetch`, `pull` y `push`, pero un hook `pre-push` solo deja pasar la rama del run: ni la base ni otras ramas, ni borrarla, ni pushes que no sean fast-forward, ni cambios en `.github/workflows`. La rama del run ya no sigue a la base (`--no-track`); la de una PR sigue a su rama remota. Antes no había identidad (`git commit` fallaba con «Author identity unknown») ni credenciales.
 - `bond-app pr` dentro del run va por `docker exec` y un FIFO del contenedor, con un token propio del run: sin sockets montados ni puertos, así que funciona con cortafuegos (`ufw`) y con Docker Desktop.
 - El análisis de un hub ya no bloquea el run por la configuración que el propio bond regenera al sincronizar (bond más nuevo en la imagen que en el hub): queda como aviso. Un cambio en cualquier otro fichero sigue bloqueando.
 - Panel de Agentes: el líder de un run de hub tiene su pestaña aunque la shell `bond-init` sea el primer terminal, y esa pestaña se cierra cuando el líder ya se ve.

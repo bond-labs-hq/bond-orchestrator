@@ -236,3 +236,82 @@ export function tail(text: string, lines = 20, maxChars = 2000): string {
   const t = text.trim().split('\n').slice(-lines).join('\n');
   return t.length > maxChars ? t.slice(-maxChars) : t;
 }
+
+/**
+ * Decision 2026-11-25 (git en el run): runs inside the container as `runner` (node), with a
+ * JSON object on stdin — { name, email, branch, repos: [{dir, base}], creds: [{host, token}] }.
+ * Sets the person's identity and push defaults, writes each host's token to
+ * ~/.config/bond-app/git-credentials.d/<host> (0600) behind a credential helper, and a
+ * global pre-push hook that only lets the run's branch through (fast-forward, no deletion,
+ * nothing under .github/workflows). Tokens only travel on stdin. Plain JS on purpose: it is
+ * serialised with toString() and run with `node -e`.
+ */
+function gitSetupInContainer() {
+  const fs = require('fs');
+  const path = require('path');
+  const execFileSync = require('child_process').execFileSync;
+  const cfg = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const home = process.env.HOME || '/home/runner';
+  const dir = path.join(home, '.config', 'bond-app');
+  const credDir = path.join(dir, 'git-credentials.d');
+  const hookDir = path.join(dir, 'git-hooks');
+  for (const d of [dir, credDir, hookDir]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  const git = (...a: string[]) => execFileSync('git', a, { stdio: ['ignore', 'ignore', 'inherit'] });
+  git('config', '--global', 'user.name', String(cfg.name));
+  git('config', '--global', 'user.email', String(cfg.email));
+  git('config', '--global', 'push.default', 'current');
+  git('config', '--global', 'push.autoSetupRemote', 'true');
+  git('config', '--global', 'core.hooksPath', hookDir);
+  fs.writeFileSync(path.join(dir, 'git-push-branch'), String(cfg.branch) + '\n', { mode: 0o600 });
+  for (const r of cfg.repos || []) {
+    try { git('-C', String(r.dir), 'config', 'bondapp.base', String(r.base)); } catch (e) { /* not a checkout yet */ }
+  }
+  const helper = path.join(dir, 'git-credential');
+  fs.writeFileSync(helper, [
+    '#!/bin/sh',
+    '# bond-app: the run token of each host (0600 files written by bond-app).',
+    '[ "$1" = get ] || exit 0',
+    'host=',
+    'while IFS= read -r line; do [ -z "$line" ] && break; case "$line" in host=*) host=${line#host=};; esac; done',
+    'case "$host" in ""|*[!A-Za-z0-9.-]*) exit 0;; esac',
+    'f="$HOME/.config/bond-app/git-credentials.d/$host"',
+    '[ -r "$f" ] || exit 0',
+    'user=bond-app; [ "$host" = github.com ] && user=x-access-token',
+    'printf "username=%s\\npassword=%s\\n" "$user" "$(cat "$f")"',
+    ''].join('\n'), { mode: 0o700 });
+  for (const f of fs.readdirSync(credDir)) fs.rmSync(path.join(credDir, f), { force: true });
+  for (const c of cfg.creds || []) {
+    if (!/^[A-Za-z0-9.-]+$/.test(String(c.host))) continue;
+    fs.writeFileSync(path.join(credDir, String(c.host)), String(c.token), { mode: 0o600 });
+  }
+  if ((cfg.creds || []).length) {
+    try { git('config', '--global', '--unset-all', 'credential.helper'); } catch (e) { /* none set */ }
+    git('config', '--global', 'credential.helper', '!' + helper);
+  }
+  fs.writeFileSync(path.join(hookDir, 'pre-push'), [
+    '#!/bin/sh',
+    '# bond-app: a push from the run only updates the run branch, fast-forward, and never',
+    '# touches .github/workflows (the same barriers as the delivery).',
+    'branch=$(cat "$HOME/.config/bond-app/git-push-branch" 2>/dev/null)',
+    'zero=0000000000000000000000000000000000000000',
+    'base=$(git config bondapp.base 2>/dev/null || true)',
+    'while read -r lref lsha rref rsha; do',
+    '  [ -n "$rref" ] || continue',
+    '  if [ "$rref" != "refs/heads/$branch" ]; then echo "bond-app: desde el run solo se hace push de su rama ($branch), no de $rref" >&2; exit 1; fi',
+    '  if [ "$lsha" = "$zero" ]; then echo "bond-app: la rama del run no se borra" >&2; exit 1; fi',
+    '  from=',
+    '  if [ "$rsha" != "$zero" ]; then',
+    '    if ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then echo "bond-app: la rama remota tiene commits que no tienes; haz git fetch y unelos antes del push" >&2; exit 1; fi',
+    '    if ! git merge-base --is-ancestor "$rsha" "$lsha"; then echo "bond-app: push que no es fast-forward rechazado (desde el run no se fuerza)" >&2; exit 1; fi',
+    '    from=$rsha',
+    '  elif [ -n "$base" ]; then',
+    '    from=$(git merge-base "$lsha" "origin/$base" 2>/dev/null || true)',
+    '  fi',
+    '  if [ -n "$from" ] && [ -n "$(git diff --name-only "$from" "$lsha" -- .github/workflows)" ]; then echo "bond-app: el push cambia .github/workflows; eso no sale de un run" >&2; exit 1; fi',
+    'done',
+    'exit 0',
+    ''].join('\n'), { mode: 0o700 });
+}
+
+/** The command that runs gitSetupInContainer (its config on stdin). */
+export const GIT_SETUP_COMMAND = ['sh', '-c', 'set -eu; umask 077; exec node -e "$1"', 'bond-git-setup', `(${gitSetupInContainer.toString()})()`];

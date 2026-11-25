@@ -27,6 +27,7 @@ import {
   pullRequestBody,
   tail,
   TREE_SCRIPT,
+  GIT_SETUP_COMMAND,
 } from './delivery.ts';
 import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
 import { AzureDevOpsApiError, AzureDevOpsClient } from '../runner/azure-devops-client.ts';
@@ -914,6 +915,62 @@ export class Orchestrator {
       },
       openPullRequest: (pr) => this.github.openPullRequest(token!, repoUrl, pr),
     };
+  }
+
+  /**
+   * The person's git identity for a repo's host: on Azure Repos the account the PAT belongs
+   * to, else the GitHub login with its noreply address. The delivery signs with it, and the
+   * agents' own commits inside the run carry it too (decision 2026-11-25, «mi cuenta»).
+   */
+  gitIdentityFor(repoUrl: string): { name: string; email: string } {
+    const login = this.settingsRepo.getGitHubSummary().login;
+    const azureAccount = repoHostOf(repoUrl) === 'azure' ? this.settingsRepo.getAzureDevOpsSummary().account : undefined;
+    const azureMatch = azureAccount ? /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(azureAccount) : null;
+    const name = azureMatch ? azureMatch[1] : azureAccount || login || 'bond-app';
+    const email = azureMatch ? azureMatch[2] : !azureAccount && login ? `${login}@users.noreply.github.com` : 'bond-app@localhost';
+    return { name, email };
+  }
+
+  /**
+   * Git inside the run (decision 2026-11-25): the person's identity, `push.default=current`
+   * with autoSetupRemote, and — with `withCredentials` — a credential helper reading each
+   * host's token from a 0600 file (written by stdin, never argv/env/image) plus a pre-push
+   * hook that only lets the run's branch through: no other branch, no deletion, no
+   * non-fast-forward, nothing under .github/workflows (the delivery's own barriers). The
+   * hook is a guardrail, not a lock: the delivery still checks everything on its push.
+   * `repos` are the run's checkouts with their base (the hook diffs against it).
+   */
+  async prepareGit(
+    containerName: string,
+    ticket: Ticket,
+    opts: { repos: Array<{ dir: string; base: string }>; withCredentials: boolean; runId?: string }
+  ): Promise<void> {
+    const { name, email } = this.gitIdentityFor(ticket.repo_url);
+    const creds: Array<{ host: string; token: string }> = [];
+    if (opts.withCredentials) {
+      const urls = [ticket.repo_url, ticket.hub_url, ...(ticket.repos ?? []).map((r) => r.url)].filter((u): u is string => Boolean(u));
+      const seen = new Set<string>();
+      for (const url of urls) {
+        const host = repoHostOf(url) === 'azure' ? 'dev.azure.com' : repoHostOf(url) === 'github' ? 'github.com' : null;
+        if (!host || seen.has(host)) continue;
+        const token = this.repoAccessFor(url, opts.runId).token;
+        if (token) {
+          creds.push({ host, token });
+          seen.add(host);
+        }
+      }
+      // A hub run may hold repos of the other host than its own url: GitHub too, when configured.
+      if (!seen.has('github.com')) {
+        const gh = this.settingsRepo.getGitHubToken();
+        if (gh) creds.push({ host: 'github.com', token: gh });
+      }
+    }
+    const config = JSON.stringify({ name, email, branch: ticket.target_branch, repos: opts.repos, creds });
+    const res = await this.dockerClient.injectStdin(containerName, GIT_SETUP_COMMAND, config, 'runner', 30_000);
+    if (res.exitCode !== 0) {
+      const detail = creds.reduce((s, c) => s.split(c.token).join('***'), String(res.stderr || res.stdout));
+      throw new Error(`git setup in the run failed (exit ${res.exitCode}): ${detail.slice(0, 300)}`);
+    }
   }
 
   async prepareAgentEnv(containerName: string, home = '/home/runner', withSources = true): Promise<string[]> {
@@ -1833,11 +1890,7 @@ export class Orchestrator {
       // 2. Commit what the agent left on the run's branch and bundle it.
       // The commit's author: the GitHub login (noreply address) or, on Azure Repos, the
       // account the PAT belongs to (P1, plan bond-app-azure-jira).
-      const login = this.settingsRepo.getGitHubSummary().login;
-      const azureAccount = repoHostOf(ticket.repo_url) === 'azure' ? this.settingsRepo.getAzureDevOpsSummary().account : undefined;
-      const azureMatch = azureAccount ? /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(azureAccount) : null;
-      const authorName = azureMatch ? azureMatch[1] : azureAccount || login || 'bond-app';
-      const authorEmail = azureMatch ? azureMatch[2] : !azureAccount && login ? `${login}@users.noreply.github.com` : 'bond-app@localhost';
+      const { name: authorName, email: authorEmail } = this.gitIdentityFor(ticket.repo_url);
       const commit = await this.dockerClient.exec(
         ctr,
         [
@@ -3054,6 +3107,12 @@ export class Orchestrator {
       // P0 (plan bond-app-azure-jira): the agent credentials arrive with the team too; every
       // bash of the run re-reads them through BASH_ENV.
       await this.prepareAgentEnv(run.container_name!);
+      // Git with the person's identity and credentials for gru (the analysis is over, M-1).
+      await this.prepareGit(run.container_name!, ticket, {
+        repos: [{ dir: HUB_DIR, base: ticket.hub_base || 'main' }, ...analysis.repos.map((r) => ({ dir: `${HUB_DIR}/${r.path}`, base: r.base }))],
+        withCredentials: true,
+        runId,
+      });
       if (!stillAnalyzing()) return current();
       const session = this.hubSessionOf(run);
       // Review L-2: a restart during the launch left the team open: keep it, do not relaunch.
@@ -3825,13 +3884,20 @@ exit 1
         const startPoint = fromRemoteBranch ? `origin/${targetBranch}` : `origin/${baseBranch}`;
         const branchRes = await this.dockerClient.exec(
           containerInfo.containerName,
-          ['git', '-C', '/workspace/repo', 'checkout', '-B', targetBranch, startPoint],
+          // --no-track: the run's branch never follows its base (a bare `git pull`/`push` would
+          // hit main). A PR's branch follows its own remote branch.
+          ['git', '-C', '/workspace/repo', 'checkout', '--no-track', '-B', targetBranch, startPoint],
           'runner',
           15000
         );
         if (branchRes.exitCode !== 0) {
           throw new Error(`Git branch checkout failed with code ${branchRes.exitCode}: ${branchRes.stderr}`);
         }
+        if (fromRemoteBranch) {
+          await this.dockerClient.exec(containerInfo.containerName,
+            ['git', '-C', '/workspace/repo', 'branch', `--set-upstream-to=origin/${targetBranch}`, targetBranch], 'runner', 15000);
+        }
+        await this.prepareGit(containerInfo.containerName, ticket, { repos: [{ dir: '/workspace/repo', base: baseBranch }], withCredentials: true, runId: run.id });
 
         assertQueued();
       }
