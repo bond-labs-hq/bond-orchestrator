@@ -199,7 +199,7 @@ describe('Tickets desde una PR o rama (plan bond-app-ticket-desde-pr P1)', () =>
       const found = await req('GET', '/api/v1/prs/search?q=PR');
       assert.deepStrictEqual(found.body.items.map((i: { url: string; host: string }) => [i.url, i.host]), [['https://github.com/octo/api/pull/7', 'github']]);
       assert.deepStrictEqual(found.body.errors, {});
-      // Un hub de GitHub pasa a ticket de hub; uno de Azure aún no (P4).
+      // Un hub de GitHub y un hub de Azure pasan a ticket de hub (P4).
       h.orch.github = new GitHubClient(fakeFetch(githubDouble({ hub: true })));
       h.tickets['db'].prepare('DELETE FROM tickets').run();
       const hub = await req('POST', '/api/v1/tickets', { title: 'hub', source_pr_url: 'https://github.com/octo/api/pull/7' });
@@ -210,7 +210,8 @@ describe('Tickets desde una PR o rama (plan bond-app-ticket-desde-pr P1)', () =>
         if (k.url.includes('/items?')) return { status: 200 };
         return { status: 404 };
       }));
-      assert.strictEqual((await req('POST', '/api/v1/tickets', { title: 'azhub', source_pr_url: 'https://dev.azure.com/acme/P/_git/hub/pullrequest/5' })).body.error, 'source_azure_hub');
+      const azHub = await req('POST', '/api/v1/tickets', { title: 'azhub', source_pr_url: 'https://dev.azure.com/acme/P/_git/hub/pullrequest/5' });
+      assert.deepStrictEqual([azHub.status, azHub.body.mode, azHub.body.hub_url, azHub.body.hub_base, azHub.body.target_branch], [201, 'hub', 'https://dev.azure.com/acme/P/_git/hub', 'main', 'feat/h']);
     } finally {
       server.close();
       await h.orch.stop();

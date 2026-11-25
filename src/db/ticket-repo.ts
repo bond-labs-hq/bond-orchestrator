@@ -83,9 +83,11 @@ export function normalizeLayout(rawInput: LayoutInput): TicketLayout {
   if (input.repos !== undefined && !hasRepos) throw new Error("Field 'repos' must be an array");
 
   if (hasHub) {
-    const hubUrl = String(input.hub_url).trim();
-    if (!validateGitHubUrl(hubUrl)) {
-      throw new Error(`Invalid hub_url '${hubUrl}'. Only https://github.com/<owner>/<repo>[.git] URLs are allowed.`);
+    const rawHubUrl = String(input.hub_url).trim();
+    const azure = parseAzureRepoUrl(rawHubUrl);
+    const hubUrl = azure ? azureRepoUrl(azure) : rawHubUrl;
+    if (!validateGitHubUrl(hubUrl) && !azure) {
+      throw new Error(`Invalid hub_url '${hubUrl}'. Only https://github.com/<owner>/<repo>[.git] or https://dev.azure.com/<org>/<project>/_git/<repo> URLs are allowed.`);
     }
     const hubBase = input.hub_base || 'main';
     if (!validateBranchName(hubBase)) throw new Error(`Invalid hub_base '${hubBase}'`);

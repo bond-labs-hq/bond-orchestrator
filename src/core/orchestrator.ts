@@ -656,18 +656,15 @@ export class Orchestrator {
   }
 
   /**
-   * P1 (D3): create a ticket from a PR or branch — resolve it, refuse forks, closed PRs
-   * and (until the Azure hub mode, P4) Azure hubs, and take repo, branches, id and, when
-   * not given, title and story from it. A hub PR becomes a hub ticket on that hub.
+   * P1 (D3): create a ticket from a PR or branch — resolve it, refuse forks and closed PRs,
+   * and take repo, branches, id and, when not given, title and story from it. A hub PR
+   * becomes a hub ticket on that hub (GitHub or Azure DevOps).
    */
   async createTicketFromSource(input: CreateTicketInput): Promise<Ticket> {
     const info = await this.resolveSource(String(input.source_pr_url));
     if (info.is_fork) throw new SourceError('source_fork', 400, 'La PR viene de un fork: bond-app no puede hacer push a su rama');
     if (info.state !== 'open') throw new SourceError('source_closed', 400, `La PR está ${info.state === 'merged' ? 'mergeada' : 'cerrada'}`);
     if (!info.head || !info.base) throw new SourceError('source_invalid', 400, 'La PR no tiene rama de origen o destino');
-    if (info.is_hub && info.host === 'azure') {
-      throw new SourceError('source_azure_hub', 400, 'Los hubs de Azure DevOps todavía no se pueden lanzar desde una PR');
-    }
     const layout: Partial<CreateTicketInput> = info.is_hub
       ? { hub_url: info.repo_url, hub_base: info.base }
       : { repo_url: info.repo_url, base_branch: info.base };
@@ -2427,7 +2424,7 @@ export class Orchestrator {
     const branch = ticket.target_branch;
     const HUB_KEY = '_hub_';
     const targets = analysis.repos
-      .filter((r) => r.url && validateGitHubUrl(r.url))
+      .filter((r) => r.url && validateRepoUrl(r.url))
       .map((r) => ({ key: r.name, dir: `${HUB_DIR}/${r.path}`, url: r.url!, base: r.base, hub: false }));
     if (ticket.hub_url) {
       targets.push({ key: HUB_KEY, dir: HUB_DIR, url: ticket.hub_url, base: ticket.hub_base || 'main', hub: true });
@@ -2506,7 +2503,6 @@ export class Orchestrator {
       }
 
       // 2. Commit, push and PR, repo by repo.
-      const token = this.tokenFor(runId);
       const login = this.settingsRepo.getGitHubSummary().login;
       const failed: string[] = [];
       for (const t of targets) {
@@ -2515,6 +2511,9 @@ export class Orchestrator {
         if (done(t.key)) continue;
         try {
           assertHubPushTarget(ticket, allowedUrls, t.url, branch, t.base);
+          const access = this.repoAccessFor(t.url, runId);
+          if (!access.token) throw access.missing();
+          const repoToken = access.token;
           if (!(st.status === 'pushed' && st.sha)) {
             if (!(await session.hasBranch(t.dir, branch))) {
               st.status = 'no_changes';
@@ -2554,7 +2553,7 @@ export class Orchestrator {
             const pushed = await this.retryDeliveryStep(
               `push_${t.key}`,
               run,
-              () => this.pushBundle(run, t.url, branch, bundle, sha, t.base, token),
+              () => this.pushBundle(run, t.url, branch, bundle, sha, t.base, repoToken),
               this.config.deliveryRetryDelaysMs,
               shouldRetryPush
             );
@@ -2573,7 +2572,7 @@ export class Orchestrator {
           const pr = await this.retryDeliveryStep(
             `pr_${t.key}`,
             run,
-            () => this.github.openPullRequest(token, t.url, {
+            () => access.openPullRequest({
               head: branch,
               base: t.base,
               title: ticket.title,
@@ -2684,7 +2683,7 @@ export class Orchestrator {
     const syncError = await session.sync();
     const checked = await session.check((name) => teamAgentFor(ticket, name));
     warnings.push(...checked.warnings);
-    const hub: HubToml = await session.readHubToml();
+    const hub: HubToml = await session.readHubToml(ticket.hub_url);
     // Review H2: a created hub only lists the repos it could add; the ticket's other repos
     // are still part of the session and must show up as gaps.
     if (!ticket.hub_url) {
@@ -2696,12 +2695,12 @@ export class Orchestrator {
       }
     }
 
-    // Mounted or not: each repo with a GitHub url must be in the hub, with its base.
+    // Mounted or not: each repo with a supported url must be in the hub, with its base.
     const known = this.mountFailures.get(runId) ?? {};
     const inaccessible: Record<string, string> = {};
     const missingBases: string[] = [];
     for (const r of hub.repos) {
-      if (!r.url || !validateGitHubUrl(r.url)) continue;
+      if (!r.url || !validateRepoUrl(r.url)) continue;
       // Review M1: an empty submodule dir would answer with the hub's own .git.
       const present = await session.runner(['test', '-e', `${HUB_DIR}/${r.path}/.git`]);
       if (present.exitCode !== 0) {
@@ -2883,7 +2882,7 @@ export class Orchestrator {
       throw new ValidationError('El análisis no propone arreglos automáticos: arregla el hub a mano y relanza el run');
     }
     const ticket = this.ticketRepo.get(run.ticket_id)!;
-    const token = this.tokenFor(runId);
+    const token = (url: string) => this.repoAccessFor(url, runId).token;
     this.approving.add(runId);
     let result: { applied: string[]; failed: string[] };
     try {
@@ -3071,7 +3070,7 @@ export class Orchestrator {
   private async unblockHub(run: Run, ticket: Ticket, text: string): Promise<Run> {
     const runId = run.id;
     if (this.analyses.has(runId) || this.approving.has(runId)) throw new ValidationError('El hub ya se está analizando');
-    const token = this.tokenFor(runId);
+    const token = (url: string) => this.repoAccessFor(url, runId).token;
     this.approving.add(runId);
     try {
       if (!this.setState(runId, 'blocked', 'analyzing', null)) {
@@ -3082,12 +3081,12 @@ export class Orchestrator {
       const session = this.hubSessionOf(run);
       try {
         // Whatever the person fixed outside (access, a base branch...): mount it again.
-        const hub = await session.readHubToml();
+        const hub = await session.readHubToml(ticket.hub_url);
         const missing = new Set<string>();
         for (const r of hub.repos) {
           // P5 debt L-1: validate repo names in unblockHub and prevent _hub_ collision
           if (!NAME_RE.test(r.name) || r.name === '_hub_') continue;
-          if (!r.url || !validateGitHubUrl(r.url)) continue;
+          if (!r.url || !validateRepoUrl(r.url)) continue;
           const present = await session.runner(['test', '-e', `${HUB_DIR}/${r.path}/.git`]);
           if (present.exitCode !== 0) {
             await session.removeDir(`/workspace/repos/${r.name}`);
@@ -3219,7 +3218,7 @@ export class Orchestrator {
     // container only on stdin (D8).
     // P1 (plan bond-app-azure-jira): the clone token is the one of the repo's host — the
     // GitHub token as always, or the Azure DevOps PAT for an Azure Repos ticket.
-    const onAzure = ticket.mode !== 'hub' && repoHostOf(ticket.repo_url) === 'azure';
+    const onAzure = repoHostOf(ticket.repo_url) === 'azure';
     const githubToken = options.skipClone
       ? undefined
       : onAzure
@@ -3230,7 +3229,7 @@ export class Orchestrator {
         throw onAzure ? new AzureDevOpsCredentialMissingError() : new GitHubCredentialMissingError();
       }
       if (options.githubToken && !onAzure) this.runTokens.set(runId, options.githubToken);
-      if (!(ticket.mode === 'hub' ? validateGitHubUrl(ticket.repo_url) : validateRepoUrl(ticket.repo_url))) {
+      if (!validateRepoUrl(ticket.repo_url)) {
         throw new ValidationError(`Invalid repo_url '${ticket.repo_url}'`);
       }
     } else if (ticket.mode === 'hub') {
@@ -3549,9 +3548,11 @@ fi
           assertQueued();
           this.runRepo.update(run.id, {});
         };
+        const tokenForRepo = (url: string) =>
+          repoHostOf(url) === 'github' && options.githubToken ? options.githubToken : this.repoAccessFor(url, runId).token;
         const mounted = ticket.hub_url
-          ? await session.mountExisting(ticket.hub_url, ticket.hub_base || 'main', githubToken!)
-          : await session.createHub(ticket, githubToken!);
+          ? await session.mountExisting(ticket.hub_url, ticket.hub_base || 'main', tokenForRepo)
+          : await session.createHub(ticket, tokenForRepo);
         this.mountFailures.set(runId, mounted.inaccessible);
         assertQueued();
         if (!this.setState(run.id, 'queued', 'analyzing', null, { started_at: new Date().toISOString() })) {

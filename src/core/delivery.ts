@@ -46,7 +46,7 @@ export function assertPushTarget(ticket: Ticket, repoUrl: string, branch: string
  */
 export function assertHubPushTarget(ticket: Ticket, allowedUrls: string[], repoUrl: string, branch: string, base: string): void {
   const allowed = new Set(allowedUrls.map(normalizeRepoUrl));
-  if (!validateGitHubUrl(repoUrl) || !allowed.has(normalizeRepoUrl(repoUrl))) {
+  if (!validateRepoUrl(repoUrl) || !allowed.has(normalizeRepoUrl(repoUrl))) {
     throw new PushNotAllowedError(`Push refused: '${repoUrl}' is not a repo of this run`);
   }
   if (!validateBranchName(branch) || branch.startsWith('refs/') || branch !== ticket.target_branch) {
