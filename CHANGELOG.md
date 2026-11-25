@@ -4,6 +4,13 @@
 
 ### Novedades
 
+- **PR de un hub y verticales desde una PR (D5, D6, D8):**
+  - Las PRs o ramas de un hub (GitHub o Azure DevOps) crean un ticket de hub (`hub_url`, `hub_base = base`, `target_branch = head`), y `GET /api/v1/prs/resolve` devuelve `hub: { url, name, base, repos: [{ name, url, base, branch_exists, pr_url }] }` con el estado de la rama y PR abierta en cada repo del hub.
+  - Al resolver la PR o rama de un repo normal, `resolve` propone en `hubs: [{ url, name }]` los hubs conocidos que listan ese repo (en Azure, repos de la organización con `hub.toml` cacheados; en GitHub, favoritos y recientes); `GET /api/v1/prs/resolve?url=…&hub_url=…` permite consultar otro hub y `POST /tickets` con `source_pr_url` + `hub_url` crea el ticket sobre ese hub.
+  - En el alta «Desde una PR», si hay hubs propuestos se muestra el selector **Hub** (con «Ninguno (solo este repo)») y la lista de repos del hub con su PR abierta, rama o base.
+  - Al montar el hub para un ticket con `source_pr_url`, se crea la rama local `<rama>` desde `origin/<rama>` en el hub y en cada repo donde exista en remoto (sin moverse de su base), de modo que `bond team <rama>` usa la rama existente y los repos sin ella arrancan de su base.
+  - La entrega del hub hace push fast-forward, enlaza las PRs existentes (`created: false`), abre las que falten, guarda todo en `repo_states` y enlaza las URLs de las PRs hermanas en `pullRequestBody` (`Mismo ticket en:`).
+
 - **Modo hub en Azure DevOps y URLs relativas en `hub.toml`:** los hubs alojados en Azure Repos (`dev.azure.com` / `visualstudio.com`) se detectan en `GET /api/v1/repos/devcontainer?url=…` (`AzureDevOpsClient.isHub`), se aceptan en `hub_url` y en tickets «Desde una PR» (sin el bloqueo `source_azure_hub`), resuelven URLs relativas de `hub.toml` (`./` y `../`, como `git submodule`) contra el remoto del hub tanto en Azure como en GitHub, montan cada repo con el token de su host/organización por stdin (dejando los repos sin credencial como hueco reportado) y entregan abriendo PRs en GitHub o Azure según cada repo (`repoAccessFor`).
 
 - **Nuevo ticket «Desde una PR» (UI):** el diálogo «Nuevo ticket» añade al principio el selector **De cero** | **Desde una PR**. En «Desde una PR» se pueden buscar PRs abiertas de GitHub y Azure DevOps (con debounce, chip de host, estados de carga/error/vacío y PRs de forks o cerradas deshabilitadas con el motivo) o pegar la URL de una PR o rama (`GET /api/v1/prs/resolve`). Al elegirla se rellenan el título y la historia (editables), quedan fijos el repo, la rama y la base (marcando `hub` si el repo lo es) y el resumen muestra `PR #n · rama X → base` (o `rama X → base` sin PR).

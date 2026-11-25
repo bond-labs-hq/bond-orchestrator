@@ -21,6 +21,26 @@ export interface SourceRef {
   azure?: AzureRepoRef;
 }
 
+export interface SourceHubRef {
+  url: string;
+  name: string;
+}
+
+export interface SourceHubRepoStatus {
+  name: string;
+  url: string | null;
+  base: string;
+  branch_exists: boolean;
+  pr_url: string | null;
+}
+
+export interface SourceHubInfo {
+  url: string;
+  name: string;
+  base: string;
+  repos: SourceHubRepoStatus[];
+}
+
 /** What bond-app resolved from a source URL (P1 `GET /prs/resolve`). */
 export interface SourceInfo {
   kind: 'pr' | 'branch';
@@ -44,6 +64,10 @@ export interface SourceInfo {
   /** The repo is a bond hub (hub.toml at the head branch). */
   is_hub: boolean;
   author?: string;
+  /** P5 (D8): known hubs that list this repo (when the PR is of a regular repo). */
+  hubs?: SourceHubRef[];
+  /** P5 (D8): the hub's repos and their branch/PR status for `head`. */
+  hub?: SourceHubInfo;
 }
 
 /** One row of the PR search (P1 `GET /prs/search`). */

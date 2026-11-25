@@ -229,6 +229,16 @@ export class AzureDevOpsClient {
     return res.status === 200;
   }
 
+  /** P5: read `hub.toml` at `branch` (or default branch), or null if absent/unreadable. */
+  async getHubToml(pat: string, repoUrl: string, branch?: string): Promise<string | null> {
+    const ref = this.ref(repoUrl);
+    const v = branch ? `&versionDescriptor.version=${encodeURIComponent(branch)}&versionDescriptor.versionType=branch` : '';
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `/items?path=${encodeURIComponent('/hub.toml')}&includeContent=true${v}&${API}`));
+    if (res.status !== 200 || !res.data || typeof res.data !== 'object') return null;
+    const content = (res.data as { content?: unknown }).content;
+    return typeof content === 'string' ? content : null;
+  }
+
   private async branchSha(pat: string, ref: AzureRepoRef, branch: string): Promise<string | null> {
     const res = await this.call(pat, 'GET', this.repoApi(ref, `/refs?filter=${encodeURIComponent(`heads/${branch}`)}&${API}`));
     if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps refs: HTTP ${res.status}`, res.status);

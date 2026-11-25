@@ -446,6 +446,7 @@ export default class BondBoard extends View {
           kind: "pr",
           source_pr_url: this.pickedPr?.url ?? "",
           is_hub: Boolean(this.pickedPr?.is_hub),
+          hub_url: !this.pickedPr?.is_hub && this.pickedPrHub ? this.pickedPrHub : undefined,
           title: v("title"), model: modelVal, agent: this.agent, team_engine: this.team_engine,
           budget: v("budget"), timeout: v("timeout"),
           story: storyText.trim() ? storyText : this.pickedPr ? "" : undefined,
@@ -1632,7 +1633,7 @@ export default class BondBoard extends View {
     });
   }
 
-  /** P3: resolve a PR or branch URL, validate it (no forks/closed) and fill Qué/Dónde. */
+  /** P3/P5: resolve a PR or branch URL, validate it (no forks/closed) and fill Qué/Dónde. */
   resolvePr(url, cx) {
     const target = String(url ?? "").trim();
     if (!target) return;
@@ -1649,12 +1650,11 @@ export default class BondBoard extends View {
             : info.state === "merged" ? "mergeada" : "cerrada";
           this.prDisabled = { ...this.prDisabled, [target]: reason, ...(info.url ? { [info.url]: reason } : {}) };
           this.prResolveError = formatSourceError(info.is_fork ? "source_fork" : "source_closed");
-        } else if (info?.is_hub && info?.host === "azure") {
-          const reason = "hub de Azure (no soportado aún)";
-          this.prDisabled = { ...this.prDisabled, [target]: reason, ...(info.url ? { [info.url]: reason } : {}) };
-          this.prResolveError = formatSourceError("source_azure_hub");
         } else {
           this.pickedPr = info;
+          this.pickedPrHub = info.is_hub
+            ? (info.hub?.url ?? info.repo_url ?? "")
+            : (Array.isArray(info.hubs) && info.hubs.length > 0 ? (info.hub?.url ?? info.hubs[0].url) : "");
           this.prChoosing = false;
           this.prResolveError = null;
           this.fields.title.set_value(info.title || info.head || "");
@@ -1666,6 +1666,29 @@ export default class BondBoard extends View {
       }
       this.prResolving = false;
       this.prResolvingUrl = null;
+      cx.notify();
+    });
+  }
+
+  /** P5: pick one of the hubs proposed for a repo PR (or none for single-repo). */
+  selectPrHub(hubUrl, cx) {
+    const pr = this.pickedPr;
+    if (!pr || pr.is_hub) return;
+    this.pickedPrHub = hubUrl || "";
+    if (!hubUrl || pr.hub?.url === hubUrl) {
+      cx.notify();
+      return;
+    }
+    this.prHubLoading = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const updated = await resolvePullRequest(api, pr.url, hubUrl);
+        if (this.pickedPr?.url === pr.url && this.pickedPrHub === hubUrl && updated?.hub) {
+          this.pickedPr = { ...this.pickedPr, hub: updated.hub };
+        }
+      } catch {}
+      this.prHubLoading = false;
       cx.notify();
     });
   }
@@ -1846,18 +1869,49 @@ export default class BondBoard extends View {
     const e = this.errors ?? {};
     if (this.createKind === "pr") {
       const pr = this.pickedPr;
-      const rows = !pr
-        ? [div().text_size(UI.text.small).text_color(t.dim).child("Elige primero una PR o pega su URL arriba: el repo, la rama y la base salen de ella.")]
-        : [
-            h_flex().id("pr-where-repo").h(30).px(8).gap(8).items_center().rounded(UI.radius).bg(t.selected).border_1().border_color(t.accent).min_w(0)
-              .child(this.hostBadge(pr.host))
-              .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(String(pr.repo_label || pr.repo_url || "")))
-              .when(Boolean(pr.is_hub), (el) => el.child(div().id("pr-where-hub").flex_none().px(6).h(18).rounded(4).flex().items_center()
-                .border_1().border_color(t.accent).text_size(10).font_semibold().text_color(t.accent).child("hub"))),
-            h_flex().id("pr-where-branch").gap(8).items_center().px(2)
-              .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Rama fija:"))
-              .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${pr.head} → ${pr.base}`)),
-          ];
+      if (!pr) {
+        return this.createBlock(2, "Dónde", "repo, rama y base fijados por la PR", [
+          div().text_size(UI.text.small).text_color(t.dim).child("Elige primero una PR o pega su URL arriba: el repo, la rama y la base salen de ella."),
+        ], null);
+      }
+      const hubs = Array.isArray(pr.hubs) ? pr.hubs : [];
+      const activeHub = pr.is_hub || Boolean(this.pickedPrHub);
+      const hubInfo = activeHub && pr.hub && (!this.pickedPrHub || pr.hub.url === this.pickedPrHub || pr.is_hub) ? pr.hub : null;
+      const rows = [
+        h_flex().id("pr-where-repo").h(30).px(8).gap(8).items_center().rounded(UI.radius).bg(t.selected).border_1().border_color(t.accent).min_w(0)
+          .child(this.hostBadge(pr.host))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(String(pr.repo_label || pr.repo_url || "")))
+          .when(Boolean(pr.is_hub), (el) => el.child(div().id("pr-where-hub").flex_none().px(6).h(18).rounded(4).flex().items_center()
+            .border_1().border_color(t.accent).text_size(10).font_semibold().text_color(t.accent).child("hub"))),
+        h_flex().id("pr-where-branch").gap(8).items_center().px(2)
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Rama fija:"))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(`${pr.head} → ${pr.base}`)),
+      ];
+      if (!pr.is_hub && hubs.length > 0) {
+        rows.push(v_flex().id("pr-hub-selector").gap(4).pt(2)
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child("Hub"))
+          .child(h_flex().gap(6).flex_wrap()
+            .children(hubs.map((h) => this.choice(`pr-hub-${slug(h.url)}`, h.name || h.url, this.pickedPrHub === h.url, (cx) => this.selectPrHub(h.url, cx))))
+            .child(this.choice("pr-hub-none", "Ninguno (solo este repo)", !this.pickedPrHub, (cx) => this.selectPrHub("", cx)))));
+      }
+      if (this.prHubLoading) {
+        rows.push(div().px(2).text_size(UI.text.small).text_color(t.dim).child("Consultando repos del hub…"));
+      } else if (hubInfo && Array.isArray(hubInfo.repos) && hubInfo.repos.length > 0) {
+        rows.push(v_flex().id("pr-hub-repos").gap(3).px(8).py(6).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+          .child(div().text_size(UI.text.small).font_medium().text_color(t.muted).child(`Repos del hub (${hubInfo.repos.length})`))
+          .children(hubInfo.repos.map((r) => {
+            const prNum = r.pr_url ? /\/(?:pull|pullrequest)\/([0-9]+)/.exec(r.pr_url)?.[1] : null;
+            const statusText = r.pr_url
+              ? `${prNum ? `PR #${prNum}` : "PR abierta"} · rama ${pr.head}`
+              : r.branch_exists
+                ? `rama ${pr.head}`
+                : `sin rama: base ${r.base}`;
+            const statusColor = r.pr_url ? t.accent : r.branch_exists ? t.foreground : t.dim;
+            return h_flex().id(`pr-hub-repo-${slug(r.name)}`).gap(8).items_center().min_w(0)
+              .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(r.name))
+              .child(div().flex_none().text_size(UI.text.small).text_color(statusColor).child(statusText));
+          })));
+      }
       return this.createBlock(2, "Dónde", "repo, rama y base fijados por la PR", rows, null);
     }
     // Un repo o un hub: se elige igual; si trae hub.toml, el alta lo detecta y pasa a modo hub.
@@ -1947,7 +2001,7 @@ export default class BondBoard extends View {
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
           .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field("Tope USD", Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))
-        .when(this.mode !== "repo" || Boolean(this.createKind === "pr" && this.pickedPr?.is_hub), (el) => el.child(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
+        .when(this.mode !== "repo" || Boolean(this.createKind === "pr" && (this.pickedPr?.is_hub || this.pickedPrHub)), (el) => el.child(this.field("Motor de equipo", h_flex().gap(6).flex_wrap()
           .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null)));
       rows.push(box);
     }
@@ -1965,13 +2019,21 @@ export default class BondBoard extends View {
           .child(div().flex_none().child(this.agent));
       }
       const prLabel = pr.kind === "pr" && pr.number ? `PR #${pr.number} · rama ${pr.head} → ${pr.base}` : `rama ${pr.head} → ${pr.base}`;
-      const where = pr.is_hub ? `${pr.repo_label || pr.repo_url} (hub)` : (pr.repo_label || pr.repo_url);
+      const isHub = Boolean(pr.is_hub || this.pickedPrHub);
+      const hubName = pr.is_hub
+        ? (pr.hub?.name || pr.repo_label || pr.repo_url)
+        : (pr.hubs?.find((h) => h.url === this.pickedPrHub)?.name || pr.hub?.name || this.pickedPrHub);
+      const where = pr.is_hub
+        ? `${pr.repo_label || pr.repo_url} (hub)`
+        : this.pickedPrHub
+          ? `${pr.repo_label || pr.repo_url} · hub ${hubName}`
+          : (pr.repo_label || pr.repo_url);
       return h_flex().id("create-summary").gap(8).items_center().px(14).py(9).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border).text_size(12).min_w(0)
         .child(div().flex_none().text_color(t.accent).font_semibold().child(prLabel))
         .child(div().flex_none().text_color(t.dim).child("·"))
         .child(this.hostBadge(pr.host))
         .child(div().flex_1().min_w(0).truncate().child(where))
-        .when(Boolean(pr.is_hub), (el) => el.child(div().flex_none().text_color(t.accent).child("hub")))
+        .when(isHub, (el) => el.child(div().flex_none().text_color(t.accent).child("hub")))
         .child(div().flex_none().text_color(t.dim).child("·"))
         .child(div().flex_none().child(this.agent));
     }

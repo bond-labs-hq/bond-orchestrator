@@ -851,6 +851,16 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     ]);
     assert.ok(branchHub.includes('rama feat/x → main') && !branchHub.includes('PR #'));
     assert.ok(branchHub.includes('pr-where-hub') && branchHub.includes('"hub"') && branchHub.includes('Motor de equipo'));
+
+    // 5. P5: PR de un repo con hubs propuestos -> selector 'Hub' + 'Ninguno (solo este repo)', lista de repos del hub y resumen.
+    const repoWithHubs = spec([
+      ['this.createKind = "scratch";', 'this.createKind = "pr";'],
+      ['this.pickedPr = null;', 'this.pickedPr = { kind: "pr", host: "azure", url: "https://dev.azure.com/veltechai/NAVIS/_git/api/pullrequest/17", repo_url: "https://dev.azure.com/veltechai/NAVIS/_git/api", repo_label: "veltechai/NAVIS/api", number: 17, title: "Vertical", body: "", head: "feat/v", base: "develop", state: "open", is_fork: false, is_hub: false, hubs: [{ url: "https://dev.azure.com/veltechai/NAVIS/_git/ismHUB", name: "ismHUB" }], hub: { url: "https://dev.azure.com/veltechai/NAVIS/_git/ismHUB", name: "ismHUB", base: "develop", repos: [{ name: "api", url: "https://dev.azure.com/veltechai/NAVIS/_git/api", base: "develop", branch_exists: true, pr_url: "https://dev.azure.com/veltechai/NAVIS/_git/api/pullrequest/17" }, { name: "web", url: "https://dev.azure.com/veltechai/NAVIS/_git/web", base: "develop", branch_exists: false, pr_url: null }] } }; this.pickedPrHub = "https://dev.azure.com/veltechai/NAVIS/_git/ismHUB";'],
+      ['this.prChoosing = true;', 'this.prChoosing = false;'],
+    ]);
+    assert.ok(repoWithHubs.includes('pr-hub-selector') && repoWithHubs.includes('Ninguno (solo este repo)') && repoWithHubs.includes('ismHUB'));
+    assert.ok(repoWithHubs.includes('pr-hub-repos') && repoWithHubs.includes('PR #17 · rama feat/v') && repoWithHubs.includes('sin rama: base develop'));
+    assert.ok(repoWithHubs.includes('veltechai/NAVIS/api · hub ismHUB'));
   });
 
   it('Ajustes P1 (2026-11-24): diálogo modal con secciones y marcas; el asistente recorre las mismas secciones (Agentes → GitHub → Imagen)', { skip: !hasHerdrApp() && 'herdr-app not installed' }, () => {

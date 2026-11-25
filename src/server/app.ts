@@ -302,8 +302,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       // P1: qué hay detrás de la URL de una PR o rama (repo, ramas, estado, fork, hub, texto).
       if (pathname === '/api/v1/prs/resolve' && method === 'GET') {
         const url = String(parsedUrl.searchParams.get('url') || '').trim();
+        const hubUrl = String(parsedUrl.searchParams.get('hub_url') || '').trim() || undefined;
         try {
-          sendJson(200, await orchestrator.resolveSource(url));
+          sendJson(200, await orchestrator.resolveSource(url, hubUrl));
         } catch (err: unknown) {
           if (err instanceof SourceError) sendJson(err.status, { error: err.code, detail: err.message });
           else throw err;

@@ -159,6 +159,17 @@ export class GitHubClient {
     return res.status === 200;
   }
 
+  /** P5: read hub.toml at `ref` (or default branch), or null if absent/unreadable. */
+  async getHubToml(token: string, owner: string, repo: string, ref?: string): Promise<string | null> {
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/contents/hub.toml${q}`);
+    if (res.status !== 200 || !res.data || typeof res.data !== 'object') return null;
+    const content = (res.data as { content?: unknown }).content;
+    if (typeof content !== 'string') return null;
+    return Buffer.from(content.replace(/\n/g, ''), 'base64').toString('utf8');
+  }
+
   /** P7: check if a remote branch exists on GitHub. */
   async remoteBranchExists(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
     const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`);

@@ -338,6 +338,16 @@ describe('brand.js and the P6 models', () => {
     });
     assert.strictEqual(okHubPr.ok, true);
     assert.strictEqual(okHubPr.body.team_engine, 'herdr');
+    const okRepoWithHubPr = board.validateNewTicket({
+      ...base,
+      kind: 'pr',
+      source_pr_url: 'https://dev.azure.com/veltechai/NAVIS/_git/api/pullrequest/17',
+      hub_url: 'https://dev.azure.com/veltechai/NAVIS/_git/ismHUB',
+      team_engine: 'hc',
+    });
+    assert.strictEqual(okRepoWithHubPr.ok, true);
+    assert.strictEqual(okRepoWithHubPr.body.hub_url, 'https://dev.azure.com/veltechai/NAVIS/_git/ismHUB');
+    assert.strictEqual(okRepoWithHubPr.body.team_engine, 'hc');
 
     // Missing or invalid source_pr_url when kind === 'pr'
     const missingPr = board.validateNewTicket({ ...base, kind: 'pr', source_pr_url: '' });
