@@ -22,6 +22,9 @@ import { install, removeApp } from '../../scripts/app-install.ts';
 import { runCli } from '../../src/cli.ts';
 import type { CommandOutput } from '../../src/core/doctor.ts';
 
+/** The package's own version: a faked installed bond-app is never older than this checkout. */
+const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
 
@@ -238,7 +241,7 @@ describe('bond-app setup (P2)', () => {
           return bondInstalled ? okCmd('bond 1.16.8') : failCmd('not found');
         }
         if (cmd === 'bond-app') {
-          return bondAppInstalled ? okCmd('0.1.6') : failCmd('not found');
+          return bondAppInstalled ? okCmd(PKG_VERSION) : failCmd('not found');
         }
         if (cmd === 'npm' && args[0] === 'install') {
           if (args.some((a) => a.startsWith('@jmanuelcorral/bond@'))) bondInstalled = true;
@@ -377,7 +380,7 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd('bond 1.16.8');
-          if (cmd === 'bond-app') return okCmd('0.1.6');
+          if (cmd === 'bond-app') return okCmd(PKG_VERSION);
           return failCmd('not found');
         },
       }),
@@ -421,7 +424,7 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd('bond 1.16.8');
-          if (cmd === 'bond-app') return okCmd('0.1.6');
+          if (cmd === 'bond-app') return okCmd(PKG_VERSION);
           return failCmd('not found');
         },
       })

@@ -21,6 +21,9 @@ import { runDoctor, type CommandOutput, type DoctorDeps } from '../../src/core/d
 import { runSetup, type FetchLike, type SetupDeps } from '../../src/core/setup-install.ts';
 import { handleStart, runCli } from '../../src/cli.ts';
 
+/** The package's own version: a faked installed bond-app is never older than this checkout. */
+const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
 
@@ -370,7 +373,7 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd('bond 1.16.8');
-        if (cmd === 'bond-app') return okCmd('bond-app 0.1.6');
+        if (cmd === 'bond-app') return okCmd(`bond-app ${PKG_VERSION}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
         return failCmd();
       },

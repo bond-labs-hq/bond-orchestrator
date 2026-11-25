@@ -40,11 +40,15 @@ import {
   uninstallWindowsTask,
 } from '../../src/core/service-windows.ts';
 import {
+
   buildWindowsShortcutPs,
   install,
   launcherPaths,
   removeLauncher,
 } from '../../scripts/app-install.ts';
+
+/** The package's own version: a faked installed bond-app is never older than this checkout. */
+const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 function okCmd(stdout: string): CommandOutput {
   return { ok: true, stdout, stderr: '' };
@@ -430,7 +434,7 @@ describe('P5 Windows platform support', () => {
             if (cmd === 'herdr-app') return appInstalled ? okCmd('herdr-app 0.1.18') : failCmd('missing');
             if (cmd === 'hc') return hcInstalled ? okCmd('hc 0.1.22') : failCmd('missing');
             if (cmd === 'bond') return okCmd('bond 1.16.8');
-            if (cmd === 'bond-app') return okCmd('0.1.6');
+            if (cmd === 'bond-app') return okCmd(PKG_VERSION);
             if (cmd === 'icacls') return okCmd('processed');
             return failCmd(`unexpected ${cmd}`);
           },
