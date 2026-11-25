@@ -1,13 +1,19 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { restrictPathSync } from '../core/permissions.ts';
 
 export function initDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
     const dir = path.dirname(path.resolve(dbPath));
-    // N8: Only create with 0700 if directory does not exist yet; never chmod pre-existing directories
+    // N8: Only create with 0700 / user ACL if directory does not exist yet; never alter pre-existing directories
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try {
+        restrictPathSync(dir, 0o700);
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -17,13 +23,13 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
     try {
-      if (fs.existsSync(dbPath)) fs.chmodSync(dbPath, 0o600);
+      if (fs.existsSync(dbPath)) restrictPathSync(dbPath, 0o600);
       const walPath = `${dbPath}-wal`;
-      if (fs.existsSync(walPath)) fs.chmodSync(walPath, 0o600);
+      if (fs.existsSync(walPath)) restrictPathSync(walPath, 0o600);
       const shmPath = `${dbPath}-shm`;
-      if (fs.existsSync(shmPath)) fs.chmodSync(shmPath, 0o600);
+      if (fs.existsSync(shmPath)) restrictPathSync(shmPath, 0o600);
     } catch {
-      // ignore chmod errors
+      // ignore permission errors
     }
   }
   db.exec('PRAGMA foreign_keys = ON;');

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import type { CommandOutput } from './doctor.ts';
+import { installWindowsTask, queryWindowsTask, startWindowsTask, stopWindowsTask, uninstallWindowsTask } from './service-windows.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -303,18 +304,7 @@ export async function getServiceStatus(options: ServiceOptions = {}): Promise<Se
   const ctx = resolveServiceContext(options);
 
   if (ctx.manager === 'windows') {
-    return {
-      ok: true,
-      manager: 'windows',
-      supported: false,
-      available: false,
-      installed: false,
-      active: false,
-      enabled: false,
-      unitPath: null,
-      serviceName: ctx.serviceName,
-      detail: 'Windows user service is not supported yet (planned for P5)',
-    };
+    return windowsStatus(ctx);
   }
 
   if (ctx.manager === 'systemd') {
@@ -397,18 +387,7 @@ export async function installService(options: ServiceOptions = {}): Promise<Serv
   const ctx = resolveServiceContext(options);
 
   if (ctx.manager === 'windows') {
-    return {
-      ok: false,
-      action: 'install',
-      manager: 'windows',
-      supported: false,
-      available: false,
-      installed: false,
-      active: false,
-      unitPath: null,
-      serviceName: ctx.serviceName,
-      detail: 'Windows user service is not supported yet (planned for P5); run bond-app start in the foreground',
-    };
+    return windowsAction('install', ctx);
   }
 
   if (ctx.manager === 'systemd') {
@@ -540,18 +519,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Servic
   const ctx = resolveServiceContext(options);
 
   if (ctx.manager === 'windows') {
-    return {
-      ok: false,
-      action: 'start',
-      manager: 'windows',
-      supported: false,
-      available: false,
-      installed: false,
-      active: false,
-      unitPath: null,
-      serviceName: ctx.serviceName,
-      detail: 'Windows user service is not supported yet (planned for P5); run bond-app start in the foreground',
-    };
+    return windowsAction('start', ctx);
   }
 
   if (ctx.manager === 'systemd') {
@@ -639,18 +607,7 @@ export async function stopService(options: ServiceOptions = {}): Promise<Service
   const ctx = resolveServiceContext(options);
 
   if (ctx.manager === 'windows') {
-    return {
-      ok: false,
-      action: 'stop',
-      manager: 'windows',
-      supported: false,
-      available: false,
-      installed: false,
-      active: false,
-      unitPath: null,
-      serviceName: ctx.serviceName,
-      detail: 'Windows user service is not supported yet (planned for P5)',
-    };
+    return windowsAction('stop', ctx);
   }
 
   if (ctx.manager === 'systemd') {
@@ -706,18 +663,7 @@ export async function restartService(options: ServiceOptions = {}): Promise<Serv
   const ctx = resolveServiceContext(options);
 
   if (ctx.manager === 'windows') {
-    return {
-      ok: false,
-      action: 'restart',
-      manager: 'windows',
-      supported: false,
-      available: false,
-      installed: false,
-      active: false,
-      unitPath: null,
-      serviceName: ctx.serviceName,
-      detail: 'Windows user service is not supported yet (planned for P5)',
-    };
+    return windowsAction('restart', ctx);
   }
 
   if (ctx.manager === 'systemd') {
@@ -805,18 +751,7 @@ export async function uninstallService(options: ServiceOptions = {}): Promise<Se
   const ctx = resolveServiceContext(options);
 
   if (ctx.manager === 'windows') {
-    return {
-      ok: false,
-      action: 'uninstall',
-      manager: 'windows',
-      supported: false,
-      available: false,
-      installed: false,
-      active: false,
-      unitPath: null,
-      serviceName: ctx.serviceName,
-      detail: 'Windows user service is not supported yet (planned for P5)',
-    };
+    return windowsAction('uninstall', ctx);
   }
 
   if (ctx.manager === 'systemd') {
@@ -866,5 +801,61 @@ export async function uninstallService(options: ServiceOptions = {}): Promise<Se
     unitPath: ctx.unitPath,
     serviceName: ctx.serviceName,
     detail: existed ? `uninstalled ${ctx.unitPath}` : `${ctx.serviceName} was not installed`,
+  };
+}
+
+// --- Windows (instalador P5): a scheduled task at logon (schtasks), via service-windows.ts. ---
+
+type ServiceCtx = ReturnType<typeof resolveServiceContext>;
+
+async function windowsStatus(ctx: ServiceCtx): Promise<ServiceStatusResult> {
+  const q = await queryWindowsTask({ taskName: ctx.serviceName, runCommand: ctx.runCommand });
+  return {
+    ok: true,
+    manager: 'windows',
+    supported: true,
+    available: true,
+    installed: q.installed,
+    active: q.running,
+    enabled: q.installed,
+    unitPath: null,
+    serviceName: ctx.serviceName,
+    detail: q.installed ? `scheduled task '${ctx.serviceName}' (${q.state ?? 'unknown'})` : `scheduled task '${ctx.serviceName}' not installed`,
+  };
+}
+
+async function windowsAction(action: ServiceAction, ctx: ServiceCtx): Promise<ServiceActionResult> {
+  const task = { taskName: ctx.serviceName, runCommand: ctx.runCommand };
+  let ok = true;
+  const details: string[] = [];
+  const step = (r: { ok: boolean; detail: string }) => { ok = ok && r.ok; details.push(r.detail); };
+  if (action === 'install') {
+    step(await installWindowsTask({ ...task, nodePath: ctx.nodePath, binPath: ctx.binPath, dataDir: ctx.dataDir, port: ctx.port, host: ctx.host }));
+    if (ok) step(await startWindowsTask(task));
+  } else if (action === 'start') {
+    step(await startWindowsTask(task));
+  } else if (action === 'stop') {
+    step(await stopWindowsTask(task));
+  } else if (action === 'restart') {
+    const stopped = await stopWindowsTask(task);
+    details.push(stopped.detail);
+    step(await startWindowsTask(task));
+  } else if (action === 'uninstall') {
+    const stopped = await stopWindowsTask(task);
+    details.push(stopped.detail);
+    step(await uninstallWindowsTask(task));
+  }
+  const q = await queryWindowsTask(task);
+  return {
+    ok,
+    action,
+    manager: 'windows',
+    supported: true,
+    available: true,
+    installed: q.installed,
+    active: q.running,
+    unitPath: null,
+    serviceName: ctx.serviceName,
+    detail: details.join('; '),
   };
 }

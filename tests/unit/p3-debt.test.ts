@@ -738,7 +738,7 @@ Let me know if you need more details.`;
       assert.match(String(finalRun.failure_reason), /working tree capture failed before verification/);
     });
 
-    it('M-2: COMMIT_SCRIPT commits from verified tree using GIT_INDEX_FILE, immune to corrupted .git/index', () => {
+    it('M-2: COMMIT_SCRIPT commits from verified tree using GIT_INDEX_FILE, immune to corrupted .git/index', { skip: process.platform === 'win32' }, () => {
       const dir = makeTempDir();
       execFileSync('git', ['init', '-q', '-b', 'main', dir]);
       execFileSync('git', ['-C', dir, 'config', 'user.name', 'Test']);
@@ -824,7 +824,7 @@ Let me know if you need more details.`;
       }
     });
 
-    it('A-1: COMMIT_SCRIPT seeds temp index from HEAD so tracked files matching .gitignore are not dropped (with and without verify_commands)', () => {
+    it('A-1: COMMIT_SCRIPT seeds temp index from HEAD so tracked files matching .gitignore are not dropped (with and without verify_commands)', { skip: process.platform === 'win32' }, () => {
       const dir = makeTempDir();
       execFileSync('git', ['init', '-q', '-b', 'main', dir]);
       execFileSync('git', ['-C', dir, 'config', 'user.name', 'Test']);

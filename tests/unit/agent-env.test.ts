@@ -9,7 +9,7 @@ import path from 'node:path';
 import { agentEnvFile, AGENT_ENV_SCRIPT_BODY } from '../../src/core/orchestrator.ts';
 import { viaCommandFor, AGENT_ENV_SCRIPT } from '../../src/runner/hc-client.ts';
 
-describe('credenciales para los agentes (plan bond-app-azure-jira P0)', () => {
+describe('credenciales para los agentes (plan bond-app-azure-jira P0)', { skip: process.platform === 'win32' }, () => {
   it('agentEnvFile: export con comillas simples seguras; nombres y valores validados', () => {
     const file = agentEnvFile('jira', { JIRA_URL: 'https://x.atlassian.net', JIRA_API_TOKEN: "a'b$c`d\\e" });
     assert.match(file, /^# bond-app: jira/);

@@ -257,8 +257,10 @@ Enter authorization code:
     // 4. Verify token file in host dataDir with 0600 permissions (D7)
     const tokenPath = path.join(tempDir, 'antigravity-oauth-token');
     assert.ok(fs.existsSync(tokenPath), 'Token file must exist in dataDir');
-    const stat = fs.statSync(tokenPath);
-    assert.strictEqual(stat.mode & 0o777, 0o600, 'Token file must have permissions 0600');
+    if (process.platform !== 'win32') {
+      const stat = fs.statSync(tokenPath);
+      assert.strictEqual(stat.mode & 0o777, 0o600, 'Token file must have permissions 0600');
+    }
     const saved = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
     assert.strictEqual(saved.id_token_email, testEmail);
     assert.strictEqual(saved.token, secretToken);

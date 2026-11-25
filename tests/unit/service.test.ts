@@ -216,18 +216,31 @@ describe('bond-app service (P3)', () => {
     ]);
   });
 
-  it('Windows: returns clean not-supported-yet message for all service actions', async () => {
-    const deps: ServiceDeps = { platform: 'win32', homeDir };
-    const st = await getServiceStatus({ deps });
-    assert.strictEqual(st.supported, false);
-    assert.match(st.detail, /not supported yet/i);
-
-    for (const fn of [installService, startService, stopService, restartService, uninstallService]) {
-      const res = await fn({ deps });
-      assert.strictEqual(res.ok, false);
-      assert.strictEqual(res.supported, false);
-      assert.match(res.detail, /not supported yet/i);
-    }
+  it('Windows: the service is a scheduled task at logon (schtasks), installed, started, queried and removed', async () => {
+    const calls: string[][] = [];
+    let installed = false;
+    let running = false;
+    const runCommand = async (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args]);
+      if (cmd !== 'schtasks') return { ok: false, stdout: '', stderr: 'unexpected' };
+      if (args[0] === '/Create') { installed = true; return { ok: true, stdout: 'SUCCESS', stderr: '' }; }
+      if (args[0] === '/Run') { running = installed; return { ok: installed, stdout: '', stderr: '' }; }
+      if (args[0] === '/End') { running = false; return { ok: true, stdout: '', stderr: '' }; }
+      if (args[0] === '/Delete') { installed = false; return { ok: true, stdout: '', stderr: '' }; }
+      if (args[0] === '/Query') return installed ? { ok: true, stdout: `TaskName: \\bond-app\nStatus: ${running ? 'Running' : 'Ready'}\n`, stderr: '' } : { ok: false, stdout: '', stderr: 'ERROR: not found' };
+      return { ok: false, stdout: '', stderr: '' };
+    };
+    const deps: ServiceDeps = { platform: 'win32', homeDir, runCommand, nodePath: 'C:\\node\\node.exe', binPath: 'C:\\bond-app\\bin\\bond-app.js' };
+    const before = await getServiceStatus({ deps });
+    assert.deepStrictEqual([before.supported, before.installed], [true, false]);
+    const inst = await installService({ deps, port: 3000, dataDir: 'C:\\Users\\u\\.bond-app' });
+    assert.deepStrictEqual([inst.ok, inst.installed, inst.active], [true, true, true]);
+    const create = calls.find((c) => c[1] === '/Create')!;
+    assert.ok(create.includes('ONLOGON') && create.join(' ').includes('bond-app.js'), create.join(' '));
+    assert.strictEqual((await stopService({ deps })).active, false);
+    assert.strictEqual((await restartService({ deps })).active, true);
+    const gone = await uninstallService({ deps });
+    assert.deepStrictEqual([gone.ok, gone.installed], [true, false]);
   });
 
   it('bond-app start detects port occupied by active user service and prints stop command', async () => {

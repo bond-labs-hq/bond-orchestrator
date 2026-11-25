@@ -11,6 +11,8 @@ import { LABEL_RECIPE, runnerRecipeHash } from '../runner/image-builder.ts';
 import { checkAppInstalled, type AppIntegrationCheckResult } from '../../scripts/app-install.ts';
 import { checkHttpHealth } from '../cli.ts';
 import { getServiceStatus, type ServiceDeps } from './service.ts';
+import { defaultDataDir, defaultHerdrAppHome } from './paths.ts';
+import { checkIcaclsOutput, currentWindowsUsername } from './permissions.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -59,6 +61,7 @@ export interface DoctorDeps {
   getFreeSpaceBytes?: (targetPath: string) => number | null;
   nodeVersion?: string;
   platform?: NodeJS.Platform;
+  username?: string;
   expectedRecipeHash?: () => string;
   serviceDeps?: ServiceDeps;
 }
@@ -105,9 +108,11 @@ export function readBondVersionFromEnv(root: string = repoRoot): string {
 
 async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 10_000): Promise<CommandOutput> {
   try {
+    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-app');
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
+      shell: needsShell,
     });
     return { ok: true, stdout: stdout || '', stderr: stderr || '' };
   } catch (err: unknown) {
@@ -207,8 +212,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
   const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
-  const dataDir = options.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(os.homedir(), '.bond-app');
-  const home = options.home ?? process.env.HERDR_APP_HOME ?? path.join(os.homedir(), '.config', 'herdr-app');
+  const rawPlatform = deps.platform ?? process.platform;
+  const dataDir = options.dataDir ?? defaultDataDir({ platform: rawPlatform });
+  const home = options.home ?? defaultHerdrAppHome({ platform: rawPlatform });
   const explicitImage = options.runnerImage;
   const runnerImage = explicitImage ?? (process.env.RUNNER_IMAGE || 'bond-app-runner:p5');
 
@@ -338,7 +344,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       : fixByPlatform(platform, {
           linux: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (linux-x86_64 or linux-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,
           macos: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (macos-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,
-          windows: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (windows-x86_64), verify sha256, and add herdr-app.exe to PATH`,
+          windows: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (windows-x86_64), verify sha256, place herdr-app.exe in %LOCALAPPDATA%\\Programs\\bond and add to PATH`,
         }),
     meta: { version: herdrAppVer, min: MIN_HERDR_APP_VERSION },
   });
@@ -362,7 +368,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       : fixByPlatform(platform, {
           linux: `Download herdr-core >= ${MIN_HC_VERSION} from https://releases.herdr.dev/core/latest.json, verify sha256, install herdr-core in ~/.local/bin and symlink hc -> herdr-core`,
           macos: `Download herdr-core >= ${MIN_HC_VERSION} from https://releases.herdr.dev/core/latest.json, verify sha256, install herdr-core in ~/.local/bin and symlink hc -> herdr-core`,
-          windows: `Download herdr-core >= ${MIN_HC_VERSION} from https://releases.herdr.dev/core/latest.json (windows-x86_64.zip), verify sha256, and place herdr-core.exe / hc.exe on PATH`,
+          windows: `Download herdr-core >= ${MIN_HC_VERSION} from https://releases.herdr.dev/core/latest.json (windows-x86_64.zip), verify sha256, place herdr-core.exe and hc.exe in %LOCALAPPDATA%\\Programs\\bond and add to PATH`,
         }),
     meta: { version: hcVer, min: MIN_HC_VERSION },
   });
@@ -483,11 +489,31 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           tokenPermBad = true;
         }
       }
+    } else {
+      const winUser = currentWindowsUsername(deps.username);
+      if (winUser) {
+        const dirAcl = await runCommand('icacls', [dataDir]);
+        if (dirAcl.ok && !checkIcaclsOutput(dirAcl.stdout, winUser).ok) {
+          dirPermBad = true;
+        }
+        if (tokenExists) {
+          const tokAcl = await runCommand('icacls', [tokenPath]);
+          if (tokAcl.ok && !checkIcaclsOutput(tokAcl.stdout, winUser).ok) {
+            tokenPermBad = true;
+          }
+        }
+      }
     }
     if (dirPermBad || tokenPermBad) {
+      const expectedLabel = platform === 'windows' ? 'user-only ACL' : '0700';
+      const expectedTokenLabel = platform === 'windows' ? 'user-only ACL' : '0600';
       const issues = [
-        ...(dirPermBad ? [`${dataDir} permissions too open (expected 0700)`] : []),
-        ...(tokenPermBad ? [`${tokenPath} permissions too open (expected 0600)`] : []),
+        ...(dirPermBad ? [`${dataDir} permissions too open (expected ${expectedLabel})`] : []),
+        ...(tokenPermBad ? [`${tokenPath} permissions too open (expected ${expectedTokenLabel})`] : []),
+      ];
+      const winFixParts = [
+        ...(dirPermBad ? [`icacls "${dataDir}" /inheritance:r /grant:r "%USERNAME%:F"`] : []),
+        ...(tokenPermBad ? [`icacls "${tokenPath}" /inheritance:r /grant:r "%USERNAME%:F"`] : []),
       ];
       checks.push({
         id: 'data-dir',
@@ -498,7 +524,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         fix: fixByPlatform(platform, {
           linux: `${dirPermBad ? `chmod 700 "${dataDir}"` : ''}${dirPermBad && tokenPermBad ? ' && ' : ''}${tokenPermBad ? `chmod 600 "${tokenPath}"` : ''}`,
           macos: `${dirPermBad ? `chmod 700 "${dataDir}"` : ''}${dirPermBad && tokenPermBad ? ' && ' : ''}${tokenPermBad ? `chmod 600 "${tokenPath}"` : ''}`,
-          windows: `Restrict ACL on ${dataDir} and ${tokenPath} to the current user only`,
+          windows: winFixParts.join(' && '),
         }),
         meta: { dataDir, tokenPath, tokenExists, dirPermBad, tokenPermBad },
       });

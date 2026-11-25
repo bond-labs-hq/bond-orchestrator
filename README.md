@@ -393,13 +393,13 @@ API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes
 `https://herdr.dev/install.sh` instala únicamente el binario `herdr` (en `$HOME/.local/bin`). `herdr-app` y `hc` (`herdr-core`) se distribuyen mediante manifiestos JSON públicos con `url` y `sha256` por plataforma:
 
 - **`herdr-app`** — Manifiesto: `https://releases.herdr.dev/app/latest.json`
-  - Formato: `{ version, core_min, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `windows-x86_64`; todos `.tar.gz`).
-  - Contenido del archivo: directorio `herdr-app/` con el binario `herdr-app` (más `herdr-app.svg`, `LICENSE`, `THIRD-PARTY-NOTICES`).
-  - Ubicación estándar: extraer en `~/.local/share/herdr-app/` y enlazar `~/.local/bin/herdr-app -> ~/.local/share/herdr-app/herdr-app` (o colocar `herdr-app` en un directorio del `PATH`).
+  - Formato: `{ version, core_min, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `windows-x86_64`).
+  - Contenido del archivo: directorio `herdr-app/` con el binario `herdr-app` (`herdr-app.exe` en Windows) (más `herdr-app.svg`, `LICENSE`, `THIRD-PARTY-NOTICES`).
+  - Ubicación estándar: en Linux/macOS, extraer en `~/.local/share/herdr-app/` y enlazar `~/.local/bin/herdr-app -> ~/.local/share/herdr-app/herdr-app`; en Windows, extraer en `%LOCALAPPDATA%\Programs\bond\herdr-app\` y copiar `herdr-app.exe` a `%LOCALAPPDATA%\Programs\bond\` (añadiéndolo al `PATH`).
 - **`hc` (`herdr-core`)** — Manifiesto: `https://releases.herdr.dev/core/latest.json` (y `https://releases.herdr.dev/core/<versión>/manifest.json`)
   - Formato: `{ version, generation, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64` en `.tar.gz`, y `windows-x86_64` en `.zip`).
-  - Contenido del archivo: binario `herdr-core` (más `LICENSE`, `THIRD-PARTY-NOTICES`).
-  - Ubicación estándar: binario `herdr-core` en `~/.local/bin/herdr-core` con enlace simbólico `hc -> herdr-core` (en contenedor: `/usr/local/bin/herdr-core` y `/usr/local/bin/hc`).
+  - Contenido del archivo: binario `herdr-core` (`herdr-core.exe` en Windows) (más `LICENSE`, `THIRD-PARTY-NOTICES`).
+  - Ubicación estándar: en Linux/macOS, binario `herdr-core` en `~/.local/bin/herdr-core` con enlace simbólico `hc -> herdr-core` (en contenedor: `/usr/local/bin/herdr-core` y `/usr/local/bin/hc`); en Windows, `%LOCALAPPDATA%\Programs\bond\herdr-core.exe` y copia `hc.exe` sin symlinks.
 
 ## Arrancar y CLI bond-app
 
@@ -413,8 +413,8 @@ npx -y @jmanuelcorral/bond-app@latest setup
 1. Comprueba Node `>=22.15.0` y Docker usable sin `sudo` (si faltan, para con el comando exacto; nunca usa `sudo`).
 2. Si `herdr-app` o `hc` faltan o están por debajo del mínimo, los descarga de sus manifiestos oficiales (`releases.herdr.dev`), verifica el `sha256` antes de extraer e instala en `~/.local/share/herdr-app/` y `~/.local/bin/` (sin sustituir versiones iguales o superiores).
 3. Instala `@jmanuelcorral/bond` y `@jmanuelcorral/bond-app` globales por `npm` con `--@jmanuelcorral:registry=https://registry.npmjs.org/` si faltan o están por debajo.
-4. Instala el layout `bond`, los mods y los temas en `~/.config/herdr-app` (preguntando por el lanzador opcional).
-5. Prepara `~/.bond-app` (`0700`) y el token (`0600`).
+4. Instala el layout `bond`, los mods y los temas en la carpeta de `herdr-app` (`~/.config/herdr-app` en Linux/macOS; `%APPDATA%\herdr-app` por defecto en Windows o `$HERDR_APP_HOME` si difiere — la ruta exacta del binario de Windows queda pendiente de confirmar en Windows) (preguntando por el lanzador opcional).
+5. Prepara `~/.bond-app` (`%USERPROFILE%\.bond-app` en Windows) y el token (`0700`/`0600` en Linux/macOS; ACL solo del usuario con `icacls` en Windows).
 6. Comprueba la imagen runner (se construye después desde el asistente de la app, no en `setup`).
 7. Instala el orquestador como servicio de usuario (`systemd --user` en Linux o `launchd` en macOS, salvo `--no-service` o si no hay `systemd --user`) y espera a que la API responda.
 8. Abre `herdr-app` con el layout `bond` y guarda `~/.bond-app/setup.json`.
@@ -501,10 +501,13 @@ logo en `mods/bond-titlebar/brand/`; sin tocar temas que no instaló él.
 
 ### Lanzador «bond» (opcional)
 
-`--launcher` añade al menú del escritorio un lanzador «bond» con el icono de bond, en el
-directorio de datos XDG (`$XDG_DATA_HOME`, si no `~/.local/share`):
-`applications/bond-app.desktop`, `icons/hicolor/scalable/apps/bond-app.svg` y
-`bond-app/bond-launch`. Este último abre herdr-app, o usa la ventana abierta, y muestra el
+`--launcher` añade al menú del escritorio un lanzador «bond» con el icono de bond:
+- En Linux/macOS, en el directorio de datos XDG (`$XDG_DATA_HOME`, si no `~/.local/share`):
+  `applications/bond-app.desktop`, `icons/hicolor/scalable/apps/bond-app.svg` y
+  `bond-app/bond-launch`.
+- En Windows, acceso directo `%APPDATA%\Microsoft\Windows\Start Menu\Programs\bond.lnk`
+  (creado con PowerShell `WScript.Shell`) junto con `bond-app\bond-launch.cmd`.
+Este último abre herdr-app, o usa la ventana abierta, y muestra el
 layout `bond`. No toca `herdr-app.desktop` ni su icono, ni pisa un lanzador que no sea suyo.
 `npm run app:install -- --remove-launcher` lo quita.
 

@@ -8,7 +8,6 @@
  *   - --version, --help.
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
@@ -30,22 +29,35 @@ import {
   type ServiceAction,
   type ServiceDeps,
 } from './core/service.ts';
+import { defaultDataDir, defaultHerdrAppHome, defaultLauncherDataHome } from './core/paths.ts';
+import { restrictPathSync } from './core/permissions.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkgJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
 export const VERSION = pkgJson.version as string;
 
-export function findExecutable(name: string, customPath?: string): string | null {
+export function findExecutable(
+  name: string,
+  customPath?: string,
+  platform: NodeJS.Platform = process.platform
+): string | null {
   const pathEnv = customPath ?? process.env.PATH ?? '';
+  const candidates =
+    platform === 'win32' && !/\.(exe|cmd|bat)$/i.test(name)
+      ? [`${name}.exe`, `${name}.cmd`, name]
+      : [name];
+  const mode = platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK;
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir || !path.isAbsolute(dir)) continue;
-    const full = path.join(dir, name);
-    try {
-      fs.accessSync(full, fs.constants.X_OK);
-      const st = fs.statSync(full);
-      if (st.isFile()) return full;
-    } catch {
-      // not executable or does not exist
+    for (const candidate of candidates) {
+      const full = path.join(dir, candidate);
+      try {
+        fs.accessSync(full, mode);
+        const st = fs.statSync(full);
+        if (st.isFile()) return full;
+      } catch {
+        // not executable or does not exist
+      }
     }
   }
   return null;
@@ -232,6 +244,11 @@ export function relaunchSelf(dataDir: string, spawnFn: typeof spawn = spawn): nu
   const logPath = path.join(dataDir, 'orchestrator.log');
   const fd = fs.openSync(logPath, 'a', 0o600);
   try {
+    restrictPathSync(logPath, 0o600);
+  } catch {
+    // ignore permission errors
+  }
+  try {
     const child = spawnFn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
       detached: true,
       stdio: ['ignore', fd, fd],
@@ -292,7 +309,7 @@ export async function handleStart(
   const startPort = overrides.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
   const startHost = overrides.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
   const startDataDir =
-    overrides.dataDir ?? process.env.BOND_APP_DATA_DIR ?? path.join(os.homedir(), '.bond-app');
+    overrides.dataDir ?? process.env.BOND_APP_DATA_DIR ?? defaultDataDir();
 
   if (bootstrapFn === bootstrap || setupDeps?.serviceDeps || setupDeps?.checkHealth) {
     const svcStatus = await getServiceStatus({
@@ -367,8 +384,7 @@ export async function handleStart(
       if (restartRequested) {
         const dataDir = orchestratorInstance?.config?.dataDir
           || overrides.dataDir
-          || process.env.BOND_APP_DATA_DIR
-          || path.join(os.homedir(), '.bond-app');
+          || defaultDataDir();
         try {
           relaunchFn(dataDir);
         } catch (err: any) {
@@ -414,10 +430,7 @@ export async function handleInstall(args: string[]): Promise<number> {
   }
 
   if (args.includes('--remove-launcher')) {
-    const dataHome =
-      process.env.XDG_DATA_HOME && path.isAbsolute(process.env.XDG_DATA_HOME)
-        ? process.env.XDG_DATA_HOME
-        : path.join(os.homedir(), '.local', 'share');
+    const dataHome = defaultLauncherDataHome();
     const { removed, kept } = removeLauncher(dataHome);
     console.log(
       removed.length
@@ -475,8 +488,8 @@ export async function handleOpen(args: string[]): Promise<number> {
 export async function handleStatus(args: string[]): Promise<number> {
   let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
-  let dataDir = process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
-  let home = process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
+  let dataDir = defaultDataDir();
+  let home = defaultHerdrAppHome();
   let json = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -532,8 +545,8 @@ export async function handleStatus(args: string[]): Promise<number> {
 export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<number> {
   let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
-  let dataDir = process.env.BOND_APP_DATA_DIR || path.join(os.homedir(), '.bond-app');
-  let home = process.env.HERDR_APP_HOME || path.join(os.homedir(), '.config', 'herdr-app');
+  let dataDir = defaultDataDir();
+  let home = defaultHerdrAppHome();
   let runnerImage: string | undefined = undefined;
   let json = false;
 

@@ -160,7 +160,7 @@ describe('image-builder: agent list and staged config/credentials (image plan P2
     assert.ok(fs.existsSync(path.join(runnerContext, 'build-creds', '.none')));
   });
 
-  it('stages a 0600 credentials file from inside the data dir and keeps its mode', async () => {
+  it('stages a 0600 credentials file from inside the data dir and keeps its mode', { skip: process.platform === 'win32' }, async () => {
     const data = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-ib-'));
     const creds = path.join(data, 'creds.env');
     fs.writeFileSync(creds, 'GH_TOKEN=secret\n', { mode: 0o600 });
@@ -178,7 +178,7 @@ describe('image-builder: agent list and staged config/credentials (image plan P2
     fs.rmSync(data, { recursive: true, force: true });
   });
 
-  it('rejects paths outside the data dir, non-0600 files and missing data_dir (V)', async () => {
+  it('rejects paths outside the data dir, non-0600 files and missing data_dir (V)', { skip: process.platform === 'win32' }, async () => {
     const data = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-ib-'));
     const outside = path.join(os.tmpdir(), 'bond-ib-outside.env');
     fs.writeFileSync(outside, 'GH_TOKEN=x\n', { mode: 0o600 });

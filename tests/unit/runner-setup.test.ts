@@ -76,7 +76,7 @@ function fullConfigFixtures(name: string): string {
   return fix;
 }
 
-describe('setup.sh: lista de agentes', () => {
+describe('setup.sh: lista de agentes', { skip: process.platform === 'win32' }, () => {
   it('rechaza un agente desconocido con error claro y salida != 0', async () => {
     const r = await runSetup(['--agents', 'pi,mistral']);
     assert.notStrictEqual(r.code, 0);
@@ -164,7 +164,7 @@ describe('setup.sh: lista de agentes', () => {
   });
 });
 
-describe('setup.sh: --config (criterio 2)', () => {
+describe('setup.sh: --config (criterio 2)', { skip: process.platform === 'win32' }, () => {
   it('copia solo los ficheros listados por agente, con 0644', async () => {
     const s = sandbox('cfg-ok');
     const fix = fullConfigFixtures('full-cfg');
@@ -291,7 +291,7 @@ describe('setup.sh: --config (criterio 2)', () => {
   });
 });
 
-describe('setup.sh: --credentials (criterio 3)', () => {
+describe('setup.sh: --credentials (criterio 3)', { skip: process.platform === 'win32' }, () => {
   function credFile(name: string, body: string, mode = '600'): string {
     const p = path.join(tmp, name);
     fs.writeFileSync(p, body);
@@ -378,7 +378,7 @@ describe('setup.sh: --credentials (criterio 3)', () => {
   });
 });
 
-describe('setup.sh: manifiesto e idempotencia (criterios 5 y 6)', () => {
+describe('setup.sh: manifiesto e idempotencia (criterios 5 y 6)', { skip: process.platform === 'win32' }, () => {
   it('escribe /opt/runner-agents con agente, versión y hash de config; dos veces no duplica', async () => {
     const s = sandbox('manifest');
     const fix = fullConfigFixtures('manifest-cfg');
@@ -405,7 +405,7 @@ describe('setup.sh: manifiesto e idempotencia (criterios 5 y 6)', () => {
   });
 });
 
-describe('setup.sh --tools / --apt-extra (plan bond-app-ajustes-imagen P2)', () => {
+describe('setup.sh --tools / --apt-extra (plan bond-app-ajustes-imagen P2)', { skip: process.platform === 'win32' }, () => {
   it('el catálogo de la API y el de setup.sh son la misma lista', async () => {
     const { TOOL_IDS } = await import('../../src/runner/tool-catalog.ts');
     const src = fs.readFileSync(SETUP, 'utf8');
@@ -476,7 +476,7 @@ describe('setup.sh --tools / --apt-extra (plan bond-app-ajustes-imagen P2)', () 
   });
 });
 
-describe('setup.sh: codex y copilot sin preguntas (plan bond-app-codex-copilot P2)', () => {
+describe('setup.sh: codex y copilot sin preguntas (plan bond-app-codex-copilot P2)', { skip: process.platform === 'win32' }, () => {
   it('hornea codex (TOML válido, sin pisar el --config) y copilot (settings combinados)', async () => {
     const s = sandbox('bake-cx-cp');
     const fix = path.join(tmp, 'fix-bake-cx');

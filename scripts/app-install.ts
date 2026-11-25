@@ -23,12 +23,17 @@
  * on each installed mod), --skip-version-check, --force, --launcher, --remove-launcher.
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../src/runner/hc-client.ts';
+import {
+  defaultDataDir,
+  defaultHerdrAppHome,
+  defaultLauncherDataHome,
+  windowsStartMenuShortcutPath,
+} from '../src/core/paths.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(repoRoot, 'app');
@@ -44,10 +49,14 @@ export interface InstallOptions {
   skipVersionCheck: boolean;
   force: boolean;
   launcher: boolean;
-  /** Where the launcher goes ($XDG_DATA_HOME, else ~/.local/share). */
+  /** Where the launcher goes ($XDG_DATA_HOME / ~/.local/share on POSIX, %APPDATA% on Windows). */
   dataHome: string;
   /** --home or HERDR_APP_HOME given: the launcher passes it on to herdr-app. */
   customHome: boolean;
+  /** Target platform override (for testing). */
+  platform?: NodeJS.Platform;
+  /** Injectable command runner (for testing Windows PowerShell shortcut creation). */
+  runCommand?: (cmd: string, args: string[]) => void;
 }
 
 export interface InstallResult {
@@ -76,9 +85,9 @@ export function parseInstallArgs(argv: string[]): InstallOptions {
   };
   const port = process.env.BOND_APP_PORT || '3000';
   const homeArg = get('--home') || process.env.HERDR_APP_HOME || null;
-  const dataDir = process.env.BOND_APP_DATA_DIR || null;
+  const dataDir = process.env.BOND_APP_DATA_DIR ? defaultDataDir() : null;
   return {
-    home: homeArg || path.join(os.homedir(), '.config', 'herdr-app'),
+    home: homeArg || defaultHerdrAppHome(),
     api: get('--api') || `http://127.0.0.1:${port}/api/v1`,
     tokenFile: get('--token-file') || (dataDir ? path.join(dataDir, 'token') : null),
     check: argv.includes('--check'),
@@ -91,8 +100,7 @@ export function parseInstallArgs(argv: string[]): InstallOptions {
 }
 
 function dataHome(): string {
-  const xdg = process.env.XDG_DATA_HOME;
-  return xdg && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), '.local', 'share');
+  return defaultLauncherDataHome();
 }
 
 function versionOf(cmd: string): string | null {
@@ -274,7 +282,8 @@ export function install(opts: InstallOptions): InstallResult {
       throw new Error(`${dest} exists and is not the copy bond-app installed (edited, or someone else's): use --force to replace it`);
     }
   }
-  if (opts.launcher) checkLauncher(opts.dataHome, opts.force);
+  const platform = opts.platform ?? process.platform;
+  if (opts.launcher) checkLauncher(opts.dataHome, opts.force, platform);
 
   fs.mkdirSync(modsDest, { recursive: true });
   fs.mkdirSync(layoutsDest, { recursive: true });
@@ -418,7 +427,14 @@ function dirFilesMatch(src: string, dest: string): boolean {
 
 // ---- P6: the opt-in «bond» desktop launcher ----
 
-export function launcherPaths(dataDir: string): LauncherPaths {
+export function launcherPaths(dataDir: string, platform: NodeJS.Platform = process.platform): LauncherPaths {
+  if (platform === 'win32') {
+    return {
+      desktop: windowsStartMenuShortcutPath({ env: { APPDATA: dataDir } }),
+      icon: path.join(dataDir, 'bond-app', 'bond-app.svg'),
+      script: path.join(dataDir, 'bond-app', 'bond-launch.cmd'),
+    };
+  }
   return {
     desktop: path.join(dataDir, 'applications', 'bond-app.desktop'),
     icon: path.join(dataDir, 'icons', 'hicolor', 'scalable', 'apps', 'bond-app.svg'),
@@ -477,11 +493,15 @@ function ours(file: string, manifest: Record<string, string>, dataDir?: string):
  * a symlink at any of our paths or their intermediate directories, or a file there that is not
  * the copy bond-app wrote (someone else's, or edited: --force replaces an edited one).
  */
-function checkLauncher(dataDir: string, force: boolean): void {
-  if (!/^[A-Za-z0-9/._ -]+$/.test(dataDir)) {
+function checkLauncher(dataDir: string, force: boolean, platform: NodeJS.Platform = process.platform): void {
+  if (platform === 'win32') {
+    if (/[\r\n\0]/.test(dataDir)) {
+      throw new Error(`the Windows data dir '${dataDir}' contains invalid control characters: not writing a launcher there`);
+    }
+  } else if (!/^[A-Za-z0-9/._ -]+$/.test(dataDir)) {
     throw new Error(`the XDG data dir '${dataDir}' has characters a .desktop file would need escaped: not writing a launcher there`);
   }
-  const p = launcherPaths(dataDir);
+  const p = launcherPaths(dataDir, platform);
   const manifest = readManifest(dataDir);
   const filesToCheck = [p.desktop, p.icon, p.script, manifestPath(dataDir)];
   const checkedDirs = new Set<string>();
@@ -502,18 +522,19 @@ function checkLauncher(dataDir: string, force: boolean): void {
 }
 
 /** herdr-app's absolute path on PATH, so the launcher works from a desktop session's PATH. */
-function herdrAppPath(): string {
+function herdrAppPath(platform: NodeJS.Platform = process.platform): string {
+  const exe = platform === 'win32' ? 'herdr-app.exe' : 'herdr-app';
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!path.isAbsolute(dir)) continue; // a relative entry would resolve against the session's cwd
-    const candidate = path.join(dir, 'herdr-app');
+    const candidate = path.join(dir, exe);
     try {
-      fs.accessSync(candidate, fs.constants.X_OK);
+      fs.accessSync(candidate, platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);
       return candidate;
     } catch {
       // next
     }
   }
-  return 'herdr-app';
+  return exe;
 }
 
 /** Single-quote for sh. */
@@ -558,14 +579,61 @@ function desktopEntry(p: LauncherPaths): string {
   ].join('\n');
 }
 
+function psQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function windowsLaunchScript(herdrApp: string, home: string | null): string {
+  return [
+    '@echo off',
+    'setlocal',
+    `if not defined HERDR_APP set "HERDR_APP=${herdrApp}"`,
+    ...(home ? [`set "HERDR_APP_HOME=${home}"`] : []),
+    '"%HERDR_APP%" status >nul 2>&1',
+    'if errorlevel 1 (',
+    '  start "" "%HERDR_APP%"',
+    '  for /l %%i in (1,1,50) do (',
+    '    "%HERDR_APP%" status >nul 2>&1 && goto :switch',
+    '    powershell -NoProfile -Command "Start-Sleep -Milliseconds 200" >nul 2>&1',
+    '  )',
+    ')',
+    ':switch',
+    '"%HERDR_APP%" do layout.switch --name bond',
+    '',
+  ].join('\r\n');
+}
+
+export function buildWindowsShortcutPs(lnkPath: string, targetPath: string): string {
+  return [
+    '$ws = New-Object -ComObject WScript.Shell',
+    `$s = $ws.CreateShortcut(${psQuote(lnkPath)})`,
+    `$s.TargetPath = ${psQuote(targetPath)}`,
+    `$s.WorkingDirectory = ${psQuote(path.dirname(targetPath))}`,
+    '$s.WindowStyle = 7',
+    "$s.Description = 'bond-app: tickets en hub-contenedores con agentes de código (herdr-app, layout bond)'",
+    '$s.Save()',
+  ].join('; ');
+}
+
 function writeLauncher(opts: InstallOptions): LauncherPaths {
-  const p = launcherPaths(opts.dataHome);
+  const platform = opts.platform ?? process.platform;
+  const p = launcherPaths(opts.dataHome, platform);
   for (const f of [p.desktop, p.icon, p.script]) fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.copyFileSync(path.join(appDir, 'brand', 'bond-app.svg'), p.icon);
-  fs.writeFileSync(p.script, launchScript(herdrAppPath(), opts.customHome ? opts.home : null), { mode: 0o755 });
-  fs.chmodSync(p.script, 0o755);
-  fs.writeFileSync(p.desktop, desktopEntry(p));
-  const files = Object.fromEntries([p.desktop, p.icon, p.script].map((f) => [f, sha256(f)]));
+  const herdrBin = herdrAppPath(platform);
+  if (platform === 'win32') {
+    fs.writeFileSync(p.script, windowsLaunchScript(herdrBin, opts.customHome ? opts.home : null), 'utf8');
+    const psScript = buildWindowsShortcutPs(p.desktop, p.script);
+    const run = opts.runCommand ?? ((cmd: string, args: string[]) => execFileSync(cmd, args, { stdio: 'pipe', timeout: 15_000 }));
+    run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript]);
+  } else {
+    fs.writeFileSync(p.script, launchScript(herdrBin, opts.customHome ? opts.home : null), { mode: 0o755 });
+    fs.chmodSync(p.script, 0o755);
+    fs.writeFileSync(p.desktop, desktopEntry(p));
+  }
+  const files = Object.fromEntries(
+    [p.desktop, p.icon, p.script].filter((f) => fs.existsSync(f)).map((f) => [f, sha256(f)])
+  );
   fs.writeFileSync(manifestPath(opts.dataHome), JSON.stringify({ installed_by: 'bond-app', files }, null, 2) + '\n');
   return p;
 }
@@ -574,8 +642,9 @@ function writeLauncher(opts: InstallOptions): LauncherPaths {
  * Remove what --launcher wrote: only the exact copies in its manifest. An edited or foreign
  * file stays (and is listed in `kept`).
  */
-export function removeLauncher(dataDir: string): { removed: string[]; kept: string[] } {
-  const p = launcherPaths(dataDir);
+export function removeLauncher(dataDir: string, opts: { platform?: NodeJS.Platform } = {}): { removed: string[]; kept: string[] } {
+  const platform = opts.platform ?? process.platform;
+  const p = launcherPaths(dataDir, platform);
   const manifest = readManifest(dataDir);
   const removed: string[] = [];
   const kept: string[] = [];

@@ -368,7 +368,7 @@ describe('P2 Acceptance Criterion 4: MEDIUM-2 (tree verification and commit reje
     assert.strictEqual(commitExec.command[10], TREE_SHA, 'expected tree was passed as argument 7 to COMMIT_SCRIPT');
   });
 
-  it('TREE_SCRIPT and COMMIT_SCRIPT correctly detect working tree changes in a real git repository', () => {
+  it('TREE_SCRIPT and COMMIT_SCRIPT correctly detect working tree changes in a real git repository', { skip: process.platform === 'win32' }, () => {
     const tempGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-tree-test-'));
     cleanups.push(() => fs.rmSync(tempGitDir, { recursive: true, force: true }));
 
