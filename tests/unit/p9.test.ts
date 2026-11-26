@@ -150,6 +150,8 @@ describe('P9 Phase 9: bond team sobre hc (un panel nativo por agente)', () => {
       assert.strictEqual(termInfo.name, 'gru');
       assert.strictEqual(termInfo.labels?.['herdr.tab'], undefined);
       assert.ok(termInfo.argv.some((arg) => arg.includes('BOND_TEAM_ENGINE=hc') && arg.includes("BOND_AGENT='pi/gru'")));
+      // LOOP P0: pi needs no permission options; the leader line is `exec pi "$(cat prompt)"`.
+      assert.ok(termInfo.argv.some((arg) => /exec pi "\$\(cat \/home\/runner\/\.bond\/orchestrator-prompt\.txt\)"/.test(arg)));
       assert.strictEqual(hcClient.terminals.length, 1, 'no repo agents');
       assert.ok(!execs.some((c) => c.join(' ').includes('bond team')), 'bond team is not run');
       // The prompt: the story, the repos and which have the run branch, and no team unless asked.

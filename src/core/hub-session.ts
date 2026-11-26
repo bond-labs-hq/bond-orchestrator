@@ -26,6 +26,7 @@ import {
 } from './hub.ts';
 import { isValidAgent, validateBranchName, type HubAnalysisRepo, type HubFix, type Ticket } from '../types.ts';
 import { validateRepoUrl } from './repo-host.ts';
+import { unattendedFlags } from './agent-flags.ts';
 
 export type TokenForRepo = string | ((url: string) => string | null | undefined);
 
@@ -665,7 +666,7 @@ export class HubSession {
         if (!MODEL_RE.test(effectiveModel)) throw new HubMountError(`Invalid model '${effectiveModel}'`);
         modelArg = `--model ${shq(effectiveModel)} `;
       }
-      const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
+      const runCmd = `cd ${HUB_DIR} && export BOND_TEAM_NO_TABLE=1 && exec ${leaderInvocation(agentCmd, modelArg, promptPath)}`;
       const runRes = await this.runner(['herdr', 'pane', 'run', pane, runCmd], 15_000);
       if (runRes.exitCode !== 0) throw new HubMountError(`herdr pane run failed: ${firstLine(runRes.stderr || runRes.stdout)}`);
 
@@ -802,11 +803,22 @@ export class HubSession {
     }
     // Its own tab (no herdr.tab label: t1 is the bond-init shell's), named gru like the
     // main agent of a single-repo run, and signing its decisions as <kind>/gru (bond 1.16.8).
-    const leaderShellCmd = `cd ${HUB_DIR} && export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 BOND_AGENT=${shq(`${agentCmd}/gru`)} && exec ${agentCmd} ${modelArg}"$(cat ${promptPath})"`;
+    const leaderShellCmd = `cd ${HUB_DIR} && export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 BOND_AGENT=${shq(`${agentCmd}/gru`)} && exec ${leaderInvocation(agentCmd, modelArg, promptPath)}`;
     const terminal = await hc.startTerminal(machine, ['sh', '-c', leaderShellCmd], HUB_DIR, 'gru');
     opts.onTerminal?.(terminal);
     return terminal;
   }
+}
+
+/**
+ * LOOP P0: the hub leader's command line, unattended like every other launch (agent-flags.ts):
+ * `<agent> <its options> [--model m] [-i] "$(cat <prompt file>)"`.
+ */
+export function leaderInvocation(agentCmd: string, modelArg: string, promptPath: string): string {
+  const flags = isValidAgent(agentCmd) ? unattendedFlags(agentCmd) : { before: [], promptFlag: null };
+  const before = flags.before.map((f) => `${f} `).join('');
+  const promptFlag = flags.promptFlag ? `${flags.promptFlag} ` : '';
+  return `${agentCmd} ${before}${modelArg}${promptFlag}"$(cat ${promptPath})"`;
 }
 
 /** The hub name for a created hub: the ticket id, safe for paths. */
