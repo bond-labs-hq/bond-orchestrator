@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -383,6 +383,9 @@ export default class BondAgents extends View {
         .when(Boolean(att.text), (sub) => sub.child(div().text_size(UI.text.small).font_family(UI.fontSans).text_color(t.foreground).child(`«${att.text}»`)))
         .when(Boolean(att.row?.pane) || Boolean(stuck), (sub) => sub.child(h_flex().justify_end().gap(12)
           // Issue #3 P3: a stuck agent (full context, exhausted budget) is relaunched, not answered.
+          // P4: a budget stop with a known reset time can wait for it, with the same agent.
+          .when(Boolean(stuck?.resets) && !stuck?.scheduled, (row) => row.child(mono(div().id("agents-resume").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
+            .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => this.scheduleResume(s.run.id, stuck.name, cx))).child(`Reanudar al restablecerse (${stuck.resets}) →`)))
           .when(Boolean(stuck), (row) => row.child(mono(div().id("agents-relaunch").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
             .hover((st) => st.text_color(t.foreground)).on_click(() => this.openRelaunch(s.run.id, stuck.name, stuck.reason))).child("Relanzar con resumen →")))
           .when(Boolean(att.row?.pane), (row) => row.child(mono(div().id("agents-answer").text_size(UI.text.tiny).font_semibold().text_color(t.accent).cursor_pointer()
@@ -448,6 +451,20 @@ export default class BondAgents extends View {
       return;
     }
     openOverlay({ mod: "bond-agents", kind: "popup", width: 250, props: { view: "agent-menu", runId, name } });
+  }
+
+  /** P4: «Reanudar al restablecerse»: the same agent goes on when its budget is back. */
+  scheduleResume(runId, name, cx) {
+    cx.spawn(async (cx) => {
+      try {
+        await api(resumePath(runId, name), { method: "POST", body: {} });
+        notify({ title: `${name} se reanudará solo`, body: "Cuando se restablezca su presupuesto, seguirá donde lo dejó.", level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+      } catch (e) {
+        notify({ title: "No se pudo programar la reanudación", body: String(e?.message ?? e), level: "error" });
+      }
+      cx.notify();
+    });
   }
 
   openRelaunch(runId, name, reason = null) {

@@ -646,6 +646,26 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // Issue #3 P4: «Reanudar al restablecerse»: the same agent goes on when its budget is back.
+      const resumeMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/agents\/([^/]+)\/resume$/);
+      if (resumeMatch && method === 'POST') {
+        const body = await readJson(4 * 1024);
+        try {
+          sendJson(200, await orchestrator.scheduleResume(resumeMatch[1], decodeURIComponent(resumeMatch[2]), body.at));
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       // Issue #3: the run's agents that ended and were not replaced (the panel's «Cerrados»).
       const closedMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/closed-agents$/);
       if (closedMatch && method === 'GET') {

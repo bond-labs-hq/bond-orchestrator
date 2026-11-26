@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
-import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
+import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
 import path from 'node:path';
@@ -253,7 +253,7 @@ export class Orchestrator {
   private reconcileTimer: NodeJS.Timeout | null = null;
   /** Issue #3 P3: the stuck-agent sweep, and what it found per run (its waiting reason). */
   private stuckTimer: NodeJS.Timeout | null = null;
-  private stuckByRun = new Map<string, { name: string; kind: StuckKind; reason: string }>();
+  private stuckByRun = new Map<string, { name: string; kind: StuckKind; reason: string; resets?: string | null }>();
   private checkingStuck = false;
   private inFlightTerminations = new Set<string>();
   private startingRuns = new Set<string>();
@@ -1729,7 +1729,9 @@ export class Orchestrator {
 
       if (isBlocked) {
         // A stuck agent (issue #3 P3) has a more precise reason than «waiting for an answer».
-        const reason = this.stuckByRun.get(r.id)?.reason ?? `Esperando respuesta: ${waitingAgentName}`;
+        const reason = latest.resume_at && latest.failure_reason
+          ? latest.failure_reason
+          : this.stuckByRun.get(r.id)?.reason ?? `Esperando respuesta: ${waitingAgentName}`;
         if (latest.state === 'running') {
           if (this.setState(r.id, 'running', 'waiting', reason)) {
             this.ticketRepo.updateStatus(r.ticket_id, 'waiting');
@@ -1765,10 +1767,13 @@ export class Orchestrator {
     this.checkingStuck = true;
     const changed: string[] = [];
     try {
+      changed.push(...(await this.runScheduledResumes()));
       for (const r of this.runRepo.listActive().filter((x) => x.state === 'running' || x.state === 'waiting')) {
         if (!r.hc_machine || !r.container_name) continue;
+        // A resume is scheduled (P4): its reason says when; nothing to look at until then.
+        if (r.resume_at) continue;
         if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id) || this.relaunching.has(r.id)) continue;
-        let found: { name: string; kind: StuckKind; reason: string } | null = null;
+        let found: { name: string; kind: StuckKind; reason: string; resets?: string | null } | null = null;
         try {
           const terms = (await this.hcClient.getMachineTerminals(r.hc_machine)).filter(
             (t) => t.state === 'live' && t.status !== 'working' && Boolean(t.address) && /^[a-z][a-z0-9_-]{0,31}$/.test(String(t.name ?? ''))
@@ -1801,7 +1806,7 @@ export class Orchestrator {
               }
             }
             if (finding) {
-              found = { name, kind: finding.kind, reason: stuckReason(name, finding) };
+              found = { name, kind: finding.kind, reason: stuckReason(name, finding), resets: finding.resets ?? null };
               break;
             }
           }
@@ -1831,6 +1836,74 @@ export class Orchestrator {
       this.checkingStuck = false;
     }
     return changed;
+  }
+
+  /**
+   * Issue #3 P4 «Reanudar al restablecerse»: keep the same agent and tell it to go on when its
+   * budget comes back. The time comes from its screen («resets 3pm», «try again in 2 hours»)
+   * or from `at` (ISO), within the next 7 days. Survives a restart (on the run).
+   */
+  async scheduleResume(runId: string, name: string, at?: unknown): Promise<Run> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    if (run.state !== 'waiting') throw new ValidationError(`Only a waiting run can schedule a resume (this one is '${run.state}')`);
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) throw new ValidationError(`Invalid agent name '${name}'`);
+    let when: Date | null = null;
+    if (typeof at === 'string' && at.trim()) {
+      when = new Date(at);
+      if (Number.isNaN(when.getTime())) throw new ValidationError(`Invalid time '${at}'`);
+    } else {
+      const stuck = this.stuckByRun.get(runId);
+      if (!stuck || stuck.name !== name || stuck.kind !== 'budget') {
+        throw new ValidationError(`${name} is not waiting for its budget: give the time ('at')`);
+      }
+      when = resumeTimeFrom(stuck.resets);
+      if (!when) throw new ValidationError(`Cannot tell when the budget of ${name} comes back: give the time ('at')`);
+    }
+    const now = Date.now();
+    if (when.getTime() <= now || when.getTime() > now + 7 * 24 * 3_600_000) {
+      throw new ValidationError('The resume time must be within the next 7 days');
+    }
+    const hhmm = when.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    const base = this.stuckByRun.get(runId)?.reason ?? `${name}: presupuesto agotado.`;
+    const reason = `${base.replace(/ Relánzalo[^]*$/, '')} Se reanudará a las ${hhmm}.`;
+    this.runRepo.update(runId, { resume_at: when.toISOString(), resume_agent: name, failure_reason: reason });
+    this.agentEvent(run, 'agent.resume_scheduled', { agent: name, at: when.toISOString() });
+    return this.runRepo.get(runId)!;
+  }
+
+  /** P4: the scheduled resumes that are due: tell the agent to go on, the run runs again. */
+  async runScheduledResumes(now: Date = new Date()): Promise<string[]> {
+    const resumed: string[] = [];
+    for (const r of this.runRepo.listActive()) {
+      if (!r.resume_at || new Date(r.resume_at).getTime() > now.getTime()) continue;
+      const name = r.resume_agent || 'gru';
+      this.runRepo.update(r.id, { resume_at: null, resume_agent: null });
+      this.stuckByRun.delete(r.id);
+      let address: string | undefined;
+      try {
+        address = (await this.hcClient.getMachineTerminals(r.hc_machine!)).find((t) => t.name === name && t.state === 'live')?.address;
+      } catch {
+        address = undefined;
+      }
+      if (!address) {
+        this.runRepo.update(r.id, { failure_reason: `${name}: no se pudo reanudar, el agente ya no está. Relánzalo con resumen.` });
+        continue;
+      }
+      try {
+        await this.hcClient.sendText(address, 'Tu presupuesto se ha restablecido: continúa con la tarea donde la dejaste.');
+      } catch {
+        this.runRepo.update(r.id, { failure_reason: `${name}: no se pudo reanudar (no acepta mensajes). Relánzalo con resumen.` });
+        continue;
+      }
+      const latest = this.runRepo.get(r.id)!;
+      this.agentEvent(latest, 'agent.resumed', { agent: name, after: 'budget' });
+      if (latest.state === 'waiting' && this.setState(r.id, 'waiting', 'running', null)) {
+        this.ticketRepo.updateStatus(r.ticket_id, 'running');
+      }
+      resumed.push(r.id);
+    }
+    return resumed;
   }
 
   /** A `verifying` run with no delivery in progress (e.g. after a restart): resume it. */
@@ -2361,6 +2434,7 @@ export class Orchestrator {
       const address = await this.hcClient.startTerminal(t.machine, argv, t.cwd, name, labels);
 
       this.stuckByRun.delete(runId);
+      if (t.run.resume_at) this.runRepo.update(runId, { resume_at: null, resume_agent: null });
       const isMain = name === 'gru' || t.run.hc_terminal === t.term.address;
       if (isMain) this.runRepo.update(runId, { hc_terminal: address, agent_override: toKind, model_override: runModel });
       this.agentEvent(t.run, 'agent.relaunched', { name, from: t.fromKind, to: toKind, model: runModel, reason, handoff: handoffPath, terminal: address });

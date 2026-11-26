@@ -19,6 +19,8 @@ export interface StuckFinding {
   kind: StuckKind;
   /** Short facts for the reason: «126K de 131K», «se restablece a las 3pm». */
   detail: string | null;
+  /** P4: when an exhausted budget comes back, as the screen says it («3pm (Europe/Madrid)»). */
+  resets?: string | null;
 }
 
 /** Messages agents print when their plan or quota is used up (lower-cased match). */
@@ -54,7 +56,63 @@ export function budgetExhaustedIn(screen: string): StuckFinding | null {
       break;
     }
   }
-  return { kind: 'budget', detail: resets ? `se restablece a las ${resets}` : null };
+  return { kind: 'budget', detail: resets ? `se restablece a las ${resets}` : null, resets };
+}
+
+/** The wall-clock offset (ms) of an IANA zone at an instant, or null for an unknown zone. */
+function zoneOffsetMs(at: Date, timeZone: string): number | null {
+  try {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        .formatToParts(at)
+        .map((x) => [x.type, x.value])
+    );
+    const wall = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+    return wall - Math.floor(at.getTime() / 1000) * 1000;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * P4: the moment an exhausted budget comes back, from the screen's words: «2 hours», «30 min»
+ * (from now), or a clock time «3pm», «15:00», «3:30pm (Europe/Madrid)» (the next one after
+ * `now`, in that zone or the machine's). A minute later, so the limit is surely gone. Null when
+ * it cannot be told.
+ */
+export function resumeTimeFrom(resets: string | null | undefined, now: Date = new Date()): Date | null {
+  const text = String(resets ?? '').trim();
+  if (!text) return null;
+  const rel = /^(?:in\s+)?(\d{1,3})\s*(hours?|hrs?|h|minutes?|mins?|m)\b/i.exec(text);
+  if (rel) {
+    const n = Number(rel[1]);
+    const ms = /^h/i.test(rel[2]) ? n * 3_600_000 : n * 60_000;
+    return new Date(now.getTime() + ms + 60_000);
+  }
+  const clock = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?/i.exec(text);
+  if (!clock) return null;
+  let hour = Number(clock[1]);
+  const minute = Number(clock[2] ?? 0);
+  const ampm = clock[3]?.toLowerCase();
+  if (ampm === 'pm' && hour < 12) hour += 12;
+  if (ampm === 'am' && hour === 12) hour = 0;
+  if (hour > 23 || minute > 59) return null;
+  const zone = clock[4]?.trim();
+  for (let day = 0; day <= 1; day++) {
+    let target: Date;
+    if (zone) {
+      const off = zoneOffsetMs(now, zone);
+      if (off === null) return null;
+      const wallNow = new Date(now.getTime() + off);
+      const guess = Date.UTC(wallNow.getUTCFullYear(), wallNow.getUTCMonth(), wallNow.getUTCDate() + day, hour, minute);
+      const off2 = zoneOffsetMs(new Date(guess - off), zone) ?? off;
+      target = new Date(guess - off2);
+    } else {
+      target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hour, minute);
+    }
+    if (target.getTime() > now.getTime()) return new Date(target.getTime() + 60_000);
+  }
+  return null;
 }
 
 /** What the session-tail script reports about a pi session. */

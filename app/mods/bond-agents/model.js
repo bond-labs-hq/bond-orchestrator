@@ -597,7 +597,16 @@ export function closedNotShown(closed, rows) {
  * «kevin: presupuesto agotado…», as the orchestrator writes it), with the dialog's reason id.
  */
 export function stuckAgentOf(reason) {
-  const m = /^([a-z][a-z0-9_-]{0,31}): (contexto lleno|presupuesto agotado)/.exec(String(reason ?? ""));
+  const text = String(reason ?? "");
+  const m = /^([a-z][a-z0-9_-]{0,31}): (contexto lleno|presupuesto agotado)/.exec(text);
   if (!m) return null;
-  return { name: m[1], reason: m[2] === "contexto lleno" ? "contexto" : "presupuesto" };
+  const budget = m[2] === "presupuesto agotado";
+  // P4: when the budget comes back (as the screen said it), and whether a resume is set.
+  const resets = budget ? (/se restablece a las ([^()]+?)\s*[()]/.exec(text)?.[1] ?? null) : null;
+  return { name: m[1], reason: budget ? "presupuesto" : "contexto", resets, scheduled: /Se reanudará a las/.test(text) };
+}
+
+/** P4: the API path that schedules «Reanudar al restablecerse» for one agent. */
+export function resumePath(runId, name) {
+  return `/runs/${encodeURIComponent(String(runId))}/agents/${encodeURIComponent(String(name))}/resume`;
 }

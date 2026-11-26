@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, stuckReason } from '../../src/core/stuck.ts';
+import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, resumeTimeFrom, stuckReason } from '../../src/core/stuck.ts';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
 import { RunRepository } from '../../src/db/run-repo.ts';
@@ -26,7 +26,7 @@ afterEach(() => {
 describe('telling a stuck agent', () => {
   it('reads an exhausted budget, and when it resets, from the bottom of the screen', () => {
     const claude = 'some work\n\n  ⎿  Claude usage limit reached. Your limit will reset at 3pm (Europe/Madrid).\n\n> ';
-    assert.deepStrictEqual(budgetExhaustedIn(claude), { kind: 'budget', detail: 'se restablece a las 3pm (Europe/Madrid)' });
+    assert.deepStrictEqual(budgetExhaustedIn(claude), { kind: 'budget', detail: 'se restablece a las 3pm (Europe/Madrid)', resets: '3pm (Europe/Madrid)' });
     assert.strictEqual(budgetExhaustedIn("You've hit your usage limit. Try again in 2 hours.")?.detail, 'se restablece a las 2 hours');
     assert.strictEqual(budgetExhaustedIn('Error: quota exceeded for this month')?.kind, 'budget');
     assert.strictEqual(budgetExhaustedIn('all good, tests pass'), null);
@@ -164,5 +164,72 @@ describe('checkStuckAgents (issue #3 P3)', () => {
     docker.tail = JSON.stringify({ lastContext: 50000, contextWindow: 131072, stops: [{ reason: 'stop', output: 300 }] });
     assert.deepStrictEqual(await o.checkStuckAgents(), []);
     assert.strictEqual(o.runRepo.get(runId)!.state, 'running');
+  });
+});
+
+describe('resume time from the screen’s words (issue #3 P4)', () => {
+  const now = new Date('2026-11-26T10:00:00Z');
+  it('a clock time in a zone: the next one, a minute later', () => {
+    assert.strictEqual(resumeTimeFrom('3pm (Europe/Madrid)', now)?.toISOString(), '2026-11-26T14:01:00.000Z');
+    assert.strictEqual(resumeTimeFrom('15:00 (UTC)', now)?.toISOString(), '2026-11-26T15:01:00.000Z');
+    assert.strictEqual(resumeTimeFrom('9am (Europe/Madrid)', now)?.toISOString(), '2026-11-27T08:01:00.000Z', 'already past today: tomorrow');
+    assert.strictEqual(resumeTimeFrom('12am (UTC)', now)?.toISOString(), '2026-11-27T00:01:00.000Z');
+  });
+  it('relative times, and what cannot be told', () => {
+    assert.strictEqual(resumeTimeFrom('2 hours', now)?.toISOString(), '2026-11-26T12:01:00.000Z');
+    assert.strictEqual(resumeTimeFrom('in 30 minutes', now)?.toISOString(), '2026-11-26T10:31:00.000Z');
+    for (const bad of ['nope', '25:00', '', null, '3pm (Mars/Olympus)']) assert.strictEqual(resumeTimeFrom(bad as string, now), null, String(bad));
+  });
+});
+
+describe('«Reanudar al restablecerse» (issue #3 P4)', () => {
+  it('schedules from the screen’s reset, keeps the reason while waiting, resumes the same agent when due', async () => {
+    const { o, hc, runId, main } = await setup();
+    hc.terminalStates.set(main.address, { state: 'live', status: 'idle', turn: 3, name: 'gru' });
+    hc.terminalScreens.set(main.address, "You've hit your usage limit. Try again in 2 hours.\n> ");
+    await o.checkStuckAgents();
+    assert.strictEqual(o.runRepo.get(runId)!.state, 'waiting');
+
+    const before = Date.now();
+    const scheduled = await o.scheduleResume(runId, 'gru');
+    const at = new Date(scheduled.resume_at!).getTime();
+    assert.ok(at > before + 2 * 3_600_000 - 5_000 && at < before + 2 * 3_600_000 + 120_000, 'about 2 h from now');
+    assert.strictEqual(scheduled.resume_agent, 'gru');
+    assert.match(String(scheduled.failure_reason), /^gru: presupuesto agotado.*Se reanudará a las \d\d:\d\d\.$/);
+    // Neither sweep rewrites it while it waits.
+    await o.checkStuckAgents();
+    await o.checkAgentWaiting();
+    assert.match(String(o.runRepo.get(runId)!.failure_reason), /Se reanudará a las/);
+
+    // Not yet due: nothing. Due: the same agent is told to go on and the run runs again.
+    assert.deepStrictEqual(await o.runScheduledResumes(new Date(at - 60_000)), []);
+    assert.deepStrictEqual(await o.runScheduledResumes(new Date(at + 1_000)), [runId]);
+    const run = o.runRepo.get(runId)!;
+    assert.strictEqual(run.state, 'running');
+    assert.strictEqual(run.resume_at, undefined);
+    assert.match(hc.sent.at(-1)!.text, /presupuesto se ha restablecido/);
+    assert.strictEqual(hc.sent.at(-1)!.address, main.address);
+  });
+
+  it('refuses without a known time or for a run that is not waiting; an explicit time works', async () => {
+    const { o, runId } = await setup();
+    await assert.rejects(() => o.scheduleResume(runId, 'gru'), /Only a waiting run/);
+    o.runRepo.update(runId, { state: 'waiting' });
+    await assert.rejects(() => o.scheduleResume(runId, 'gru'), /not waiting for its budget/);
+    await assert.rejects(() => o.scheduleResume(runId, 'gru', 'not a date'), /Invalid time/);
+    await assert.rejects(() => o.scheduleResume(runId, 'gru', new Date(Date.now() - 1000).toISOString()), /next 7 days/);
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    assert.strictEqual((await o.scheduleResume(runId, 'gru', at)).resume_at, at);
+  });
+
+  it('a due resume whose agent is gone says so, to relaunch it', async () => {
+    const { o, hc, runId, main } = await setup();
+    o.runRepo.update(runId, { state: 'waiting' });
+    await o.scheduleResume(runId, 'gru', new Date(Date.now() + 60_000).toISOString());
+    hc.terminalStates.set(main.address, { state: 'finished', name: 'gru', exit_code: 1 });
+    await o.runScheduledResumes(new Date(Date.now() + 120_000));
+    const run = o.runRepo.get(runId)!;
+    assert.strictEqual(run.state, 'waiting');
+    assert.match(String(run.failure_reason), /^gru: no se pudo reanudar, el agente ya no está\. Relánzalo con resumen\./);
   });
 });

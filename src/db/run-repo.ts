@@ -87,7 +87,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
-        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, cost_usd = ?, cleanup_pending = ?,
+        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, resume_at = ?, resume_agent = ?, cost_usd = ?, cleanup_pending = ?,
         verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?, repo_states = ?,
         active_ms = ?, last_active_at = ?,
         started_at = ?, finished_at = ?, updated_at = ?, created_at = ?
@@ -103,6 +103,8 @@ export class RunRepository {
       merged.hc_terminal || null,
       merged.agent_override || null,
       merged.model_override || null,
+      merged.resume_at || null,
+      merged.resume_agent || null,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
       merged.verify_failures || 0,
@@ -155,7 +157,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
-        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, cost_usd = ?, cleanup_pending = ?,
+        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, resume_at = ?, resume_agent = ?, cost_usd = ?, cleanup_pending = ?,
         verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?, repo_states = ?,
         active_ms = ?, last_active_at = ?,
         started_at = ?, finished_at = ?, updated_at = ?
@@ -171,6 +173,8 @@ export class RunRepository {
       merged.hc_terminal || null,
       merged.agent_override || null,
       merged.model_override || null,
+      merged.resume_at || null,
+      merged.resume_agent || null,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
       merged.verify_failures || 0,
@@ -211,6 +215,8 @@ export class RunRepository {
       hc_terminal: row.hc_terminal ? String(row.hc_terminal) : undefined,
       agent_override: row.agent_override ? String(row.agent_override) : undefined,
       model_override: row.model_override ? String(row.model_override) : undefined,
+      resume_at: row.resume_at ? String(row.resume_at) : undefined,
+      resume_agent: row.resume_agent ? String(row.resume_agent) : undefined,
       cost_usd: Number(row.cost_usd),
       cleanup_pending: Boolean(row.cleanup_pending),
       verify_failures: Number(row.verify_failures || 0),

@@ -223,6 +223,9 @@ export interface Run {
    */
   agent_override?: string | null;
   model_override?: string | null;
+  /** Issue #3 P4: when to resume an agent whose budget ran out (ISO), and which one. */
+  resume_at?: string | null;
+  resume_agent?: string | null;
   cost_usd: number;
   cleanup_pending?: boolean;
   /** P4: consecutive verification failures; at the limit the run goes to `blocked`. */

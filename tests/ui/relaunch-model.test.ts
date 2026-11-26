@@ -45,8 +45,13 @@ describe('relaunch dialog helpers (issue #3)', () => {
 describe('stuck agent in the run’s reason (issue #3 P3)', () => {
   it('names the agent and the dialog’s reason; anything else is not a stuck agent', async () => {
     const m: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
-    assert.deepStrictEqual(m.stuckAgentOf('gru: contexto lleno (126K de 131K), la compactación…'), { name: 'gru', reason: 'contexto' });
-    assert.deepStrictEqual(m.stuckAgentOf('kevin: presupuesto agotado. Relánzalo…'), { name: 'kevin', reason: 'presupuesto' });
+    assert.deepStrictEqual(m.stuckAgentOf('gru: contexto lleno (126K de 131K), la compactación…'), { name: 'gru', reason: 'contexto', resets: null, scheduled: false });
+    assert.deepStrictEqual(m.stuckAgentOf('kevin: presupuesto agotado. Relánzalo…'), { name: 'kevin', reason: 'presupuesto', resets: null, scheduled: false });
+    // P4: the reset time, and whether the resume is already set.
+    assert.deepStrictEqual(m.stuckAgentOf('gru: presupuesto agotado (se restablece a las 3pm (Europe/Madrid)). Relánzalo…'), { name: 'gru', reason: 'presupuesto', resets: '3pm', scheduled: false });
+    assert.strictEqual(m.stuckAgentOf('gru: presupuesto agotado (se restablece a las 3pm). Se reanudará a las 15:01.').scheduled, true);
+    assert.strictEqual(m.stuckAgentOf('gru: presupuesto agotado (se restablece a las 2 hours). Relánzalo…').resets, '2 hours');
+    assert.strictEqual(m.resumePath('run 1', 'gru'), '/runs/run%201/agents/gru/resume');
     assert.strictEqual(m.stuckAgentOf('Esperando respuesta: gru'), null);
     assert.strictEqual(m.stuckAgentOf(null), null);
   });
