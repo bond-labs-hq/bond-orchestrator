@@ -581,6 +581,39 @@ describe('supi suggestions config injected per run (W-P4)', () => {
   });
 });
 
+describe('LOOP P1: «Modo loop» through the API', () => {
+  it('POST /tickets takes loop on a hub (400 on a single repo); GET/PUT /settings/loop; loop is pinned while a run is active', async () => {
+    const h = makeHarness();
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      assert.deepStrictEqual((await req('/api/v1/settings/loop')).body, { max_iterations: 10, stall_iterations: 3 });
+      assert.strictEqual((await req('/api/v1/settings/loop', { method: 'PUT', body: { max_iterations: 0 } })).status, 400);
+      assert.deepStrictEqual((await req('/api/v1/settings/loop', { method: 'PUT', body: { max_iterations: 15 } })).body, { max_iterations: 15, stall_iterations: 3 });
+
+      const hub = await req('/api/v1/tickets', { method: 'POST', body: { title: 'h', hub_url: 'https://github.com/o/hub.git', target_branch: 'feat/x', loop: { enabled: true } } });
+      assert.strictEqual(hub.status, 201, JSON.stringify(hub.body));
+      assert.deepStrictEqual(hub.body.loop, { enabled: true, max_iterations: 15 });
+      const single = await req('/api/v1/tickets', { method: 'POST', body: { title: 's', repo_url: 'https://github.com/o/r.git', loop: { enabled: true } } });
+      assert.strictEqual(single.status, 400);
+      assert.match(String(single.body.error), /tickets de hub/);
+
+      const run = h.orchestrator.runRepo.create(hub.body.id);
+      h.orchestrator.runRepo.update(run.id, { state: 'running' });
+      const patched = await req(`/api/v1/tickets/${hub.body.id}`, { method: 'PATCH', body: { loop: { enabled: false } } });
+      assert.strictEqual(patched.status, 409, `pinned while ${run.id} is active`);
+      // A finished run still holds its container (active); a failed one frees the ticket.
+      h.orchestrator.runRepo.update(run.id, { state: 'failed' });
+      const free = await req(`/api/v1/tickets/${hub.body.id}`, { method: 'PATCH', body: { loop: { enabled: true, max_iterations: null } } });
+      assert.strictEqual(free.status, 200, JSON.stringify(free.body));
+      assert.deepStrictEqual(free.body.loop, { enabled: true, max_iterations: null });
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('pi compaction tuned per run (bond#92)', () => {
   it('sends the small-window overrides (never the models.json keys) to the run’s settings.json, honoring home', async () => {
     const h = makeHarness();

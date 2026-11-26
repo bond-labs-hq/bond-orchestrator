@@ -138,7 +138,18 @@ export default class BondBoard extends View {
         base: InputState.new({ placeholder: "rama base (opcional: main)" }),
         budget: InputState.new({ value: "2" }),
         timeout: InputState.new({ value: "0", placeholder: "0 = sin timeout" }),
+        loopMax: InputState.new({ value: "10", placeholder: "iteraciones" }),
       };
+      // LOOP P1: «Modo loop» (hub only): off; iterations from Ajustes, or «sin límite».
+      this.loop = false;
+      this.loopUnlimited = false;
+      cx.spawn(async (cx) => {
+        try {
+          const d = await api("/settings/loop");
+          if (Number.isInteger(d?.max_iterations)) this.fields.loopMax.set_value(String(d.max_iterations));
+        } catch {}
+        cx.notify();
+      });
       // Plan bond-app-nuevo-ticket (P2): la issue se busca, no se pega (D2/D4). Jira hasta P3.
       this.issueProvider = "github";
       this.pickedIssue = null;
@@ -455,6 +466,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedPr ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
+          loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         })
       : validateNewTicket({
           title: v("title"), issue: v("issue"), mode: this.mode, repo: repoUrl, repos: reposText, hub: v("hub"),
@@ -466,6 +478,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
+          loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         });
     this.errors = check.errors;
     this.error = null;
@@ -1378,6 +1391,34 @@ export default class BondBoard extends View {
         .child("El contenedor del run va privilegiado: un agente podría tomar este equipo (en Windows y Mac, la VM de Docker Desktop). La imagen necesita el grupo «Docker en el run».")));
   }
 
+  /** LOOP P1: the loop is for hub tickets only (v1, decision D7). */
+  loopAvailable() {
+    return this.createKind === "pr" ? Boolean(this.pickedPr?.is_hub || this.pickedPrHub) : this.mode === "hub" || this.mode === "list";
+  }
+
+  /** LOOP P1 (issue #2): «Modo loop» with its iterations, or «sin límite». */
+  loopRow(error) {
+    const t = theme();
+    const box = (id, on, label, action) => h_flex().id(id).gap(7).items_center().px(2).py(3).cursor_pointer()
+      .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)
+      .on_click((_e, cx) => { action(); cx.notify(); })
+      .child(div().w(13).h(13).rounded(3).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : t.input)
+        .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
+      .child(label);
+    return v_flex().gap(2)
+      .child(box("ticket-loop", this.loop, "Modo loop: gru supervisa al equipo y ejecuta el plan solo", () => { this.loop = !this.loop; }))
+      .when(this.loop, (el) => el
+        .child(h_flex().pl(22).gap(10).items_center()
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).font_family(UI.fontSans).child("Iteraciones"))
+          .when(!this.loopUnlimited, (row) => row.child(div().w(70).child(Input.new(this.fields.loopMax).h(26).px(8).rounded(UI.radius).border_1()
+            .border_color(error ? t.blocked : t.input).bg(t.background).text_size(12))))
+          .child(box("ticket-loop-unlimited", this.loopUnlimited, "sin límite", () => { this.loopUnlimited = !this.loopUnlimited; })))
+        .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(error ? t.blocked : t.dim)
+          .child(error || (this.loopUnlimited
+            ? "Sin límite de iteraciones: lo paran el plan terminado, el timeout del ticket o un atasco."
+            : "Cada iteración es una vuelta de revisión de gru. El bucle arranca con «Iniciar loop» en el run, con el plan listo."))));
+  }
+
   /** P4: asks the orchestrator whether the repo carries a devcontainer; pre-ticks Docker. */
   checkDevcontainer(cx) {
     const m = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(this.fields.repo.value() ?? "").trim());
@@ -2010,11 +2051,13 @@ export default class BondBoard extends View {
         : Input.new(this.fields.model).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12.5), e.model));
     }
     const summary = [`bondificar ${this.bondify ? "sí" : "no"}`, `Docker ${this.docker ? "sí" : "no"}`, timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
+    if (this.loop && this.loopAvailable()) summary.push(`loop ${this.loopUnlimited ? "sin límite" : `${String(this.fields.loopMax.value() ?? "").trim()} it.`}`);
     rows.push(h_flex().id("opts-toggle").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.optionsOpen = !this.optionsOpen; cx.notify(); })
       .child(div().text_size(12).text_color(t.muted).child(this.optionsOpen ? "▾ Opciones" : "▸ Opciones"))
       .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
     if (this.optionsOpen) {
       const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow())
+        .when(this.loopAvailable(), (el) => el.child(this.loopRow(e.loop)))
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
           .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field("Tope USD", Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))
@@ -2022,7 +2065,7 @@ export default class BondBoard extends View {
           .children(TEAM_ENGINES.map((en) => this.choice(`engine-${en.id}`, en.label, this.team_engine === en.id, () => { this.team_engine = en.id; }))), null)));
       rows.push(box);
     }
-    return this.createBlock(3, "Quién", null, rows, e.agent || (!this.optionsOpen ? e.timeout || e.budget : null));
+    return this.createBlock(3, "Quién", null, rows, e.agent || (!this.optionsOpen ? e.timeout || e.budget || e.loop : null));
   }
 
   createSummary() {

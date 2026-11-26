@@ -16,6 +16,9 @@ import {
   type AzureDevOpsCredentialSummary,
   type JiraCredential,
   type JiraCredentialSummary,
+  LOOP_DEFAULT_MAX_ITERATIONS,
+  LOOP_DEFAULT_STALL_ITERATIONS,
+  LOOP_MAX_ITERATIONS_LIMIT,
 } from '../types.ts';
 import { APT_PACKAGE_RE, DEFAULT_TOOLS, TOOL_IDS } from '../runner/tool-catalog.ts';
 
@@ -419,6 +422,33 @@ export class SettingsRepository {
   // --- W-P1: setup state (wizard) -----------------------------------------------------
   // A small key/value store of the orchestrator's own configuration state. Only the
   // selection and the setup_done flag live here; credentials stay in their own tables.
+
+  /** LOOP P1 (issue #2): the loop defaults of Ajustes (a new ticket's iterations; stall rounds). */
+  getLoopDefaults(): { max_iterations: number; stall_iterations: number } {
+    const num = (key: string, fallback: number) => {
+      const v = Number(this.getSetting(key));
+      return Number.isInteger(v) && v >= 1 && v <= LOOP_MAX_ITERATIONS_LIMIT ? v : fallback;
+    };
+    return {
+      max_iterations: num('loop_default_max_iterations', LOOP_DEFAULT_MAX_ITERATIONS),
+      stall_iterations: num('loop_stall_iterations', LOOP_DEFAULT_STALL_ITERATIONS),
+    };
+  }
+
+  saveLoopDefaults(input: { max_iterations?: unknown; stall_iterations?: unknown }): { max_iterations: number; stall_iterations: number } {
+    const check = (name: string, v: unknown) => {
+      if (v === undefined) return undefined;
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > LOOP_MAX_ITERATIONS_LIMIT) {
+        throw new Error(`Field '${name}' must be an integer from 1 to ${LOOP_MAX_ITERATIONS_LIMIT}`);
+      }
+      return v;
+    };
+    const max = check('max_iterations', input.max_iterations);
+    const stall = check('stall_iterations', input.stall_iterations);
+    if (max !== undefined) this.setSetting('loop_default_max_iterations', String(max));
+    if (stall !== undefined) this.setSetting('loop_stall_iterations', String(stall));
+    return this.getLoopDefaults();
+  }
 
   getSetting(key: string): string | null {
     const row = this.db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as

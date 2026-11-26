@@ -76,6 +76,21 @@ export interface TicketRepo {
  */
 export type TicketMode = 'single' | 'hub';
 
+/**
+ * LOOP P1 (issue #2): the ticket's autonomous mode. When enabled, gru supervises the team and
+ * the plan runs on its own (the engine is P3). `max_iterations`: gru's review rounds before the
+ * loop stops; null = no limit (the ticket's timeout and the stall check still stop it).
+ */
+export interface TicketLoop {
+  enabled: boolean;
+  max_iterations: number | null;
+}
+
+/** LOOP defaults (Ajustes): iterations of a new ticket's loop, and rounds without progress = stall. */
+export const LOOP_DEFAULT_MAX_ITERATIONS = 10;
+export const LOOP_DEFAULT_STALL_ITERATIONS = 3;
+export const LOOP_MAX_ITERATIONS_LIMIT = 1000;
+
 export interface Ticket {
   id: string;
   title: string;
@@ -114,6 +129,8 @@ export interface Ticket {
   bondify: boolean;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
   docker?: boolean;
+  /** LOOP P1: the autonomous mode (hub tickets only, v1); disabled by default. */
+  loop?: TicketLoop;
   /** P9: engine for bond team inside run container: 'hc' (default, native panes) or 'herdr' (TUI mode). */
   team_engine?: 'hc' | 'herdr';
   status: RunState;
@@ -152,6 +169,11 @@ export interface CreateTicketInput {
   bondify?: boolean;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
   docker?: boolean;
+  /**
+   * LOOP P1: `{ enabled, max_iterations? }`; without max_iterations the default from Ajustes,
+   * null = no limit. Hub tickets only (v1, decision D7).
+   */
+  loop?: { enabled?: boolean; max_iterations?: number | null };
   /** P9: engine for bond team inside run container: 'hc' (default) or 'herdr'. */
   team_engine?: 'hc' | 'herdr';
 }

@@ -286,6 +286,11 @@ export default class BondSettings extends View {
     this.setup = null; // W-P2 «Configuración»: el agregado de GET /setup
     this.conn = null; // «Orquestador»: { state, detail } de diagnose()
     this.connBusy = null; // "reconnect" | "restart" | "start" mientras dura la acción
+    // LOOP P1 (issue #2): the loop defaults (GET/PUT /settings/loop).
+    this.loopMax = InputState.new({ value: "10", placeholder: "10" });
+    this.loopStall = InputState.new({ value: "3", placeholder: "3" });
+    this.loopMsg = null;
+    this.loopLoaded = false;
     this.doctor = null; // GET /doctor: informe de doctor sin secretos
     this.doctorBusy = false;
     this.doctorError = null;
@@ -317,6 +322,19 @@ export default class BondSettings extends View {
     if (!this.doctorLoaded) {
       this.doctorLoaded = true;
       this.loadDoctor(cx);
+    }
+    if (!this.loopLoaded) {
+      this.loopLoaded = true;
+      cx.spawn(async (cx) => {
+        try {
+          const d = await api("/settings/loop");
+          if (d) {
+            this.loopMax.set_value(String(d.max_iterations));
+            this.loopStall.set_value(String(d.stall_iterations));
+          }
+        } catch {}
+        cx.notify();
+      });
     }
     cx.spawn(async (cx) => {
       if (!this.connBusy) this.conn = await diagnose();
@@ -1279,6 +1297,7 @@ export default class BondSettings extends View {
         .child(row("Asistente", s ? (s.setup_done ? "terminado" : "sin terminar") : "—"))
         .child(row("Credenciales", "En el orquestador, 0600; llegan a cada run por stdin.")))
       .child(this.doctorBlock())
+      .child(this.loopBlock())
       .child(this.favoritesBlock())
       .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
         this.view = "wizard";
@@ -1286,6 +1305,39 @@ export default class BondSettings extends View {
         this.error = null;
         cx.notify();
       })));
+  }
+
+  /** LOOP P1 (issue #2): a new ticket's loop iterations and the rounds without progress that stop it. */
+  loopBlock() {
+    const t = theme();
+    const input = (state) => div().w(80).child(Input.new(state).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12));
+    const row = (label, control, hint) => h_flex().gap(10).items_center()
+      .child(div().w(150).flex_none().text_size(UI.text.small).text_color(t.muted).child(label))
+      .child(control)
+      .child(div().flex_1().min_w(0).text_size(UI.text.tiny).text_color(t.dim).child(hint));
+    return v_flex().id("loop-block").gap(8)
+      .child(div().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Modo loop"))
+      .child(row("Iteraciones", input(this.loopMax), "Por defecto en un ticket nuevo con «Modo loop» (cada ticket puede cambiarlo o quitar el límite)."))
+      .child(row("Atasco tras", input(this.loopStall), "Vueltas de gru sin avance que paran el bucle y piden a una persona."))
+      .child(h_flex().gap(10).items_center()
+        .child(this.button("loop-save", "Guardar", false, (cx) => this.saveLoop(cx)))
+        .when(Boolean(this.loopMsg), (el) => el.child(div().text_size(UI.text.small).text_color(this.loopMsg?.error ? t.blocked : t.dim).child(this.loopMsg?.text ?? ""))));
+  }
+
+  saveLoop(cx) {
+    const num = (st) => Number(String(st.value() ?? "").trim());
+    const body = { max_iterations: num(this.loopMax), stall_iterations: num(this.loopStall) };
+    cx.spawn(async (cx) => {
+      try {
+        const d = await api("/settings/loop", { method: "PUT", body });
+        this.loopMax.set_value(String(d.max_iterations));
+        this.loopStall.set_value(String(d.stall_iterations));
+        this.loopMsg = { text: "Guardado" };
+      } catch (e) {
+        this.loopMsg = { text: String(e?.message ?? e), error: true };
+      }
+      cx.notify();
+    });
   }
 
   doctorBlock() {

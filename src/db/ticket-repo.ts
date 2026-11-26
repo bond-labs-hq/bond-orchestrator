@@ -9,6 +9,9 @@ import {
   SUPPORTED_AGENTS,
   validateBranchName,
   validateVerifyCommands,
+  LOOP_DEFAULT_MAX_ITERATIONS,
+  LOOP_MAX_ITERATIONS_LIMIT,
+  type TicketLoop,
   type Ticket,
   type CreateTicketInput,
   type RunState,
@@ -250,6 +253,7 @@ export class TicketRepository {
     if (input.docker !== undefined && typeof input.docker !== 'boolean') {
       throw new Error("Field 'docker' must be a boolean");
     }
+    const loop = this.normalizeLoop(input.loop, Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
     if (layoutBases(layout).includes(targetBranch)) {
       throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
     }
@@ -260,8 +264,9 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, docker, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, docker,
+        loop_enabled, loop_max_iterations, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -289,12 +294,45 @@ export class TicketRepository {
       teamEngine,
       bondify ? 1 : 0,
       input.docker === true ? 1 : 0,
+      loop.enabled ? 1 : 0,
+      loop.max_iterations,
       status,
       now,
       now
     );
 
     return this.get(id)!;
+  }
+
+  /**
+   * LOOP P1: `{ enabled, max_iterations? }` → TicketLoop. Without max_iterations, the current
+   * one (an update) or Ajustes' default; null = no limit. Enabled only on hub tickets (v1, D7).
+   */
+  private normalizeLoop(raw: unknown, isHub: boolean, current?: TicketLoop): TicketLoop {
+    if (raw === undefined || raw === null) return current ?? { enabled: false, max_iterations: this.loopDefaultMax() };
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error("Field 'loop' must be an object { enabled, max_iterations? }");
+    const r = raw as { enabled?: unknown; max_iterations?: unknown };
+    if (r.enabled !== undefined && typeof r.enabled !== 'boolean') throw new Error("Field 'loop.enabled' must be a boolean");
+    const enabled = r.enabled === true;
+    if (enabled && !isHub) throw new Error('El modo loop solo está disponible en tickets de hub');
+    let max: number | null;
+    if (r.max_iterations === undefined) max = current ? current.max_iterations : this.loopDefaultMax();
+    else if (r.max_iterations === null) max = null;
+    else if (typeof r.max_iterations === 'number' && Number.isInteger(r.max_iterations) && r.max_iterations >= 1 && r.max_iterations <= LOOP_MAX_ITERATIONS_LIMIT) max = r.max_iterations;
+    else throw new Error(`Field 'loop.max_iterations' must be an integer from 1 to ${LOOP_MAX_ITERATIONS_LIMIT}, or null for no limit`);
+    return { enabled, max_iterations: max };
+  }
+
+  /** Ajustes' default iterations for a new loop (app_settings), or the built-in one. */
+  private loopDefaultMax(): number {
+    try {
+      const row = this.db.prepare("SELECT value FROM app_settings WHERE key = 'loop_default_max_iterations'").get() as { value?: string } | undefined;
+      const v = Number(row?.value);
+      if (Number.isInteger(v) && v >= 1 && v <= LOOP_MAX_ITERATIONS_LIMIT) return v;
+    } catch {
+      /* no settings table yet */
+    }
+    return LOOP_DEFAULT_MAX_ITERATIONS;
   }
 
   get(id: string): Ticket | null {
@@ -316,7 +354,7 @@ export class TicketRepository {
     stmt.run(status, now, id);
   }
 
-  update(id: string, updates: Partial<Ticket> & Partial<LayoutInput>): Ticket | null {
+  update(id: string, updates: Partial<Omit<Ticket, 'loop'>> & Partial<LayoutInput> & { loop?: CreateTicketInput['loop'] | TicketLoop }): Ticket | null {
     const existing = this.get(id);
     if (!existing) return null;
 
@@ -397,16 +435,22 @@ export class TicketRepository {
     if (updates.docker !== undefined && typeof updates.docker !== 'boolean') {
       throw new Error("Field 'docker' must be a boolean");
     }
+    const isHub = Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2;
+    // A ticket that stops being a hub loses its loop (v1: hub only); otherwise it keeps it.
+    const loop = updates.loop !== undefined
+      ? this.normalizeLoop(updates.loop, isHub, existing.loop)
+      : isHub ? (existing.loop ?? { enabled: false, max_iterations: LOOP_DEFAULT_MAX_ITERATIONS }) : { enabled: false, max_iterations: existing.loop?.max_iterations ?? null };
 
     // Preserve status: status is managed via run lifecycle, not arbitrary ticket patch
-    const merged = { ...existing, ...updates, status: existing.status, updated_at: new Date().toISOString() };
+    const merged = { ...existing, ...updates, loop, status: existing.status, updated_at: new Date().toISOString() };
     this.assertTeamAgents(layout, merged.agent, repoAgents);
     const stmt = this.db.prepare(`
       UPDATE tickets SET
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
         verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
-        issue_url = ?, story = ?, team_engine = ?, bondify = ?, docker = ?, status = ?, updated_at = ?
+        issue_url = ?, story = ?, team_engine = ?, bondify = ?, docker = ?,
+        loop_enabled = ?, loop_max_iterations = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
 
@@ -431,6 +475,8 @@ export class TicketRepository {
       merged.team_engine === 'herdr' ? 'herdr' : 'hc',
       merged.bondify ? 1 : 0,
       merged.docker ? 1 : 0,
+      loop.enabled ? 1 : 0,
+      loop.max_iterations,
       merged.status,
       merged.updated_at,
       id
@@ -476,6 +522,10 @@ export class TicketRepository {
       team_engine: (row.team_engine === 'hc' ? 'hc' : 'herdr') as 'hc' | 'herdr',
       bondify: row.bondify !== null && row.bondify !== undefined ? Number(row.bondify) !== 0 : true,
       docker: Number(row.docker ?? 0) !== 0,
+      loop: {
+        enabled: Number(row.loop_enabled ?? 0) !== 0,
+        max_iterations: row.loop_max_iterations === null || row.loop_max_iterations === undefined ? null : Number(row.loop_max_iterations),
+      },
       status: row.status as RunState,
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),

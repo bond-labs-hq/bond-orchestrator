@@ -350,6 +350,9 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-list-errors',
         [['this.mode = "repo";', 'this.mode = "list";'], ['this.errors = {};', 'this.errors = { title: "Pon un título", repos: "Una lista lleva al menos dos repos" };']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub', [['this.mode = "repo";', 'this.mode = "hub";']]],
+      // LOOP P1: «Modo loop» in the options of a hub ticket, ticked, and «sin límite».
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub-loop', [['this.mode = "repo";', 'this.mode = "hub";'], ['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.loop = false;', 'this.loop = true;']]],
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub-loop-unlimited', [['this.mode = "repo";', 'this.mode = "hub";'], ['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.loop = false;', 'this.loop = true;'], ['this.loopUnlimited = false;', 'this.loopUnlimited = true;']]],
       ['bond-board', { view: 'pick', overlay: 'o1', field: 'repo', options: ['org/api', 'org/app'], current: 'org/api' }, 'pick', []],
       ['bond-board', { view: 'pick', overlay: 'o1', field: 'agent', options: [], current: null }, 'pick-empty', []],
       ['bond-board', {}, 'board-filtered',

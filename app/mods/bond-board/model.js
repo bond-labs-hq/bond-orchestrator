@@ -593,6 +593,21 @@ export function validateNewTicket(form) {
     }
   }
 
+  // LOOP P1 (issue #2): «Modo loop», hub tickets only (v1, D7). Iterations 1-1000, or
+  // «sin límite» (null). Not sent at all when off: the API keeps it disabled.
+  if (f.loop) {
+    const isHub = mode === "hub" || mode === "list" || Boolean(f.is_hub) || Boolean(f.hub_url);
+    if (!isHub) {
+      errors.loop = "El modo loop solo está disponible en tickets de hub";
+    } else if (f.loop_unlimited) {
+      body.loop = { enabled: true, max_iterations: null };
+    } else {
+      const n = Number(String(f.loop_max ?? "").trim());
+      if (!Number.isInteger(n) || n < 1 || n > 1000) errors.loop = "Iteraciones: un entero de 1 a 1000, o «sin límite»";
+      else body.loop = { enabled: true, max_iterations: n };
+    }
+  }
+
   return { ok: Object.keys(errors).length === 0, errors, body };
 }
 

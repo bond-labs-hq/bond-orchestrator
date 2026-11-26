@@ -461,7 +461,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const body = await readJson();
           // P4 review M1: the delivery pushes to the ticket's repo and branch; they cannot
           // change under a run that cloned the old ones.
-          const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base', 'repo_agents'].filter((k) => body[k] !== undefined);
+          const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base', 'repo_agents', 'loop'].filter((k) => body[k] !== undefined);
           const active = orchestrator.runRepo.listActive().find((r) => r.ticket_id === ticketId);
           if (pinned.length > 0 && active) {
             throw new ConflictError(`Cannot change ${pinned.join(', ')} while run '${active.id}' is active`);
@@ -1132,6 +1132,23 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       // W-P1 (wizard): aggregated setup state. GET says what is missing; PUT stores the
       // agent selection and setup_done (only via an explicit write). No credentials here:
       // the aggregate only says whether each piece is configured (D13 summaries).
+      // LOOP P1 (issue #2): the loop defaults of Ajustes (a new ticket's iterations; stall rounds).
+      if (pathname === '/api/v1/settings/loop') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.settingsRepo.getLoopDefaults());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson(4 * 1024);
+          try {
+            sendJson(200, orchestrator.settingsRepo.saveLoopDefaults(body));
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
+          }
+          return;
+        }
+      }
+
       if (pathname === '/api/v1/setup') {
         if (method === 'GET') {
           sendJson(200, await orchestrator.getSetupState());

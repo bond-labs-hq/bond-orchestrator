@@ -57,6 +57,8 @@ export function initDatabase(dbPath: string): DatabaseSync {
       team_engine TEXT DEFAULT 'hc',
       bondify INTEGER NOT NULL DEFAULT 1,
       docker INTEGER NOT NULL DEFAULT 0,
+      loop_enabled INTEGER NOT NULL DEFAULT 0,
+      loop_max_iterations INTEGER,
       status TEXT NOT NULL DEFAULT 'ready',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -217,6 +219,13 @@ export function initDatabase(dbPath: string): DatabaseSync {
   // Plan bond-app-ajustes-imagen P4: «Docker en el run» (privileged container + dockerd); off.
   if (!ticketCols.some((c) => c.name === 'docker')) {
     db.exec('ALTER TABLE tickets ADD COLUMN docker INTEGER NOT NULL DEFAULT 0;');
+  }
+  // LOOP P1 (issue #2): the ticket's autonomous mode; off. NULL iterations = no limit.
+  if (!ticketCols.some((c) => c.name === 'loop_enabled')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN loop_enabled INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!ticketCols.some((c) => c.name === 'loop_max_iterations')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN loop_max_iterations INTEGER;');
   }
 
   // Plan bond-app-azure-jira P2: Jira Cloud credential table for pre-existing databases
