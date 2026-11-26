@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.2 — 2026-11-26
+
+### Correcciones
+
+- `bond-app doctor` y «Estado de la instalación» (Ajustes → Avanzado) ya no dan `mod:bond-titlebar` como desactualizado justo después de instalar: comparaban el `version.js` generado (con la versión real) con el de ejemplo del paquete.
+
 ## v0.2.1 — 2026-11-26
 
 ### Correcciones
