@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.2.1 — 2026-11-26
+
+### Correcciones
+
+- **`npx @jmanuelcorral/bond-app setup` deja bond-app instalado de verdad.** Hasta ahora, en una máquina limpia el instalador quedaba con bond-app 0.1.6 en el PATH (sin `doctor`, `service`, `update` ni `uninstall`): bond 1.16.8 traía su propio comando `bond-app` con una bond-app 0.1.x dentro, y el instalador, ejecutado con `npx`, se daba por instalado al ver la copia temporal de npx. Ahora:
+  - comprueba bond-app en la instalación global de npm (`npm ls -g`), no en el PATH;
+  - exige bond 1.16.9, que ya no trae el comando `bond-app`, y lo pone al día antes que bond-app;
+  - `bond-app update` actualiza también bond primero: antes npm se negaba a instalar bond-app encima del comando de bond (`EEXIST`).
+- **`bond-app doctor` distingue herdr-app sin librerías del sistema:** «installed but cannot start: missing system library libxcb.so.1», con los paquetes que faltan (Debian/Ubuntu `libxcb1 libxkbcommon0`, Arch `libxcb libxkbcommon`). Antes decía «not found».
+- Sin el aviso «SQLite is an experimental feature» de Node 22 al ejecutar `bond-app`.
+- La imagen del runner instala bond 1.16.9 (`runner/versions.env`): reconstrúyela desde el asistente o Ajustes → Imagen.
+
+Verificado en contenedores limpios de Debian (node:22, con bond 1.16.8 previo) y Arch (Node 26, máquina nueva): setup instala bond y bond-app globales, `bond-app doctor` funciona y la segunda ejecución no cambia nada.
+
 ## v0.2.0 — 2026-11-25
 
 ### Novedades
