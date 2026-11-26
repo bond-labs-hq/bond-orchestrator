@@ -41,3 +41,13 @@ describe('relaunch dialog helpers (issue #3)', () => {
     assert.deepStrictEqual(closedNotShown(closed, []).map((c: { name: string }) => c.name), ['gru']);
   });
 });
+
+describe('stuck agent in the run’s reason (issue #3 P3)', () => {
+  it('names the agent and the dialog’s reason; anything else is not a stuck agent', async () => {
+    const m: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
+    assert.deepStrictEqual(m.stuckAgentOf('gru: contexto lleno (126K de 131K), la compactación…'), { name: 'gru', reason: 'contexto' });
+    assert.deepStrictEqual(m.stuckAgentOf('kevin: presupuesto agotado. Relánzalo…'), { name: 'kevin', reason: 'presupuesto' });
+    assert.strictEqual(m.stuckAgentOf('Esperando respuesta: gru'), null);
+    assert.strictEqual(m.stuckAgentOf(null), null);
+  });
+});

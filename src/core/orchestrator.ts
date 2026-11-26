@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
+import { promptArgs, unattendedFlags } from './agent-flags.ts';
+import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
+import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
 import path from 'node:path';
@@ -248,6 +251,10 @@ export class Orchestrator {
   public azure: AzureDevOpsClient = new AzureDevOpsClient();
 
   private reconcileTimer: NodeJS.Timeout | null = null;
+  /** Issue #3 P3: the stuck-agent sweep, and what it found per run (its waiting reason). */
+  private stuckTimer: NodeJS.Timeout | null = null;
+  private stuckByRun = new Map<string, { name: string; kind: StuckKind; reason: string }>();
+  private checkingStuck = false;
   private inFlightTerminations = new Set<string>();
   private startingRuns = new Set<string>();
   private isReconciling = false;
@@ -379,6 +386,11 @@ export class Orchestrator {
         });
       }, this.config.reconcileIntervalMs);
     }
+    if (this.config.stuckCheckIntervalMs > 0) {
+      this.stuckTimer = setInterval(() => {
+        this.checkStuckAgents().catch(() => {});
+      }, this.config.stuckCheckIntervalMs);
+    }
   }
 
   async stop(): Promise<void> {
@@ -386,6 +398,10 @@ export class Orchestrator {
     if (this.reconcileTimer) {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
+    }
+    if (this.stuckTimer) {
+      clearInterval(this.stuckTimer);
+      this.stuckTimer = null;
     }
     await this.agyLoginManager.cancel();
     await this.claudeLoginManager.cancel();
@@ -1612,21 +1628,8 @@ export class Orchestrator {
               if (anyWorking) {
                 isBlocked = false;
               } else if (agents.length > 0) {
-                const isWaiting = (a: { agent_status?: string; completion_seq?: number; question?: unknown }) => {
-                  if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
-                  if (a.question) return true;
-                  const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
-                  return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
-                };
-                const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-                  if (a.name === 'gru' || a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
-                    return true;
-                  }
-                  const cleanCwd = a.cwd?.replace(/\/+$/, '');
-                  if (cleanCwd === '/workspace/hub') return true;
-                  if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent' || a.name === 'gru')) return true;
-                  return false;
-                };
+                const isWaiting = isHerdrAgentWaiting;
+                const isLeader = isLeaderHerdrAgent;
                 const waiting = agents.filter(isWaiting);
                 const leader = agents.find(isLeader);
                 const leaderWaiting = Boolean(leader && isWaiting(leader));
@@ -1660,19 +1663,8 @@ export class Orchestrator {
             if (anyWorking) {
               isBlocked = false;
             } else if (live.length > 0) {
-              const isWaiting = (t: { status: string | null; turn?: number }) => {
-                if (t.status === 'blocked' || t.status === 'waiting') return true;
-                return (t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0;
-              };
-              const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
-                if (t.name === 'gru' || t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
-                  return true;
-                }
-                const cleanCwd = t.cwd?.replace(/\/+$/, '');
-                if (cleanCwd === '/workspace/hub') return true;
-                if (t.address?.endsWith('/t1')) return true;
-                return false;
-              };
+              const isWaiting = isTerminalWaiting;
+              const isLeader = isLeaderTerminal;
               const waiting = live.filter(isWaiting);
               const leader = live.find(isLeader);
               const leaderWaiting = Boolean(leader && isWaiting(leader));
@@ -1710,7 +1702,7 @@ export class Orchestrator {
               } catch {}
             }
             if (!notSignedInBlocked) {
-              const isWaiting = t.status === 'blocked' || ((t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0);
+              const isWaiting = isTerminalWaiting(t);
               if (isWaiting) {
                 isBlocked = true;
                 waitingAgentName = ticket.agent || 'agente';
@@ -1736,7 +1728,8 @@ export class Orchestrator {
       }
 
       if (isBlocked) {
-        const reason = `Esperando respuesta: ${waitingAgentName}`;
+        // A stuck agent (issue #3 P3) has a more precise reason than «waiting for an answer».
+        const reason = this.stuckByRun.get(r.id)?.reason ?? `Esperando respuesta: ${waitingAgentName}`;
         if (latest.state === 'running') {
           if (this.setState(r.id, 'running', 'waiting', reason)) {
             this.ticketRepo.updateStatus(r.ticket_id, 'waiting');
@@ -1748,6 +1741,7 @@ export class Orchestrator {
         }
       } else if (latest.state === 'waiting') {
         // Every agent is working again (answered or resumed)
+        this.stuckByRun.delete(r.id);
         if (this.setState(r.id, 'waiting', 'running', null)) {
           this.ticketRepo.updateStatus(r.ticket_id, 'running');
           this.agentEvent(latest, 'agent.resumed', {});
@@ -1757,6 +1751,86 @@ export class Orchestrator {
     }
 
     return transitioned;
+  }
+
+  /**
+   * Issue #3 P3: find the run agents that are stuck (a full context with compaction no longer
+   * able to help, or an exhausted budget), never asking them anything: the screen and, for pi,
+   * the tail of its session file. A finding becomes the run's waiting reason
+   * («<name>: contexto lleno…»), on which the Agents panel offers «Relanzar con resumen». Only
+   * agents that are not working are looked at. Returns the runs whose reason it set.
+   */
+  async checkStuckAgents(): Promise<string[]> {
+    if (this.checkingStuck) return [];
+    this.checkingStuck = true;
+    const changed: string[] = [];
+    try {
+      for (const r of this.runRepo.listActive().filter((x) => x.state === 'running' || x.state === 'waiting')) {
+        if (!r.hc_machine || !r.container_name) continue;
+        if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id) || this.relaunching.has(r.id)) continue;
+        let found: { name: string; kind: StuckKind; reason: string } | null = null;
+        try {
+          const terms = (await this.hcClient.getMachineTerminals(r.hc_machine)).filter(
+            (t) => t.state === 'live' && t.status !== 'working' && Boolean(t.address) && /^[a-z][a-z0-9_-]{0,31}$/.test(String(t.name ?? ''))
+          );
+          for (const t of terms) {
+            const name = String(t.name);
+            let screen = '';
+            try {
+              screen = await this.hcClient.readTerminal(t.address!, 60);
+            } catch {
+              screen = '';
+            }
+            let finding = budgetExhaustedIn(screen);
+            if (!finding) {
+              let argv: string[] | undefined;
+              try {
+                argv = (await this.hcClient.getTerminal(t.address!)).argv;
+              } catch {
+                argv = undefined;
+              }
+              if (agentKindOfArgv(argv) === 'pi') {
+                const res = await this.dockerClient.exec(r.container_name, ['node', '-e', PI_SESSION_TAIL_SCRIPT, t.cwd || '/workspace/repo'], 'runner', 20_000);
+                let tail: Partial<PiSessionTail> | null = null;
+                try {
+                  tail = res.exitCode === 0 ? JSON.parse(res.stdout || '{}') : null;
+                } catch {
+                  tail = null;
+                }
+                finding = piContextStuck(tail);
+              }
+            }
+            if (finding) {
+              found = { name, kind: finding.kind, reason: stuckReason(name, finding) };
+              break;
+            }
+          }
+        } catch {
+          continue;
+        }
+        const previous = this.stuckByRun.get(r.id);
+        if (!found) {
+          this.stuckByRun.delete(r.id);
+          continue;
+        }
+        this.stuckByRun.set(r.id, found);
+        const latest = this.runRepo.get(r.id);
+        if (!latest) continue;
+        if (latest.state === 'running') {
+          if (this.setState(r.id, 'running', 'waiting', found.reason)) {
+            this.ticketRepo.updateStatus(r.ticket_id, 'waiting');
+            changed.push(r.id);
+          }
+        } else if (latest.state === 'waiting' && latest.failure_reason !== found.reason) {
+          this.runRepo.update(r.id, { failure_reason: found.reason });
+          changed.push(r.id);
+        }
+        if (previous?.reason !== found.reason) this.agentEvent(latest, 'agent.stuck', { agent: found.name, kind: found.kind, reason: found.reason });
+      }
+    } finally {
+      this.checkingStuck = false;
+    }
+    return changed;
   }
 
   /** A `verifying` run with no delivery in progress (e.g. after a restart): resume it. */
@@ -2286,6 +2360,7 @@ export class Orchestrator {
       );
       const address = await this.hcClient.startTerminal(t.machine, argv, t.cwd, name, labels);
 
+      this.stuckByRun.delete(runId);
       const isMain = name === 'gru' || t.run.hc_terminal === t.term.address;
       if (isMain) this.runRepo.update(runId, { hc_terminal: address, agent_override: toKind, model_override: runModel });
       this.agentEvent(t.run, 'agent.relaunched', { name, from: t.fromKind, to: toKind, model: runModel, reason, handoff: handoffPath, terminal: address });
@@ -2522,15 +2597,7 @@ export class Orchestrator {
           const machine = run.hc_machine || machineNameForRun(run.id);
           const terminals = await this.hcClient.getMachineTerminals(machine);
 
-          const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
-            if (t.name === 'gru' || t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
-              return true;
-            }
-            const cleanCwd = t.cwd?.replace(/\/+$/, '');
-            if (cleanCwd === '/workspace/hub') return true;
-            if (t.address?.endsWith('/t1')) return true;
-            return false;
-          };
+          const isLeader = isLeaderTerminal;
 
           const rows: TeamStatusRow[] = [];
           const leader = terminals.find(isLeader);
@@ -2602,15 +2669,7 @@ export class Orchestrator {
       }
 
       if (isHub) {
-        const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-          if (a.name === 'gru' || a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
-            return true;
-          }
-          const cleanCwd = a.cwd?.replace(/\/+$/, '');
-          if (cleanCwd === '/workspace/hub') return true;
-          if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent' || a.name === 'gru')) return true;
-          return false;
-        };
+        const isLeader = isLeaderHerdrAgent;
 
         let leaderAgent: any = null;
         if (agentRes && agentRes.exitCode === 0) {
@@ -3430,20 +3489,8 @@ export class Orchestrator {
         const machine = run.hc_machine || machineNameForRun(run.id);
         try {
           const terminals = await this.hcClient.getMachineTerminals(machine);
-          const isWaiting = (t: { state: string | null; status: string | null; turn?: number }) => {
-            if (t.state !== 'live') return false;
-            if (t.status === 'blocked' || t.status === 'waiting') return true;
-            return (t.status === 'idle' || t.status === 'done') && (t.turn ?? 0) > 0;
-          };
-          const isLeader = (t: { name?: string; cwd?: string; address?: string }) => {
-            if (t.name === 'gru' || t.name === 'hub leader' || t.name === 'hub-leader' || t.name === 'leader' || t.name === 'orquestador') {
-              return true;
-            }
-            const cleanCwd = t.cwd?.replace(/\/+$/, '');
-            if (cleanCwd === '/workspace/hub') return true;
-            if (t.address?.endsWith('/t1')) return true;
-            return false;
-          };
+          const isWaiting = (t: { state: string | null; status: string | null; turn?: number }) => t.state === 'live' && isTerminalWaiting(t);
+          const isLeader = isLeaderTerminal;
           const waitingList = terminals.filter(isWaiting);
           if (waitingList.length > 0) {
             const target = waitingList.find(isLeader) || waitingList[0];
@@ -3466,23 +3513,9 @@ export class Orchestrator {
               agent?: string;
               completion_seq?: number;
             }>;
-            const waitingList = agents.filter((a) => {
-              if (!a.pane_id) return false;
-              if (a.agent_status === 'blocked' || a.agent_status === 'waiting') return true;
-              if ((a as any).question) return true;
-              const seq = typeof a.completion_seq === 'number' ? a.completion_seq : Number(a.completion_seq || 0);
-              return (a.agent_status === 'idle' || a.agent_status === 'done') && seq > 0;
-            });
+            const waitingList = agents.filter((a) => Boolean(a.pane_id) && isHerdrAgentWaiting(a as Parameters<typeof isHerdrAgentWaiting>[0]));
             if (waitingList.length > 0) {
-              const isLeader = (a: { cwd?: string; pane_id?: string; name?: string }) => {
-                if (a.name === 'gru' || a.name === 'hub leader' || a.name === 'hub-leader' || a.name === 'leader' || a.name === 'orquestador') {
-                  return true;
-                }
-                const cleanCwd = a.cwd?.replace(/\/+$/, '');
-                if (cleanCwd === '/workspace/hub') return true;
-                if (a.pane_id === 'w1:p1' && (!a.name || a.name === 'pi' || a.name === 'agent' || a.name === 'gru')) return true;
-                return false;
-              };
+              const isLeader = isLeaderHerdrAgent;
 
               // M-4: deliver only to the single agent that is waiting (leader first if multiple)
               const target = waitingList.find(isLeader) || waitingList[0];
@@ -4369,23 +4402,11 @@ exit 1
     if (!isValidAgent(ticket.agent)) {
       throw new ValidationError(`Unsupported agent '${ticket.agent}'`);
     }
-    if (ticket.agent === 'agy') {
-      // `-i` takes the first message: without one (a ticket with no story nor prompt) agy
-      // prints its usage and exits 2, and the run died as container_error right at start.
-      return ['agy', '--dangerously-skip-permissions', ...(promptArgv.length ? ['-i', ...promptArgv] : [])];
-    }
-    if (ticket.agent === 'claude') {
-      // Unattended in the run's container, as agy (runs are `runner`, never root).
-      return ['claude', '--dangerously-skip-permissions', ...promptArgv];
-    }
-    if (ticket.agent === 'codex') {
-      // Interactive TUI with the ticket as its first message; the container is the sandbox.
-      // --dangerously-bypass-hook-trust: bond's agent-state hook would stop it at «Hooks need review».
-      return ['codex', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust', ...promptArgv];
-    }
-    if (ticket.agent === 'copilot') {
-      // `-i` starts the interactive session with a first message (as agy, only with one).
-      return ['copilot', '--yolo', ...(promptArgv.length ? ['-i', ...promptArgv] : [])];
+    if (ticket.agent !== 'pi') {
+      // Unattended in the run's container (LOOP P0: one table for every launch, agent-flags.ts).
+      // agy and copilot take the first message after `-i`, and only with one: a bare `-i`
+      // makes agy print its usage and exit 2.
+      return [ticket.agent, ...unattendedFlags(ticket.agent).before, ...promptArgs(ticket.agent, promptArgv)];
     }
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
@@ -4575,18 +4596,7 @@ exit 1
     const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     if (ticket.agent === 'pi' && model) argv.push('--model', model);
-    if (ticket.agent === 'agy') {
-      // `-i` only with a first message (see bareAgentCommand): agy exits 2 on a bare `-i`.
-      argv.push('--dangerously-skip-permissions');
-      if (promptArgv.length) argv.push('-i');
-    }
-    if (ticket.agent === 'claude') argv.push('--dangerously-skip-permissions');
-    if (ticket.agent === 'codex') argv.push('--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust');
-    if (ticket.agent === 'copilot') {
-      argv.push('--yolo');
-      if (promptArgv.length) argv.push('-i');
-    }
-    argv.push(...promptArgv);
+    argv.push(...unattendedFlags(ticket.agent).before, ...promptArgs(ticket.agent, promptArgv));
     return argv;
   }
 

@@ -37,6 +37,8 @@ export interface AppConfig {
   runnerLauncher: 'bond' | 'pi';
   /** P4 criterion 3: verification failures in a row before the run goes to `blocked`. */
   maxVerifyFailures: number;
+  /** Issue #3 P3: how often the stuck-agent check runs (full context, exhausted budget); 0 = off. */
+  stuckCheckIntervalMs: number;
   /** P4: time limit of each verify command. */
   verifyTimeoutMs: number;
   /**
@@ -154,6 +156,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     agentCommand: parseAgentCommand(process.env.BOND_APP_AGENT_COMMAND),
     runnerLauncher: process.env.RUNNER_LAUNCHER === 'pi' ? 'pi' : 'bond',
     maxVerifyFailures: Math.max(1, parseInt(process.env.BOND_APP_MAX_VERIFY_FAILURES || '3', 10) || 3),
+    stuckCheckIntervalMs: Math.max(0, parseInt(process.env.BOND_APP_STUCK_CHECK_MS || '60000', 10) || 0),
     verifyTimeoutMs: 10 * 60 * 1000,
     analysisCommand: parseAnalysisCommand(process.env.BOND_APP_ANALYSIS_COMMAND),
     analysisTimeoutMs: 5 * 60 * 1000,

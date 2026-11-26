@@ -1,0 +1,168 @@
+// Issue #3 P3: stuck agents (full context, exhausted budget) told from outside, and the sweep
+// that turns them into the run's waiting reason.
+import { describe, it, afterEach } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, stuckReason } from '../../src/core/stuck.ts';
+import { initDatabase } from '../../src/db/database.ts';
+import { TicketRepository } from '../../src/db/ticket-repo.ts';
+import { RunRepository } from '../../src/db/run-repo.ts';
+import { SettingsRepository } from '../../src/db/settings-repo.ts';
+import { EventRepository } from '../../src/db/event-repo.ts';
+import { EventBus } from '../../src/sse/event-bus.ts';
+import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
+import { Orchestrator } from '../../src/core/orchestrator.ts';
+import { loadConfig } from '../../src/config.ts';
+import { FakeHcClient } from '../helpers/fake-hc.ts';
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!();
+});
+
+describe('telling a stuck agent', () => {
+  it('reads an exhausted budget, and when it resets, from the bottom of the screen', () => {
+    const claude = 'some work\n\n  ⎿  Claude usage limit reached. Your limit will reset at 3pm (Europe/Madrid).\n\n> ';
+    assert.deepStrictEqual(budgetExhaustedIn(claude), { kind: 'budget', detail: 'se restablece a las 3pm (Europe/Madrid)' });
+    assert.strictEqual(budgetExhaustedIn("You've hit your usage limit. Try again in 2 hours.")?.detail, 'se restablece a las 2 hours');
+    assert.strictEqual(budgetExhaustedIn('Error: quota exceeded for this month')?.kind, 'budget');
+    assert.strictEqual(budgetExhaustedIn('all good, tests pass'), null);
+    // A limit mentioned long before the bottom (code it read) is not a verdict.
+    assert.strictEqual(budgetExhaustedIn(`handle usage limit errors\n${'line\n'.repeat(40)}> `), null);
+  });
+
+  it('a pi session is stuck when answers get cut by length with nothing written, or the context is ≥ 90 %', () => {
+    // NAV-4588: 667 tokens cut, then 1.
+    assert.deepStrictEqual(
+      piContextStuck({ lastContext: 126326, contextWindow: 131072, stops: [{ reason: 'toolUse', output: 119 }, { reason: 'length', output: 667 }, { reason: 'length', output: 1 }] }),
+      { kind: 'context', detail: '126K de 131K' }
+    );
+    assert.strictEqual(piContextStuck({ lastContext: 120000, contextWindow: 131072, stops: [{ reason: 'stop', output: 300 }] })?.kind, 'context');
+    assert.strictEqual(piContextStuck({ lastContext: 60000, contextWindow: 131072, stops: [{ reason: 'length', output: 8192 }, { reason: 'stop', output: 10 }] }), null);
+    assert.strictEqual(piContextStuck({}), null);
+    assert.strictEqual(piContextStuck(null), null);
+  });
+
+  it('writes a reason the panel can parse', () => {
+    assert.strictEqual(stuckReason('gru', { kind: 'context', detail: '126K de 131K' }), 'gru: contexto lleno (126K de 131K), la compactación no puede liberar sitio. Relánzalo con resumen.');
+    assert.match(stuckReason('kevin', { kind: 'budget', detail: null }), /^kevin: presupuesto agotado\. Relánzalo con resumen con otro agente\.$/);
+  });
+
+  it('the session-tail script reads the newest session and the model’s window, for real', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-stuck-'));
+    cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }));
+    const dir = path.join(home, '.pi', 'agent', 'sessions', '--workspace-repo--');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(home, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { lan: { models: [{ id: 'm', contextWindow: 131072 }] } } }));
+    const msg = (stopReason: string, input: number, cacheRead: number, output: number) =>
+      JSON.stringify({ type: 'message', message: { role: 'assistant', provider: 'lan', model: 'm', stopReason, usage: { input, cacheRead, output } } });
+    fs.writeFileSync(path.join(dir, 'a.jsonl'), [msg('toolUse', 100, 1000, 50), JSON.stringify({ type: 'message', message: { role: 'user' } }), msg('length', 221, 126105, 667), msg('length', 89, 126326, 1), 'garbage'].join('\n'));
+    const r = spawnSync('node', ['-e', PI_SESSION_TAIL_SCRIPT, '/workspace/repo'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.strictEqual(r.status, 0, r.stderr);
+    const tail = JSON.parse(r.stdout);
+    assert.strictEqual(tail.contextWindow, 131072);
+    assert.strictEqual(tail.lastContext, 126415);
+    assert.deepStrictEqual(tail.stops.map((s: { reason: string }) => s.reason), ['toolUse', 'length', 'length']);
+    assert.strictEqual(piContextStuck(tail)?.kind, 'context');
+    const none = spawnSync('node', ['-e', PI_SESSION_TAIL_SCRIPT, '/elsewhere'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    assert.strictEqual(none.stdout, '{}');
+  });
+});
+
+class StuckDocker extends DockerClient {
+  tail = '{}';
+  execCalls: string[][] = [];
+  override async createNetwork(runId: string) {
+    return `bond-net-${runId}`;
+  }
+  override async createAndStartContainer(o: ContainerStartOptions) {
+    return { containerId: `ctr-${o.runId}`, containerName: `bond-app-${o.runId}`, networkName: 'n' };
+  }
+  override async waitForHealthy() {
+    return true;
+  }
+  override async listManagedContainers() {
+    return [];
+  }
+  override async listManagedNetworks() {
+    return [];
+  }
+  override async stopAndRemoveContainer() {
+    return 1;
+  }
+  override async removeNetwork() {}
+  override async exec(_c: string, command: string[]) {
+    this.execCalls.push(command);
+    if (command[0] === 'node' && command[1] === '-e') return { stdout: this.tail, stderr: '', exitCode: 0 };
+    if (command.includes('rev-parse')) return { stdout: '', stderr: '', exitCode: 1 };
+    return { stdout: '', stderr: '', exitCode: 0 };
+  }
+  override async injectStdin() {
+    return { stdout: '', stderr: '', exitCode: 0 };
+  }
+}
+
+async function setup() {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-stuck-'));
+  cleanups.push(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const db = initDatabase(':memory:');
+  const docker = new StuckDocker();
+  const hc = new FakeHcClient();
+  const settings = new SettingsRepository(db);
+  settings.setGitHubCredential('gho_' + 'z'.repeat(36), 'octo');
+  const o = new Orchestrator(
+    new TicketRepository(db), new RunRepository(db), settings, new EventBus(new EventRepository(db)), docker,
+    loadConfig({ dataDir: tempDir, dbPath: ':memory:', reconcileIntervalMs: 0, runnerLauncher: 'pi' }), undefined, hc
+  );
+  const ticket = o.ticketRepo.create({ id: 'tk1', title: 'Fix', repo_url: 'https://github.com/o/r.git', prompt: 'fix it', agent: 'pi' });
+  const run = o.createRun(ticket.id);
+  await o.startRun(run.id);
+  const main = hc.terminals.find((t) => t.address === o.runRepo.get(run.id)!.hc_terminal)!;
+  main.name = 'gru';
+  return { o, hc, docker, runId: run.id, main };
+}
+
+const events = (o: Orchestrator, runId: string) =>
+  o.eventBus['eventRepo'].list({ runId }) as Array<{ type: string; payload: Record<string, unknown> }>;
+
+describe('checkStuckAgents (issue #3 P3)', () => {
+  it('a pi gru with a full context: the run waits with a reason the 5 s check keeps; once', async () => {
+    const { o, hc, docker, runId, main } = await setup();
+    hc.terminalStates.set(main.address, { state: 'live', status: 'idle', turn: 10, name: 'gru' });
+    docker.tail = JSON.stringify({ lastContext: 126326, contextWindow: 131072, stops: [{ reason: 'length', output: 667 }, { reason: 'length', output: 1 }] });
+    assert.deepStrictEqual(await o.checkStuckAgents(), [runId]);
+    const run = o.runRepo.get(runId)!;
+    assert.strictEqual(run.state, 'waiting');
+    assert.match(String(run.failure_reason), /^gru: contexto lleno \(126K de 131K\)/);
+    // The 5 s check does not overwrite it with «Esperando respuesta».
+    await o.checkAgentWaiting();
+    assert.match(String(o.runRepo.get(runId)!.failure_reason), /^gru: contexto lleno/);
+    // A second sweep: nothing new, no second event.
+    assert.deepStrictEqual(await o.checkStuckAgents(), []);
+    assert.strictEqual(events(o, runId).filter((e) => e.payload.event === 'agent.stuck').length, 1);
+  });
+
+  it('an exhausted budget is read from the screen, for any agent', async () => {
+    const { o, hc, runId, main } = await setup();
+    hc.terminalStates.set(main.address, { state: 'live', status: 'idle', turn: 3, name: 'gru' });
+    hc.terminalScreens.set(main.address, 'Claude usage limit reached. Your limit will reset at 3pm.\n> ');
+    await o.checkStuckAgents();
+    assert.match(String(o.runRepo.get(runId)!.failure_reason), /^gru: presupuesto agotado \(se restablece a las 3pm\)/);
+  });
+
+  it('leaves working agents and healthy sessions alone', async () => {
+    const { o, hc, docker, runId, main } = await setup();
+    hc.terminalStates.set(main.address, { state: 'live', status: 'working', turn: 3, name: 'gru' });
+    hc.terminalScreens.set(main.address, 'Claude usage limit reached.');
+    docker.tail = JSON.stringify({ lastContext: 126326, contextWindow: 131072, stops: [{ reason: 'length', output: 1 }, { reason: 'length', output: 1 }] });
+    assert.deepStrictEqual(await o.checkStuckAgents(), []);
+    hc.terminalStates.set(main.address, { state: 'live', status: 'idle', turn: 3, name: 'gru' });
+    hc.terminalScreens.set(main.address, '> ');
+    docker.tail = JSON.stringify({ lastContext: 50000, contextWindow: 131072, stops: [{ reason: 'stop', output: 300 }] });
+    assert.deepStrictEqual(await o.checkStuckAgents(), []);
+    assert.strictEqual(o.runRepo.get(runId)!.state, 'running');
+  });
+});

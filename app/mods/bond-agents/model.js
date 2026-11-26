@@ -591,3 +591,13 @@ export function closedNotShown(closed, rows) {
   const panes = new Set((rows ?? []).map((r) => r?.pane).filter(Boolean));
   return (closed ?? []).filter((c) => !panes.has(c.address));
 }
+
+/**
+ * Issue #3 P3: the stuck agent a run's waiting reason names («gru: contexto lleno…»,
+ * «kevin: presupuesto agotado…», as the orchestrator writes it), with the dialog's reason id.
+ */
+export function stuckAgentOf(reason) {
+  const m = /^([a-z][a-z0-9_-]{0,31}): (contexto lleno|presupuesto agotado)/.exec(String(reason ?? ""));
+  if (!m) return null;
+  return { name: m[1], reason: m[2] === "contexto lleno" ? "contexto" : "presupuesto" };
+}
