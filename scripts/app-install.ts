@@ -413,7 +413,9 @@ export function checkAppInstalled(home: string): AppIntegrationCheckResult {
 
 function dirFilesMatch(src: string, dest: string): boolean {
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (SKIP.has(entry.name) || entry.name === 'config.js') continue;
+    // config.js and version.js are written per install (API, token path, the real version):
+    // the source copies are placeholders, and the version is checked on its own above.
+    if (SKIP.has(entry.name) || entry.name === 'config.js' || entry.name === 'version.js') continue;
     const from = path.join(src, entry.name);
     const to = path.join(dest, entry.name);
     if (entry.isDirectory()) {

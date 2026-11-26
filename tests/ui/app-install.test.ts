@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { checkAppInstalled } from '../../scripts/app-install.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const script = path.join(repoRoot, 'scripts', 'app-install.ts');
@@ -72,6 +73,10 @@ describe('npm run app:install (P3)', () => {
     // The version chip comes from package.json, not a literal in main.js.
     const pkgVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
     assert.ok(fs.readFileSync(path.join(bar, 'version.js'), 'utf8').includes(`export const VERSION = ${JSON.stringify(pkgVersion)};`));
+    // A fresh install is up to date: the generated version.js is not compared with the "dev" placeholder.
+    const check = checkAppInstalled(home);
+    assert.deepStrictEqual(check.outdated, []);
+    assert.strictEqual(check.upToDate, true);
     const tabsDir = path.join(home, 'mods', 'bond-tabs');
     for (const f of ['main.js', 'mod.json', 'close.svg', '.bond-app']) assert.ok(fs.existsSync(path.join(tabsDir, f)), `bond-tabs/${f}`);
     assert.strictEqual(fs.existsSync(path.join(tabsDir, 'config.js')), false, 'bond-tabs does not call the API');
