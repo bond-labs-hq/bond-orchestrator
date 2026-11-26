@@ -581,6 +581,42 @@ describe('supi suggestions config injected per run (W-P4)', () => {
   });
 });
 
+describe('pi compaction tuned per run (bond#92)', () => {
+  it('sends the small-window overrides (never the models.json keys) to the run’s settings.json, honoring home', async () => {
+    const h = makeHarness();
+    try {
+      h.settingsRepo.setCredential('pi', JSON.stringify({
+        providers: { llamaswap: { apiKey: 'sk-never-in-settings', models: [{ id: 'flash-halogen', contextWindow: 131072 }, { id: 'big', contextWindow: 1_000_000 }] } },
+      }));
+      const calls: Array<{ command: string[]; input: string }> = [];
+      (h.orchestrator.dockerClient as unknown as Record<string, unknown>).injectStdin = async (_c: string, command: string[], input: string) => {
+        calls.push({ command, input });
+        return { stdout: 'added=1\n', stderr: '', exitCode: 0 };
+      };
+      const written = await h.orchestrator.injectCredentials('ctr', ['pi'], '/tmp/hub-home');
+      const tune = calls.find((c) => c.command.includes('bond-pi-compaction'));
+      assert.ok(tune, 'compaction merge ran');
+      assert.strictEqual(tune!.command.at(-1), '/tmp/hub-home/.pi/agent/settings.json');
+      assert.deepStrictEqual(JSON.parse(tune!.input), { 'llamaswap/flash-halogen': { reserveTokens: 32768, keepRecentTokens: 15728 } });
+      assert.ok(!tune!.input.includes('sk-never'), 'the provider key never goes to settings.json');
+      assert.ok(written.includes('/tmp/hub-home/.pi/agent/settings.json'));
+
+      // Only large models: no merge at all; a failing merge never blocks the run.
+      calls.length = 0;
+      h.settingsRepo.setCredential('pi', JSON.stringify({ providers: { p: { models: [{ id: 'm', contextWindow: 1_000_000 }] } } }));
+      await h.orchestrator.injectCredentials('ctr', ['pi']);
+      assert.ok(!calls.some((c) => c.command.includes('bond-pi-compaction')));
+      h.settingsRepo.setCredential('pi', JSON.stringify({ providers: { p: { models: [{ id: 'm', contextWindow: 65536 }] } } }));
+      (h.orchestrator.dockerClient as unknown as Record<string, unknown>).injectStdin = async (_c: string, command: string[]) =>
+        command.includes('bond-pi-compaction') ? { stdout: '', stderr: 'no node', exitCode: 127 } : { stdout: '', stderr: '', exitCode: 0 };
+      const w2 = await h.orchestrator.injectCredentials('ctr', ['pi']);
+      assert.ok(!w2.some((p) => p.endsWith('settings.json')));
+    } finally {
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('POST /system/rebuild: agent list and options (image plan P2)', () => {
   it('rejects bad agent lists with 400 before docker is ever invoked', async () => {
     const h = makeHarness();

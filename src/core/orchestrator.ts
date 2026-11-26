@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -1012,6 +1013,17 @@ export class Orchestrator {
         throw new Error(`Agent credential injection failed with code ${credRes.exitCode}: ${credRes.stderr}`);
       }
       written.push(destPath);
+    }
+    // bond#92: tune pi's compaction for the small-window models of that models.json, in the
+    // container's settings.json (entries already there win). Failing here never blocks the run.
+    if (wanted.has('pi')) {
+      const models = this.settingsRepo.getCredential('pi')?.config_json;
+      const overrides = models ? piCompactionOverrides(models) : {};
+      if (Object.keys(overrides).length) {
+        const res = await this.dockerClient.injectStdin(containerName, piCompactionCommand(`${home}/.pi/agent/settings.json`), JSON.stringify(overrides), 'runner');
+        if (res.exitCode === 0) written.push(`${home}/.pi/agent/settings.json`);
+        else console.warn(`[bond-app] pi compaction tuning skipped (exit ${res.exitCode}): ${res.stderr.trim()}`);
+      }
     }
     // W-P4: prompt-suggestions config for supi, written next to pi's models.json when a
     // suggestions model is stored (null = «sin sugerencias» writes nothing). The supi
