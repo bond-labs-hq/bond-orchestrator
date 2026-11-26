@@ -82,6 +82,8 @@ export interface HcTerminalDetails {
   turn?: number;
   labels?: Record<string, string>;
   agent?: string;
+  /** `hc get`: the command the terminal runs (issue #3 tells the agent kind from it). */
+  argv?: string[];
 }
 
 export class HcClient {
@@ -179,6 +181,24 @@ export class HcClient {
     return res.address;
   }
 
+  /**
+   * Issue #3: end a terminal's program (`hc kill`: hangup, then escalate) and remove it
+   * (`hc rm`), so its name is free for the agent that replaces it. Already finished or gone is
+   * fine; the session files stay in the container.
+   */
+  async killTerminal(address: string): Promise<void> {
+    try {
+      await this.call(['kill', address, '--json']);
+    } catch {
+      /* already finished */
+    }
+    try {
+      await this.call(['rm', address, '--json']);
+    } catch {
+      /* already removed */
+    }
+  }
+
   /** Set labels on a terminal (`hc label <address> <key>=<value>`). */
   async labelTerminal(address: string, labels: Record<string, string>): Promise<void> {
     const args = Object.entries(labels).map(([k, v]) => `${k}=${v}`);
@@ -201,6 +221,7 @@ export class HcClient {
       cwd?: string;
       labels?: Record<string, string>;
       foreground?: { name?: string };
+      argv?: unknown;
     };
     const rawAgent = (res as any).agent || res.name || res.foreground?.name;
     const isGeneric = rawAgent === 'agent' || rawAgent === 'gru' || (typeof rawAgent === 'string' && /^t\d+$/.test(rawAgent));
@@ -215,13 +236,14 @@ export class HcClient {
       turn: typeof res.turn === 'number' ? res.turn : 0,
       labels: res.labels ?? {},
       agent,
+      argv: Array.isArray(res.argv) ? res.argv.map(String) : undefined,
     };
   }
 
   /**
    * P9: List live terminals across machines, or only terminals on a specific machine.
    */
-  async listTerminals(machine?: string): Promise<Array<{
+  async listTerminals(machine?: string, opts: { all?: boolean } = {}): Promise<Array<{
     address: string;
     name?: string;
     cwd?: string;
@@ -232,7 +254,8 @@ export class HcClient {
     labels?: Record<string, string>;
     agent?: string;
   }>> {
-    const res = (await this.call(['ls', '--json'])) as {
+    // --all: finished terminals too (issue #3 relaunches an agent whose program has ended).
+    const res = (await this.call(['ls', '--json', ...(opts.all ? ['--all'] : [])])) as {
       terminals?: Array<{
         address: string;
         name?: string;
@@ -268,8 +291,8 @@ export class HcClient {
    * P1 criterion 3: obtains state from `hc ls --json` without N+1 `hc get` per terminal,
    * falling back to `getTerminal` only if the data is missing from ls.
    */
-  async getMachineTerminals(machine: string): Promise<HcTerminalDetails[]> {
-    const listed = await this.listTerminals(machine);
+  async getMachineTerminals(machine: string, opts: { all?: boolean } = {}): Promise<HcTerminalDetails[]> {
+    const listed = await this.listTerminals(machine, opts);
     const details = await Promise.all(
       listed.map(async (t) => {
         const hasStatus = t.status !== undefined;

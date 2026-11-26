@@ -71,6 +71,8 @@ export function initDatabase(dbPath: string): DatabaseSync {
       container_name TEXT,
       hc_machine TEXT,
       hc_terminal TEXT,
+      agent_override TEXT,
+      model_override TEXT,
       cost_usd REAL NOT NULL DEFAULT 0.0,
       cleanup_pending INTEGER NOT NULL DEFAULT 0,
       verify_failures INTEGER NOT NULL DEFAULT 0,
@@ -167,7 +169,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       db.exec(`ALTER TABLE runs DROP COLUMN ${col};`);
     }
   }
-  for (const col of ['hc_machine', 'hc_terminal']) {
+  for (const col of ['hc_machine', 'hc_terminal', 'agent_override', 'model_override']) {
     if (!colNames.has(col)) {
       db.exec(`ALTER TABLE runs ADD COLUMN ${col} TEXT;`);
     }

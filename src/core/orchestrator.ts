@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
+import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -36,7 +37,7 @@ import { AzureDevOpsApiError, AzureDevOpsClient } from '../runner/azure-devops-c
 import { azureRepoUrl, parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl } from './repo-host.ts';
 import { parseSourceUrl, type PullRequestHit, type SourceHubInfo, type SourceHubRef, type SourceHubRepoStatus, type SourceInfo, type SourceRef } from './pr-source.ts';
 import { AgyLoginManager, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
-import { buildSetupState } from './setup.ts';
+import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
   validateGitHubUrl,
@@ -46,6 +47,8 @@ import {
   parseJiraIssueUrl,
   normalizeJiraSite,
   isValidAgent,
+  SUPPORTED_AGENTS,
+  type SupportedAgent,
   type HubAnalysis,
   type HubFix,
   type RepoDelivery,
@@ -280,6 +283,8 @@ export class Orchestrator {
   private rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void>;
   // P4: deliveries in progress (verify, commit, push, PR), one per run.
   private deliveries = new Map<string, Promise<Run>>();
+  /** Issue #3: runs with an agent relaunch in progress (one at a time per run). */
+  private relaunching = new Set<string>();
   // P4: a token given explicitly at start (not stored); delivery falls back to the stored one.
   private runTokens = new Map<string, string>();
   // P5: hub analyses in progress (fixed checks, hub agent, then the team), one per run.
@@ -2086,7 +2091,7 @@ export class Orchestrator {
     const n = Number(/\/t(\d+)$/.exec(run.hc_terminal || '')?.[1] || '1') + 1;
     const terminal = await this.hcClient.startTerminal(
       run.hc_machine,
-      await this.resolveAgentCommand(run.container_name, ticket, message),
+      await this.resolveAgentCommand(run.container_name, this.effectiveTicket(run, ticket), message),
       '/workspace/repo',
       `agent-${n}`
     );
@@ -2120,6 +2125,179 @@ export class Orchestrator {
       this.ticketRepo.updateStatus(ticket.id, 'running');
     }
     return this.runRepo.get(runId)!;
+  }
+
+  /** Issue #3: the ticket as this run sees it (a relaunch may have changed agent and model). */
+  effectiveTicket(run: Run, ticket: Ticket): Ticket {
+    if (!run.agent_override || !isValidAgent(run.agent_override)) return ticket;
+    return { ...ticket, agent: run.agent_override, model: run.model_override ?? undefined };
+  }
+
+  /** Issue #3: which run terminal `name` is, its agent kind, cwd and leader. */
+  private async relaunchTarget(runId: string, name: string) {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
+    if (!['running', 'waiting', 'blocked'].includes(run.state)) {
+      throw new ValidationError(`Only a running, waiting or blocked run can relaunch an agent (this one is '${run.state}')`);
+    }
+    if (this.deliveries.has(runId)) throw new ValidationError('The run is being verified or delivered: wait for it to finish');
+    if (!run.hc_machine || !run.container_name) throw new ValidationError('The run has no container or hc session');
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) throw new ValidationError(`Invalid agent name '${name}'`);
+    const terms = (await this.hcClient.getMachineTerminals(run.hc_machine, { all: true })).filter((t) => t.name === name);
+    const term = terms.find((t) => t.state === 'live') ?? terms.at(-1);
+    if (!term?.address) throw new NotFoundError(`No agent '${name}' in this run`);
+    let argv: string[] | undefined;
+    try {
+      argv = (await this.hcClient.getTerminal(term.address)).argv;
+    } catch {
+      argv = undefined;
+    }
+    const eff = this.effectiveTicket(run, ticket);
+    const fromKind = agentKindOfArgv(argv) ?? (name === 'gru' ? eff.agent : 'pi');
+    const cwd = term.cwd || (ticket.mode === 'hub' ? HUB_DIR : '/workspace/repo');
+    const leader = ticket.mode === 'hub' && name !== 'gru' ? 'gru' : null;
+    return { run, ticket, term: { ...term, address: term.address }, fromKind, cwd, leader, container: run.container_name, machine: run.hc_machine };
+  }
+
+  /** Issue #3: the agents a run can relaunch with (in its image and with credentials). */
+  async relaunchOptions(runId: string, name: string): Promise<{
+    name: string;
+    from: string;
+    cwd: string;
+    agents: Array<{ agent: string; available: boolean; reason?: string }>;
+    default_model: string | null;
+  }> {
+    const t = await this.relaunchTarget(runId, name);
+    let installed: string[] | null = null;
+    try {
+      const res = await this.dockerClient.exec(t.container, ['cat', '/opt/runner-agents']);
+      if (res.exitCode === 0) installed = parseRunnerManifest(res.stdout);
+    } catch {
+      installed = null;
+    }
+    const agents = SUPPORTED_AGENTS.map((agent) => {
+      if (installed && !installed.includes(agent)) return { agent, available: false, reason: 'no está en la imagen del run' };
+      if (!this.settingsRepo.getCredential(agent)) return { agent, available: false, reason: 'sin credenciales: configúralo en Ajustes' };
+      return { agent, available: true };
+    });
+    return { name, from: t.fromKind, cwd: t.cwd, agents, default_model: this.settingsRepo?.getSetupSelection?.()?.default_model ?? null };
+  }
+
+  /** The run's secrets that must never reach a handoff. */
+  private runSecrets(ticket: Ticket, runId: string): string[] {
+    const urls = [ticket.repo_url, ticket.hub_url, ...(ticket.repos ?? []).map((r) => r.url)].filter((u): u is string => Boolean(u));
+    const out = new Set<string>();
+    for (const url of urls) {
+      try {
+        const token = this.repoAccessFor(url, runId).token;
+        if (token) out.add(token);
+      } catch {
+        /* no access configured */
+      }
+    }
+    const gh = this.settingsRepo.getGitHubToken();
+    if (gh) out.add(gh);
+    return [...out];
+  }
+
+  /** Issue #3: the handoff for relaunching `name` (preview for the dialog, or the real one). */
+  async relaunchHandoff(runId: string, name: string, toKind: string, reason: string): Promise<string> {
+    const t = await this.relaunchTarget(runId, name);
+    const base = t.ticket.mode === 'hub' ? t.ticket.hub_base || 'main' : t.ticket.base_branch || 'main';
+    let raw = '';
+    try {
+      const res = await this.dockerClient.exec(t.container, ['sh', '-c', HANDOFF_GATHER_SCRIPT, 'bond-handoff', t.cwd, t.fromKind, base], 'runner', 60_000);
+      raw = res.stdout;
+    } catch {
+      raw = '';
+    }
+    const gather = parseGather(raw);
+    const text = buildHandoff({
+      ticketTitle: t.ticket.title,
+      task: t.ticket.story || t.ticket.prompt || '',
+      agentName: name,
+      fromKind: t.fromKind,
+      toKind,
+      reason,
+      cwd: t.cwd,
+      leader: t.leader,
+      gather,
+      decisions: decisionsBy(gather.decisions, name, t.run.started_at ?? t.run.created_at),
+    });
+    return redactSecrets(text, this.runSecrets(t.ticket, runId));
+  }
+
+  /**
+   * Issue #3 «Relanzar con resumen»: replace a run's agent (gru or a team member) with a new
+   * one, of the same kind or another, that starts from a handoff. The stuck agent is never
+   * asked for anything: its session files, git and the run's decisions make the handoff, and it
+   * is ended from outside (`hc kill`), so a Claude at its usage limit or a pi with a full
+   * context can be replaced. The new agent keeps the name, folder and labels.
+   */
+  async relaunchAgent(
+    runId: string,
+    name: string,
+    body: { agent?: unknown; model?: unknown; reason?: unknown; handoff?: unknown }
+  ): Promise<Run> {
+    const toKind = typeof body.agent === 'string' ? body.agent : '';
+    if (!isValidAgent(toKind)) throw new ValidationError(`Unsupported agent '${toKind}'`);
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'relanzado a mano';
+    const model = toKind === 'pi' && typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
+    if (model && !/^[A-Za-z0-9_.:/@+-]{1,200}$/.test(model)) throw new ValidationError(`Invalid model '${model}'`);
+    if (body.handoff !== undefined && (typeof body.handoff !== 'string' || body.handoff.length > 60_000)) {
+      throw new ValidationError("'handoff' must be text up to 60000 characters");
+    }
+    if (this.relaunching.has(runId)) throw new ValidationError('An agent of this run is already being relaunched');
+    this.relaunching.add(runId);
+    try {
+      const options = await this.relaunchOptions(runId, name);
+      const choice = options.agents.find((a) => a.agent === toKind);
+      if (!choice?.available) throw new ValidationError(`Cannot relaunch with ${toKind}: ${choice?.reason ?? 'not available'}`);
+      const t = await this.relaunchTarget(runId, name);
+      // Relaunching pi as pi without a model keeps the ticket's.
+      const runModel = model ?? (toKind === 'pi' && t.ticket.agent === 'pi' ? t.ticket.model ?? null : null);
+      const handoff = typeof body.handoff === 'string'
+        ? redactSecrets(body.handoff, this.runSecrets(t.ticket, runId))
+        : await this.relaunchHandoff(runId, name, toKind, reason);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const handoffPath = `/home/runner/.bond/handoff/${stamp}-${name}.md`;
+      const wrote = await this.dockerClient.injectStdin(
+        t.container,
+        ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', handoffPath],
+        handoff,
+        'runner'
+      );
+      if (wrote.exitCode !== 0) throw new Error(`Could not write the handoff: ${wrote.stderr.trim()}`);
+      // The new agent's credentials (and pi's compaction tuning) in this container.
+      await this.injectCredentials(t.container, [toKind]);
+      await this.hcClient.killTerminal(t.term.address);
+
+      const prompt = `Retomas el trabajo de ${name}: lee el traspaso en ${handoffPath} antes de nada y continúa desde ahí.`;
+      const inner = this.bareAgentCommand({ ...t.ticket, agent: toKind, model: runModel ?? undefined }, [prompt]);
+      const hubEnv = t.ticket.mode === 'hub' ? 'export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 && ' : '';
+      const argv = [
+        'sh', '-c', `cd "$1" && export BOND_AGENT="$2" && shift 2 && ${hubEnv}exec "$@"`,
+        'bond-relaunch', t.cwd, `${toKind}/${name}`, ...inner,
+      ];
+      const labels = Object.fromEntries(
+        Object.entries(t.term.labels ?? {}).filter(([k]) => k.startsWith('bond.') || k === 'herdr.space' || k === 'herdr.tab' || k === 'role')
+      );
+      const address = await this.hcClient.startTerminal(t.machine, argv, t.cwd, name, labels);
+
+      const isMain = name === 'gru' || t.run.hc_terminal === t.term.address;
+      if (isMain) this.runRepo.update(runId, { hc_terminal: address, agent_override: toKind, model_override: runModel });
+      this.agentEvent(t.run, 'agent.relaunched', { name, from: t.fromKind, to: toKind, model: runModel, reason, handoff: handoffPath, terminal: address });
+      const fresh = this.runRepo.get(runId)!;
+      if (fresh.state === 'waiting' || fresh.state === 'blocked') {
+        this.setState(runId, fresh.state, 'running', null, { verify_failures: 0 });
+        this.ticketRepo.updateStatus(t.ticket.id, 'running');
+      }
+      return this.runRepo.get(runId)!;
+    } finally {
+      this.relaunching.delete(runId);
+    }
   }
 
   /**
@@ -2533,6 +2711,31 @@ export class Orchestrator {
    * P4: Proxy hc ls for the run's machine, returning live terminals with agent, state,
    * turn, and where (cwd). Returns an empty list if machine is down or unreachable without breaking.
    */
+  /**
+   * Issue #3: the run's named agents whose program has ended and that no live terminal
+   * replaced (NAV-4588's gru), so the Agents panel can offer «Relanzar con resumen» on them.
+   */
+  async getClosedAgents(runId: string): Promise<Array<{ name: string; address: string; exit_code: number | null }>> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    if (!run.hc_machine || !['running', 'waiting', 'blocked'].includes(run.state)) return [];
+    let listed: Awaited<ReturnType<HcClient['listTerminals']>> = [];
+    try {
+      listed = await this.hcClient.listTerminals(run.hc_machine, { all: true });
+    } catch {
+      return [];
+    }
+    const named = (n?: string) => Boolean(n && n !== 'agent' && !/^t\d+$/.test(n));
+    const isLive = (t: { state?: string; exit_code?: number | null }) => (!t.state || t.state === 'live') && (t.exit_code === null || t.exit_code === undefined);
+    const liveNames = new Set(listed.filter(isLive).map((t) => t.name));
+    const out = new Map<string, { name: string; address: string; exit_code: number | null }>();
+    for (const t of listed) {
+      if (isLive(t) || !named(t.name) || liveNames.has(t.name)) continue;
+      out.set(t.name!, { name: t.name!, address: t.address, exit_code: t.exit_code ?? null });
+    }
+    return [...out.values()];
+  }
+
   async getRunTerminals(runId: string): Promise<RunTerminal[]> {
     const run = this.runRepo.get(runId);
     if (!run) throw new ValidationError(`Run '${runId}' not found`);
@@ -4927,4 +5130,21 @@ exit 1
 
     return this.runRepo.get(runId)!;
   }
+}
+
+/**
+ * Issue #3: the agent kind a terminal runs, from its argv (`bond tui --agent X`, a bare
+ * `claude …`, or a `sh -c '… exec pi …'` launch), or null.
+ */
+export function agentKindOfArgv(argv: string[] | undefined): SupportedAgent | null {
+  if (!argv?.length) return null;
+  const joined = argv.join(' ');
+  const flag = /--agent\s+([a-z]+)/.exec(joined)?.[1];
+  if (flag && isValidAgent(flag)) return flag;
+  let best: { kind: SupportedAgent; at: number } | null = null;
+  for (const kind of SUPPORTED_AGENTS) {
+    const m = new RegExp(`(^|[\\s/"'])${kind}(?=$|[\\s"'])`).exec(joined);
+    if (m && (!best || m.index < best.at)) best = { kind, at: m.index };
+  }
+  return best?.kind ?? null;
 }

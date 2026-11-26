@@ -41,7 +41,15 @@ export class FakeHcClient extends HcClient {
       turn: s?.turn ?? (term as any)?.turn ?? 0,
       labels: s?.labels ?? term?.labels ?? {},
       agent: s?.agent ?? (term?.name && term.name !== 't1' && term.name !== 'agent' ? term.name : undefined),
+      argv: term?.argv,
     };
+  }
+
+  /** Issue #3: `hc kill` + `hc rm`, recorded; the terminal leaves the list. */
+  killed: string[] = [];
+  override async killTerminal(address: string): Promise<void> {
+    this.killed.push(address);
+    this.terminals = this.terminals.filter((t) => t.address !== address);
   }
 
   override async listTerminals(machine?: string) {

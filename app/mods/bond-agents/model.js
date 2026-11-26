@@ -535,3 +535,59 @@ export function attentionOf(rows, runReason = null) {
   return null;
 }
 
+
+// ---- issue #3: «Relanzar con resumen» ----
+
+/** Why an agent is relaunched: the chip and the text the run records (and the handoff says). */
+export const RELAUNCH_REASONS = [
+  { id: "contexto", label: "Contexto lleno", text: "contexto lleno (la compactación falló)" },
+  { id: "presupuesto", label: "Presupuesto agotado", text: "presupuesto agotado" },
+  { id: "rinde", label: "No rinde", text: "el modelo no rinde" },
+  { id: "otro", label: "Otro", text: "relanzado a mano" },
+];
+
+const reasonText = (id) => (RELAUNCH_REASONS.find((r) => r.id === id) ?? RELAUNCH_REASONS[RELAUNCH_REASONS.length - 1]).text;
+
+/** The API path for one agent's relaunch; with agent/reason, the preview's query. */
+export function relaunchPath(runId, name, agent = null, reason = null) {
+  const base = `/runs/${encodeURIComponent(String(runId))}/agents/${encodeURIComponent(String(name))}/relaunch`;
+  const q = [];
+  if (agent) q.push(`agent=${encodeURIComponent(agent)}`);
+  if (reason) q.push(`reason=${encodeURIComponent(reasonText(reason))}`);
+  return q.length ? `${base}?${q.join("&")}` : base;
+}
+
+/** The POST body: the model only for pi and only when given; the handoff as shown. */
+export function relaunchBody({ agent, model, reason, handoff }) {
+  const body = { agent, reason: reasonText(reason) };
+  const m = String(model ?? "").trim();
+  if (agent === "pi" && m) body.model = m;
+  const h = String(handoff ?? "");
+  if (h.trim()) body.handoff = h;
+  return body;
+}
+
+const AGENT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/**
+ * The terminal name to relaunch for a panel row: the live terminal's name, else a closed agent
+ * at that address (NAV-4588: the dead gru still shows as the run's «pi» row from team-status),
+ * else gru when the row is the run's main terminal. null when none is a valid name.
+ */
+export function relaunchNameOf(row, terminals, closed, run) {
+  const pane = row?.pane;
+  const live = (terminals ?? []).find((x) => x.address === pane)?.name;
+  const dead = (closed ?? []).find((x) => x.address === pane)?.name;
+  const main = pane && run?.hc_terminal === pane ? "gru" : null;
+  for (const candidate of [live, dead, row?.minion, main]) {
+    const name = String(candidate ?? "").trim();
+    if (AGENT_NAME_RE.test(name)) return name;
+  }
+  return null;
+}
+
+/** Closed agents whose terminal is not already a row of the panel. */
+export function closedNotShown(closed, rows) {
+  const panes = new Set((rows ?? []).map((r) => r?.pane).filter(Boolean));
+  return (closed ?? []).filter((c) => !panes.has(c.address));
+}

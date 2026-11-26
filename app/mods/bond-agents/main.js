@@ -2,11 +2,11 @@
 // Shows per run what the live table showed: agents, repo, state, commits, files,
 // fetched from GET /api/v1/runs/:id/team-status within the container.
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { theme, run, shared, setShared, panes, spaces, terminals } from "herdr";
+import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui-base";
+import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -21,6 +21,17 @@ const RUN_STATE_ES = {
 
 export default class BondAgents extends View {
   init(_props, cx) {
+    // Issue #3: this mod also opens as the agent's right-click menu and the
+    // «Relanzar con resumen» dialog (props.view); the panel is the default.
+    const p = props() ?? {};
+    this.view = p.view ?? "panel";
+    this.handle = cx.focus_handle();
+    if (this.view === "agent-menu") return;
+    if (this.view === "relaunch") {
+      this.initRelaunch(p, cx);
+      return;
+    }
+    this.closedByRun = {};
     this.runs = [];
     this.tickets = [];
     this.teamStatusByRun = {};
@@ -67,16 +78,21 @@ export default class BondAgents extends View {
         // Fetch team status and terminals only for the selected run
         const statusMap = {};
         const terminalsMap = {};
+        const closedMap = {};
         const targetRun = this.selectedRunId
           ? this.runs.find((r) => r.id === this.selectedRunId)
           : (this.selectedTicketId ? this.runs.find((r) => r.ticket_id === this.selectedTicketId) : null);
 
         if (targetRun) {
           try {
-            const [statusRes, termRes] = await Promise.allSettled([
+            const [statusRes, termRes, closedRes] = await Promise.allSettled([
               api(`/runs/${targetRun.id}/team-status`),
               api(`/runs/${targetRun.id}/terminals`),
+              api(`/runs/${targetRun.id}/closed-agents`),
             ]);
+            if (closedRes.status === "fulfilled" && Array.isArray(closedRes.value)) {
+              closedMap[targetRun.id] = closedRes.value;
+            }
             if (statusRes.status === "fulfilled" && Array.isArray(statusRes.value)) {
               statusMap[targetRun.id] = statusRes.value;
             }
@@ -90,6 +106,7 @@ export default class BondAgents extends View {
 
         this.teamStatusByRun = statusMap;
         this.terminalsByRun = terminalsMap;
+        this.closedByRun = closedMap;
 
         // C1: Reconcile view mode idempotently on EVERY refresh
         await this.reconcileView();
@@ -264,7 +281,7 @@ export default class BondAgents extends View {
   /** One agent as a list row (lista compacta, 2026-11-23): its icon, name, state with a fixed
    *  width (never past the edge), «program · role», stats only when there are some. Click:
    *  its terminal; the eye button hides it (or shows it again when hidden). */
-  agentRow(row, t, hidden = false) {
+  agentRow(row, t, hidden = false, runId = null) {
     const name = rowName(row);
     const leader = isLeaderRow(row);
     const slug = String(row.pane ?? name).replace(/[^a-zA-Z0-9]/g, "_");
@@ -291,6 +308,10 @@ export default class BondAgents extends View {
       .rounded(UI.radius).cursor_pointer().hover((st) => st.bg(t.hover))
       .when(hidden, (el) => el.opacity(0.6))
       .on_click(() => this.focusAgent(row))
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.openAgentMenu(row, runId);
+      })
       .child(avatar)
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(h_flex().w_full().min_w(0).items_center().gap(6)
@@ -324,6 +345,8 @@ export default class BondAgents extends View {
     const isHidden = (r) => String(r.pane ?? "").includes("/") && hiddenSet.has(String(r.pane));
     const shown = s.rows.filter((r) => !isHidden(r));
     const hiddenRows = s.rows.filter(isHidden);
+    // Closed agents not already shown as a row (a dead gru still shows as its run's agent).
+    const closed = closedNotShown(this.closedByRun?.[s.run?.id], s.rows);
     const att = attentionOf(shown, s.state === "waiting" ? s.run?.failure_reason : null);
     const panels = Boolean(s.run && this.isPanels(s.run.id));
     const mono = (el) => el.font_family("JetBrains Mono");
@@ -379,14 +402,195 @@ export default class BondAgents extends View {
       })
       .child(divider())
       .when(s.rows.length === 0, (el) => el.child(mono(div().p(6).text_size(UI.text.small).text_color(t.dim)).child("Sin equipo de agentes activo")))
-      .when(shown.length > 0, (el) => el.child(v_flex().w_full().gap(2).children(shown.map((r) => this.agentRow(r, t, false)))))
+      .when(shown.length > 0, (el) => el.child(v_flex().w_full().gap(2).children(shown.map((r) => this.agentRow(r, t, false, s.run?.id)))))
       .when(hiddenRows.length > 0, (el) => el
         .child(divider())
         .child(mono(div().px(6).text_size(UI.text.tiny).font_semibold().text_color(t.dim)).child(`Ocultos (${hiddenRows.length})`))
-        .child(v_flex().w_full().gap(2).children(hiddenRows.map((r) => this.agentRow(r, t, true)))));
+        .child(v_flex().w_full().gap(2).children(hiddenRows.map((r) => this.agentRow(r, t, true, s.run?.id)))))
+      // Issue #3: agents that ended and were not replaced (NAV-4588's gru): relaunch them.
+      .when(closed.length > 0, (el) => el
+        .child(divider())
+        .child(mono(div().px(6).text_size(UI.text.tiny).font_semibold().text_color(t.dim)).child(`Cerrados (${closed.length})`))
+        .child(v_flex().w_full().gap(2).children(closed.map((c) => this.closedRow(c, s.run.id, t)))));
+  }
+
+  /** A closed agent: its name and «cerrado»; a click or right-click relaunches it. */
+  closedRow(c, runId, t) {
+    const mono = (el) => el.font_family("JetBrains Mono");
+    const open = (cx) => {
+      cx?.stop_propagation?.();
+      this.openRelaunch(runId, c.name);
+    };
+    return h_flex().id(`agent-closed-${c.name}`).w_full().min_w(0).items_center().gap(8).px(6).py(5)
+      .rounded(UI.radius).cursor_pointer().opacity(0.7).hover((st) => st.bg(t.hover).opacity(1))
+      .tooltip("Relanzar con resumen…")
+      .on_click((_e, cx) => open(cx))
+      .on_mouse_down("right", (_e, cx) => open(cx))
+      .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.body).font_semibold().text_color(t.muted)).child(c.name))
+      .child(mono(div().flex_none().text_size(UI.text.tiny).text_color(t.dim)).child("cerrado · relanzar →"));
+  }
+
+  // ---- issue #3: «Relanzar con resumen» ----
+
+  /** The terminal name of a row (what the API relaunches): from the run's terminals. */
+  terminalNameOf(row, runId) {
+    return relaunchNameOf(row, this.terminalsByRun?.[runId], this.closedByRun?.[runId], this.runs?.find((r) => r.id === runId));
+  }
+
+  openAgentMenu(row, runId) {
+    const name = this.terminalNameOf(row, runId);
+    if (!runId || !name) {
+      notify({ title: "Sin acciones", body: "Este agente no es de un run que se pueda relanzar.", level: "info" });
+      return;
+    }
+    openOverlay({ mod: "bond-agents", kind: "popup", width: 250, props: { view: "agent-menu", runId, name } });
+  }
+
+  openRelaunch(runId, name) {
+    openOverlay({ mod: "bond-agents", kind: "dialog", modal: true, width: 760, props: { view: "relaunch", runId, name } });
+  }
+
+  key(e, cx) {
+    if (e.key === "escape") {
+      closeOverlay(props().overlay);
+      cx.stop_propagation();
+    }
+  }
+
+  renderAgentMenu(p) {
+    const t = theme();
+    return v_flex().id("bond-agent-menu").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().p(4).gap(2).bg(t.popover).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(div().px(10).py(4).text_size(UI.text.tiny).text_color(t.dim).child(String(p.name ?? "")))
+      .child(h_flex().id("agent-menu-relaunch").h(28).px(10).gap(8).items_center().rounded(UI.radius)
+        .text_size(UI.text.small).cursor_pointer().hover((st) => st.bg(t.hover))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          closeOverlay(p.overlay);
+          this.openRelaunch(p.runId, p.name);
+        })
+        .child(div().w(16).text_center().child("↻"))
+        .child(div().truncate().child("Relanzar con resumen…")));
+  }
+
+  initRelaunch(p, cx) {
+    this.rl = { runId: p.runId, name: p.name, options: null, agent: null, reason: RELAUNCH_REASONS[0].id, loading: true, busy: false, error: null, generated: "" };
+    this.model = InputState.new({ placeholder: "modelo de pi (vacío: el del ticket o el de Ajustes)" });
+    this.handoff = TextareaState.new({ placeholder: "el traspaso que leerá el nuevo agente" });
+    this.handoff.set_rows(18);
+    this.loadHandoff(cx);
+  }
+
+  /** Fetches the options and a fresh handoff for the chosen agent and reason. */
+  loadHandoff(cx) {
+    const rl = this.rl;
+    rl.loading = true;
+    rl.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api(relaunchPath(rl.runId, rl.name, rl.agent, rl.reason));
+        rl.options = res;
+        if (!rl.agent) {
+          const from = (res.agents ?? []).find((a) => a.agent === res.from && a.available);
+          rl.agent = from ? from.agent : ((res.agents ?? []).find((a) => a.available)?.agent ?? null);
+        }
+        rl.generated = String(res.handoff ?? "");
+        this.handoff.set_value(rl.generated);
+      } catch (e) {
+        rl.error = String(e?.message ?? e);
+      }
+      rl.loading = false;
+      cx.notify();
+    });
+  }
+
+  /** A change of agent or reason regenerates the handoff, unless the person edited it. */
+  pick(field, value, cx) {
+    const rl = this.rl;
+    if (rl[field] === value) return;
+    rl[field] = value;
+    const edited = String(this.handoff.value() ?? "") !== rl.generated;
+    if (!edited) this.loadHandoff(cx);
+    else cx.notify();
+  }
+
+  submitRelaunch(cx) {
+    const rl = this.rl;
+    if (rl.busy || rl.loading || !rl.agent) return;
+    rl.busy = true;
+    rl.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const body = relaunchBody({ agent: rl.agent, model: this.model.value(), reason: rl.reason, handoff: this.handoff.value() });
+        await api(relaunchPath(rl.runId, rl.name), { method: "POST", body });
+        notify({ title: `${rl.name} relanzado con ${rl.agent}`, body: "Arranca leyendo el traspaso.", level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(props().overlay);
+      } catch (e) {
+        rl.error = String(e?.message ?? e);
+        rl.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  renderRelaunch() {
+    const t = theme();
+    const rl = this.rl;
+    const mono = (el) => el.font_family("JetBrains Mono");
+    const opts = rl.options;
+    const edited = !rl.loading && String(this.handoff.value() ?? "") !== rl.generated;
+    const choice = (id, label, on, enabled, tip, action) => h_flex().id(id).flex_none().h(24).px(9).items_center().rounded(UI.radius).border_1()
+      .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface)
+      .text_size(12).text_color(enabled ? (on ? t.foreground : t.muted) : t.dim)
+      .when(!enabled, (el) => el.opacity(0.5))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .when(enabled, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => action(cx)))
+      .child(label);
+    const label = (text) => div().text_size(UI.text.small).font_medium().text_color(t.muted).child(text);
+    const sameBudget = rl.reason === "presupuesto" && opts && rl.agent === opts.from;
+    const button = (id, text, primary, enabled, action) => h_flex().id(id).h(28).px(14).items_center().rounded(UI.radius)
+      .text_size(12.5).font_semibold().border_1()
+      .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.surface).text_color(primary ? t.background : t.foreground)
+      .when(!enabled, (el) => el.opacity(0.5))
+      .when(enabled, (el) => el.cursor_pointer().on_click((_e, cx) => action(cx)))
+      .child(text);
+
+    return v_flex().id("bond-relaunch").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(`Relanzar ${rl.name} con resumen`))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
+      .child(div().text_size(UI.text.small).text_color(t.dim).child(opts
+        ? `Ahora: ${opts.from} en ${opts.cwd}. Se cierra desde fuera y el nuevo arranca con el mismo nombre leyendo este traspaso (sin secretos).`
+        : "Leyendo la sesión, git y las decisiones del agente…"))
+      .child(v_flex().gap(4).child(label("Agente"))
+        .child(h_flex().gap(6).flex_wrap().children((opts?.agents ?? []).map((a) =>
+          choice(`rl-agent-${a.agent}`, a.agent, rl.agent === a.agent, a.available, a.available ? null : a.reason, (cx) => this.pick("agent", a.agent, cx))))))
+      .when(rl.agent === "pi", (el) => el.child(v_flex().gap(4).child(label("Modelo"))
+        .child(Input.new(this.model).h(28).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))))
+      .child(v_flex().gap(4).child(label("Motivo"))
+        .child(h_flex().gap(6).flex_wrap().children(RELAUNCH_REASONS.map((r) =>
+          choice(`rl-reason-${r.id}`, r.label, rl.reason === r.id, true, null, (cx) => this.pick("reason", r.id, cx))))))
+      .when(sameBudget, (el) => el.child(div().text_size(UI.text.small).text_color(t.waiting ?? t.blocked)
+        .child("Con el mismo agente el presupuesto seguirá agotado: elige otro.")))
+      .child(v_flex().gap(4)
+        .child(h_flex().items_center().gap(8)
+          .child(div().flex_1().child(label(edited ? "Traspaso (editado: no se regenera)" : "Traspaso")))
+          .when(edited, (el) => el.child(mono(div().id("rl-regenerate").text_size(UI.text.tiny).text_color(t.accent).cursor_pointer()
+            .on_click((_e, cx) => this.loadHandoff(cx))).child("Regenerar"))))
+        .child(Textarea.new(this.handoff).h(300).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(11.5)))
+      .when(Boolean(rl.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(rl.error)))
+      .child(h_flex().pt(6).gap(8).justify_end()
+        .child(button("rl-cancel", "Cancelar", false, !rl.busy, () => closeOverlay(props().overlay)))
+        .child(button("rl-go", rl.busy ? "Relanzando…" : "Relanzar", true, !rl.busy && !rl.loading && Boolean(rl.agent), (cx) => this.submitRelaunch(cx))));
   }
 
   render() {
+    if (this.view === "agent-menu") return this.renderAgentMenu(props() ?? {});
+    if (this.view === "relaunch") return this.renderRelaunch();
     const t = theme();
     const hasSelected = Boolean(this.selectedRunId || this.selectedTicketId);
     const sections = buildAgentsSections(

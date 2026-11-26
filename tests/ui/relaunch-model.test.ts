@@ -1,0 +1,43 @@
+// Issue #3 P2: the pure helpers of the «Relanzar con resumen» dialog (bond-agents/model.js).
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import path from 'node:path';
+
+// The mod is plain JS without types: imported by path, as the other mod-model tests do.
+const model: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
+const { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown } = model;
+
+describe('relaunch dialog helpers (issue #3)', () => {
+  it('builds the preview and POST paths, encoding name, agent and the reason text', () => {
+    assert.strictEqual(relaunchPath('run-1', 'gru'), '/runs/run-1/agents/gru/relaunch');
+    assert.strictEqual(
+      relaunchPath('run-1', 'gru', 'claude', 'contexto'),
+      '/runs/run-1/agents/gru/relaunch?agent=claude&reason=contexto%20lleno%20(la%20compactaci%C3%B3n%20fall%C3%B3)'
+    );
+    assert.strictEqual(relaunchPath('r', 'kevin', null, 'nope'), '/runs/r/agents/kevin/relaunch?reason=relanzado%20a%20mano');
+  });
+
+  it('sends the model only for pi and only when given, and the handoff as shown', () => {
+    assert.deepStrictEqual(relaunchBody({ agent: 'pi', model: ' lan/m ', reason: 'presupuesto', handoff: '# T' }), {
+      agent: 'pi', model: 'lan/m', reason: 'presupuesto agotado', handoff: '# T',
+    });
+    assert.deepStrictEqual(relaunchBody({ agent: 'claude', model: 'x', reason: 'rinde', handoff: '  ' }), { agent: 'claude', reason: 'el modelo no rinde' });
+  });
+
+  it('offers the reasons of the issue (context, budget, model, other)', () => {
+    assert.deepStrictEqual(RELAUNCH_REASONS.map((r: { id: string }) => r.id), ['contexto', 'presupuesto', 'rinde', 'otro']);
+  });
+
+  it('finds the name of a dead agent shown as a row (NAV-4588: «pi» row, terminal gru finished)', () => {
+    const row = { agentName: 'pi', pane: 'm/t1' };
+    const terminals = [{ address: 'm/t2', name: 'kevin' }];
+    const closed = [{ address: 'm/t1', name: 'gru' }];
+    assert.strictEqual(relaunchNameOf(row, terminals, closed, null), 'gru');
+    assert.strictEqual(relaunchNameOf(row, terminals, [], { hc_terminal: 'm/t1' }), 'gru', 'the run’s main terminal');
+    assert.strictEqual(relaunchNameOf({ pane: 'm/t2' }, terminals, closed, null), 'kevin');
+    assert.strictEqual(relaunchNameOf({ pane: 'm/t9', minion: 'Bad Name' }, terminals, closed, null), null);
+    // Already a row: not listed again under «Cerrados».
+    assert.deepStrictEqual(closedNotShown(closed, [row]), []);
+    assert.deepStrictEqual(closedNotShown(closed, []).map((c: { name: string }) => c.name), ['gru']);
+  });
+});

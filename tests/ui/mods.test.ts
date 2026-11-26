@@ -566,6 +566,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         })};`],
         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       ['bond-agents', {}, 'agents-unselected', []],
+      // Issue #3: the right-click menu and the «Relanzar con resumen» dialog (options loaded).
+      ['bond-agents', { view: 'agent-menu', runId: 'run-1', name: 'gru' }, 'agent-menu', []],
+      ['bond-agents', { view: 'relaunch', runId: 'run-1', name: 'gru' }, 'relaunch-loading', []],
+      ['bond-agents', { view: 'relaunch', runId: 'run-1', name: 'gru' }, 'relaunch-pi', [
+        ['    this.loadHandoff(cx);\n  }\n\n  /** Fetches', `    this.rl.options = { name: 'gru', from: 'pi', cwd: '/workspace/repo', default_model: null, agents: [{ agent: 'pi', available: true }, { agent: 'claude', available: true }, { agent: 'codex', available: false, reason: 'no está en la imagen del run' }], handoff: '# Traspaso' }; this.rl.agent = 'pi'; this.rl.reason = 'presupuesto'; this.rl.loading = false;\n  }\n\n  /** Fetches`]]],
     ];
     for (const [mod, props, name, replacements] of views) {
       const dir = path.join(scratch, `${mod}-${name}`);

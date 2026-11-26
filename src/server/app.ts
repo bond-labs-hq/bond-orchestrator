@@ -646,6 +646,52 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // Issue #3: the run's agents that ended and were not replaced (the panel's «Cerrados»).
+      const closedMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/closed-agents$/);
+      if (closedMatch && method === 'GET') {
+        try {
+          sendJson(200, await orchestrator.getClosedAgents(closedMatch[1]));
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      // Issue #3 «Relanzar con resumen»: GET the options and the handoff preview for one agent of
+      // the run; POST relaunches it (same kind or another) from that handoff.
+      const relaunchMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/agents\/([^/]+)\/relaunch$/);
+      if (relaunchMatch && (method === 'GET' || method === 'POST')) {
+        const runId = relaunchMatch[1];
+        const name = decodeURIComponent(relaunchMatch[2]);
+        try {
+          if (method === 'GET') {
+            const options = await orchestrator.relaunchOptions(runId, name);
+            const to = parsedUrl.searchParams.get('agent') || options.from;
+            const reason = parsedUrl.searchParams.get('reason') || 'relanzado a mano';
+            const handoff = await orchestrator.relaunchHandoff(runId, name, to, reason.slice(0, 200));
+            sendJson(200, { ...options, handoff });
+          } else {
+            const body = await readJson(128 * 1024);
+            sendJson(200, await orchestrator.relaunchAgent(runId, name, body));
+          }
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       // P7: «Terminado»: mark a running or waiting run as finished keeping container and session alive.
       const runFinishMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/finish$/);
       if (runFinishMatch && method === 'POST') {

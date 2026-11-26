@@ -217,6 +217,12 @@ export interface Run {
   /** P3 (D19): the run's hc machine (`bond-<runId>`) and its agent terminal (`<machine>/t1`). */
   hc_machine?: string | null;
   hc_terminal?: string | null;
+  /**
+   * Issue #3: the agent (and pi model) of this run after «Relanzar con resumen» with another
+   * one; null = the ticket's. Only the run changes, not the ticket (decision in the issue).
+   */
+  agent_override?: string | null;
+  model_override?: string | null;
   cost_usd: number;
   cleanup_pending?: boolean;
   /** P4: consecutive verification failures; at the limit the run goes to `blocked`. */
