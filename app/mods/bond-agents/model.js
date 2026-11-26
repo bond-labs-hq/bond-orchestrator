@@ -610,3 +610,38 @@ export function stuckAgentOf(reason) {
 export function resumePath(runId, name) {
   return `/runs/${encodeURIComponent(String(runId))}/agents/${encodeURIComponent(String(name))}/resume`;
 }
+
+// ---- LOOP P3 (issue #2): the run's loop strip ----
+
+/**
+ * What the Agents panel shows of a run's loop: null when the ticket has no loop; else a label
+ * («Loop · iteración 3 de 10») and the actions the person can take now.
+ */
+export function loopStripOf(run, ticket) {
+  const loop = ticket?.loop;
+  if (!run || !loop?.enabled) return null;
+  const max = loop.max_iterations ?? null;
+  const n = Number(run.loop_iteration ?? 0);
+  const of = max === null ? " (sin límite)" : ` de ${max}`;
+  const live = run.state === "running" || run.state === "waiting";
+  switch (run.loop_state ?? null) {
+    case null:
+      return { label: `Loop · sin iniciar${max === null ? " · sin límite" : ` · máx. ${max}`}`, tone: "dim", actions: live ? ["start"] : [] };
+    case "running":
+      return { label: `Loop · iteración ${n}${of}`, tone: "working", actions: ["pause", "stop"] };
+    case "finishing":
+      return { label: `Loop · evaluando · iteración ${n}${of}`, tone: "working", actions: ["stop"] };
+    case "paused":
+      return { label: `Loop · en pausa · iteración ${n}${of}`, tone: "waiting", actions: ["resume", "stop"] };
+    case "finished":
+      return { label: `Loop · terminado tras ${n} ${n === 1 ? "vuelta" : "vueltas"}`, tone: "dim", actions: [] };
+    case "stopped":
+      return { label: `Loop · parado tras ${n} ${n === 1 ? "vuelta" : "vueltas"}`, tone: "blocked", actions: live ? ["start"] : [] };
+    default:
+      return null;
+  }
+}
+
+/** The label of each loop action, and its API path. */
+export const LOOP_ACTIONS = { start: "Iniciar loop", pause: "Pausar", resume: "Reanudar", stop: "Parar" };
+export const loopActionPath = (runId, action) => `/runs/${encodeURIComponent(String(runId))}/loop/${action}`;

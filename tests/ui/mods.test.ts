@@ -569,6 +569,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         })};`],
         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       ['bond-agents', {}, 'agents-unselected', []],
+      // LOOP P3: the loop strip of a hub run (running, iteration 2 of 10).
+      ['bond-agents', {}, 'agents-loop-running', [
+        ['this.runs = [];', `this.runs = ${JSON.stringify([{ id: 'run-hub', ticket_id: 't-hub', state: 'running', loop_state: 'running', loop_iteration: 2 }])};`],
+        ['this.tickets = [];', `this.tickets = ${JSON.stringify([{ id: 't-hub', title: 'Hub', mode: 'hub', loop: { enabled: true, max_iterations: 10 } }])};`],
+        ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "run-hub";'],
+        ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       // Issue #3: the right-click menu and the «Relanzar con resumen» dialog (options loaded).
       ['bond-agents', { view: 'agent-menu', runId: 'run-1', name: 'gru' }, 'agent-menu', []],
       ['bond-agents', { view: 'relaunch', runId: 'run-1', name: 'gru' }, 'relaunch-loading', []],

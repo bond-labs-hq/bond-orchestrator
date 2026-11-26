@@ -248,6 +248,10 @@ export interface Run {
   /** Issue #3 P4: when to resume an agent whose budget ran out (ISO), and which one. */
   resume_at?: string | null;
   resume_agent?: string | null;
+  /** LOOP P3 (issue #2): the loop's state (none until «Iniciar loop»), review rounds and stalls. */
+  loop_state?: 'running' | 'paused' | 'finishing' | 'finished' | 'stopped' | null;
+  loop_iteration?: number;
+  loop_stalls?: number;
   cost_usd: number;
   cleanup_pending?: boolean;
   /** P4: consecutive verification failures; at the limit the run goes to `blocked`. */

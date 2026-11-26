@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -349,6 +349,7 @@ export default class BondAgents extends View {
     const closed = closedNotShown(this.closedByRun?.[s.run?.id], s.rows);
     const att = attentionOf(shown, s.state === "waiting" ? s.run?.failure_reason : null);
     const stuck = s.state === "waiting" && s.run ? stuckAgentOf(s.run.failure_reason) : null;
+    const loop = loopStripOf(s.run, s.ticket);
     const panels = Boolean(s.run && this.isPanels(s.run.id));
     const mono = (el) => el.font_family("JetBrains Mono");
     const divider = () => div().w_full().h(1).bg(t.border);
@@ -375,6 +376,14 @@ export default class BondAgents extends View {
         .when(Boolean(s.run), (el) => el.child(h_flex().w_full().p(2).gap(2).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
           .child(seg("agents-mode-tabs", "Pestañas", !panels))
           .child(seg("agents-mode-panels", "Paneles", panels)))))
+      // LOOP P3: the loop's state and the person's actions on it.
+      .when(Boolean(loop), (el) => el.child(h_flex().id("agents-loop").w_full().min_w(0).items_center().gap(8).px(8).py(6)
+        .rounded(UI.radius).bg(t.popover).border_1().border_color(t.border)
+        .child(div().size(6).flex_none().rounded(3).bg(loop.tone === "dim" ? t.dim : stateColor(t, loop.tone)))
+        .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).font_semibold().text_color(t.foreground)).child(loop.label))
+        .children(loop.actions.map((a) => mono(div().id(`agents-loop-${a}`).flex_none().text_size(UI.text.tiny).font_semibold()
+          .text_color(a === "stop" ? t.blocked : t.accent).cursor_pointer().hover((st) => st.text_color(t.foreground))
+          .on_click((_e, cx) => this.loopAction(s.run.id, a, cx))).child(LOOP_ACTIONS[a])))))
       // One attention notice
       .when(Boolean(att), (el) => el.child(v_flex().w_full().p(8).gap(4).rounded(UI.radius).bg(t.popover).border_1().border_color(waitColor)
         .child(h_flex().items_center().gap(6)
@@ -451,6 +460,20 @@ export default class BondAgents extends View {
       return;
     }
     openOverlay({ mod: "bond-agents", kind: "popup", width: 250, props: { view: "agent-menu", runId, name } });
+  }
+
+  /** LOOP P3: start, pause, resume or stop the run's loop. */
+  loopAction(runId, action, cx) {
+    cx.spawn(async (cx) => {
+      try {
+        await api(loopActionPath(runId, action), { method: "POST", body: {} });
+        if (action === "start") notify({ title: "Loop iniciado", body: "gru ejecuta el plan con el equipo (skill loop-lead).", level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+      } catch (e) {
+        notify({ title: `No se pudo ${LOOP_ACTIONS[action].toLowerCase()}`, body: String(e?.message ?? e), level: "error" });
+      }
+      cx.notify();
+    });
   }
 
   /** P4: «Reanudar al restablecerse»: the same agent goes on when its budget is back. */

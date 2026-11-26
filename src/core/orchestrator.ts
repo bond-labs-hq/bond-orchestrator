@@ -3,6 +3,7 @@ import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
 import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
+import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, askMessage, loopEnv, loopStartMessage, nextRound, type LoopState } from './loop.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
 import path from 'node:path';
@@ -1904,6 +1905,241 @@ export class Orchestrator {
       resumed.push(r.id);
     }
     return resumed;
+  }
+
+  // ---- LOOP P3 (issue #2): the loop engine --------------------------------------------
+
+  /** Per run: the next question number and the questions waiting for gru's answer. */
+  private loopAsks = new Map<string, { next: number; pending: Map<number, { agent: string; reply: (r: Record<string, unknown>) => Promise<void> }> }>();
+
+  /** gru's live terminal in the run, or null. */
+  private async gruAddress(run: Run): Promise<string | null> {
+    if (!run.hc_machine) return null;
+    try {
+      const terms = await this.hcClient.getMachineTerminals(run.hc_machine);
+      const live = terms.filter((t) => t.state === 'live');
+      return live.find((t) => t.name === 'gru')?.address ?? live.find((t) => t.address === run.hc_terminal)?.address ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private loopRun(runId: string): { run: Run; ticket: Ticket } {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
+    return { run, ticket };
+  }
+
+  /** Tell gru something about the loop (best effort: the loop state is what matters). */
+  private async tellGru(run: Run, text: string): Promise<void> {
+    const gru = await this.gruAddress(run);
+    if (!gru) return;
+    try {
+      await this.hcClient.sendText(gru, text);
+    } catch {
+      /* gru will read the state with bond-app loop status */
+    }
+  }
+
+  /** The questions still waiting when the loop ends get an answer that says so. */
+  private async dropLoopAsks(runId: string, why: string): Promise<void> {
+    const asks = this.loopAsks.get(runId);
+    this.loopAsks.delete(runId);
+    for (const p of asks?.pending.values() ?? []) await p.reply({ ok: false, message: why }).catch(() => {});
+  }
+
+  /**
+   * D6: «Iniciar loop» from the run. The ticket must have the loop enabled (hub, D7) and gru must
+   * be there. Installs the loop commands and skills in the run, turns on BOND_LOOP for every
+   * agent (loop.env through agent-env.sh: running agents see it from their next command), and
+   * tells gru to start with loop-lead.
+   */
+  async startLoop(runId: string): Promise<Run> {
+    const { run, ticket } = this.loopRun(runId);
+    if (!ticket.loop?.enabled) throw new ValidationError('Este ticket no tiene el modo loop activado');
+    if (ticket.mode !== 'hub') throw new ValidationError('El modo loop solo está disponible en tickets de hub');
+    if (run.state !== 'running' && run.state !== 'waiting') throw new ValidationError(`El loop arranca con el run en marcha o en espera (este está '${run.state}')`);
+    if (run.loop_state === 'running' || run.loop_state === 'paused' || run.loop_state === 'finishing') throw new ValidationError('El loop ya está en marcha');
+    if (!run.container_name || !run.hc_machine) throw new ValidationError('El run no tiene contenedor o sesión de hc');
+    const gru = await this.gruAddress(run);
+    if (!gru) throw new ValidationError('gru no está en marcha: relánzalo antes de iniciar el loop');
+
+    await this.installBondAppCli(run.container_name);
+    await this.ensureRunPrWatcher(run.id, run.container_name);
+    const skills = await this.dockerClient.exec(run.container_name, ['sh', '-c', LOOP_SKILLS_SCRIPT, 'bond-loop-skills', HUB_DIR], 'runner', 60_000);
+    if (skills.exitCode === 4) {
+      throw new ValidationError('La imagen del run trae un bond sin las skills del loop (loop-lead, loop-member): reconstruye la imagen con un bond que las incluya');
+    }
+    if (skills.exitCode !== 0) throw new Error(`No se pudieron instalar las skills del loop: ${skills.stderr.trim() || skills.stdout.trim()}`);
+    const env = await this.dockerClient.injectStdin(run.container_name, LOOP_ENV_ON_COMMAND, loopEnv(run.id), 'runner');
+    if (env.exitCode !== 0) throw new Error(`No se pudo activar el entorno del loop: ${env.stderr.trim()}`);
+
+    this.runRepo.update(run.id, { loop_state: 'running', loop_iteration: 0, loop_stalls: 0 });
+    this.loopAsks.set(run.id, { next: 1, pending: new Map() });
+    const max = ticket.loop.max_iterations;
+    await this.hcClient.sendText(gru, loopStartMessage(run.id, max));
+    this.agentEvent(run, 'loop.started', { max_iterations: max });
+    return this.runRepo.get(run.id)!;
+  }
+
+  async pauseLoop(runId: string): Promise<Run> {
+    const { run } = this.loopRun(runId);
+    if (run.loop_state !== 'running' && run.loop_state !== 'finishing') throw new ValidationError('No hay un loop en marcha que pausar');
+    this.runRepo.update(run.id, { loop_state: 'paused' });
+    await this.tellGru(run, '[bond-app loop] Pausa: termina el paso en curso, no repartas más trabajo y espera.');
+    this.agentEvent(run, 'loop.paused', { by: 'person' });
+    return this.runRepo.get(run.id)!;
+  }
+
+  async resumeLoop(runId: string): Promise<Run> {
+    const { run } = this.loopRun(runId);
+    if (run.loop_state !== 'paused') throw new ValidationError('El loop no está en pausa');
+    this.runRepo.update(run.id, { loop_state: 'running' });
+    if (!this.loopAsks.has(run.id)) this.loopAsks.set(run.id, { next: 1, pending: new Map() });
+    await this.tellGru(run, '[bond-app loop] La persona ha reanudado el loop: sigue donde lo dejaste.');
+    this.agentEvent(run, 'loop.resumed', {});
+    const fresh = this.runRepo.get(run.id)!;
+    if (fresh.state === 'waiting' && this.setState(run.id, 'waiting', 'running', null)) this.ticketRepo.updateStatus(fresh.ticket_id, 'running');
+    return this.runRepo.get(run.id)!;
+  }
+
+  /** Stop the loop (the person, or a stall): no more rounds; BOND_LOOP off; the run waits. */
+  async stopLoop(runId: string, reason = 'la persona lo ha parado'): Promise<Run> {
+    const { run } = this.loopRun(runId);
+    if (!run.loop_state || run.loop_state === 'finished' || run.loop_state === 'stopped') throw new ValidationError('No hay un loop que parar');
+    this.runRepo.update(run.id, { loop_state: 'stopped' });
+    if (run.container_name) await this.dockerClient.exec(run.container_name, LOOP_ENV_OFF_COMMAND, 'runner').catch(() => undefined);
+    await this.dropLoopAsks(run.id, 'El loop se ha parado: sigue sin gru y cuéntalo en tu informe.');
+    await this.tellGru(run, `[bond-app loop] El loop se ha parado (${reason}): no repartas más trabajo, deja el registro del loop al día y espera a la persona.`);
+    this.agentEvent(run, 'loop.stopped', { reason });
+    return this.runRepo.get(run.id)!;
+  }
+
+  /** The run waits for the person, with a reason (from running; or the reason changes). */
+  private loopWait(runId: string, reason: string): void {
+    const run = this.runRepo.get(runId);
+    if (!run) return;
+    if (run.state === 'running') {
+      if (this.setState(runId, 'running', 'waiting', reason)) this.ticketRepo.updateStatus(run.ticket_id, 'waiting');
+    } else if (run.state === 'waiting') {
+      this.runRepo.update(runId, { failure_reason: reason });
+    }
+  }
+
+  /**
+   * A request from the run's `bond-app ask|answer|loop` (FIFO). Returns the answer to write
+   * back, or null when it comes later (a question waits for gru's answer).
+   */
+  async handleLoopRequest(runId: string, req: Record<string, unknown>, reply: (r: Record<string, unknown>) => Promise<void>): Promise<Record<string, unknown> | null> {
+    const { run, ticket } = this.loopRun(runId);
+    const state = run.loop_state ?? null;
+    const active = state === 'running' || state === 'finishing';
+    const agent = typeof req.agent === 'string' ? req.agent.slice(0, 64) : '';
+    const text = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, LOOP_TEXT_MAX) : '');
+    const max = ticket.loop?.max_iterations ?? null;
+    // The leader's commands: from gru (BOND_AGENT <kind>/gru), or with no identity at all.
+    const isLead = !agent || agent.endsWith('/gru');
+    const lead = () => (isLead ? null : { ok: false, message: 'Solo gru, el líder del loop, puede usar este comando.' });
+
+    switch (req.cmd) {
+      case 'loop-status':
+        return { ok: true, message: `loop: ${state ?? 'sin iniciar'} · iteración ${run.loop_iteration ?? 0}${max === null ? ' (sin límite)' : ` de ${max}`}` };
+      case 'ask': {
+        if (!active) return { ok: false, message: 'No hay un loop en marcha: no hay líder al que preguntar.' };
+        const question = text(req.question);
+        if (!question) return { ok: false, message: 'La pregunta está vacía.' };
+        const gru = await this.gruAddress(run);
+        if (!gru) return { ok: false, message: 'gru no está en marcha: no hay a quién preguntar.' };
+        const asks = this.loopAsks.get(run.id) ?? { next: 1, pending: new Map() };
+        this.loopAsks.set(run.id, asks);
+        const n = asks.next++;
+        const who = agent.split('/').pop() || 'agente';
+        asks.pending.set(n, { agent: who, reply });
+        await this.hcClient.sendText(gru, askMessage(n, who, question));
+        this.agentEvent(run, 'loop.ask', { n, agent: who, question });
+        return null;
+      }
+      case 'answer': {
+        const denied = lead();
+        if (denied) return denied;
+        const n = Number(req.n);
+        const p = this.loopAsks.get(run.id)?.pending.get(n);
+        if (!p) return { ok: false, message: `No hay ninguna pregunta #${n} pendiente.` };
+        const answer = text(req.text);
+        if (!answer) return { ok: false, message: 'La respuesta está vacía.' };
+        this.loopAsks.get(run.id)!.pending.delete(n);
+        await p.reply({ ok: true, message: answer });
+        this.agentEvent(run, 'loop.answer', { n, agent: p.agent, answer });
+        return { ok: true, message: `Respuesta #${n} entregada a ${p.agent}.` };
+      }
+      case 'loop-next': {
+        const denied = lead();
+        if (denied) return denied;
+        if (!active) return { ok: false, message: `El loop no está en marcha (${state ?? 'sin iniciar'}).` };
+        const stallLimit = this.settingsRepo.getLoopDefaults().stall_iterations;
+        const round = nextRound({ iteration: run.loop_iteration ?? 0, stalls: run.loop_stalls ?? 0 }, req.progress === true, max, stallLimit);
+        this.runRepo.update(run.id, { loop_iteration: round.iteration, loop_stalls: round.stalls });
+        this.agentEvent(run, 'loop.iteration', { iteration: round.iteration, progress: req.progress === true, summary: text(req.summary) });
+        if (round.action === 'stall') {
+          const why = `${round.stalls} vueltas seguidas sin avance`;
+          await this.stopLoop(run.id, why);
+          this.loopWait(run.id, `Loop parado: ${why}. gru necesita a una persona.`);
+          return { ok: true, message: `Loop parado: ${why}. La persona decide cómo seguir.` };
+        }
+        if (round.action === 'finish') {
+          this.runRepo.update(run.id, { loop_state: 'finishing' });
+          return { ok: true, message: `Límite de ${max} iteraciones alcanzado: escribe la evaluación en el registro del loop y termina con bond-app loop finish --result pass|fail --report <ruta>.` };
+        }
+        return { ok: true, message: `Vuelta ${round.iteration}${max === null ? '' : ` de ${max}`} registrada. Sigue con la siguiente.` };
+      }
+      case 'loop-needs-human': {
+        const denied = lead();
+        if (denied) return denied;
+        if (!active) return { ok: false, message: `El loop no está en marcha (${state ?? 'sin iniciar'}).` };
+        const why = text(req.why) || 'sin motivo';
+        this.runRepo.update(run.id, { loop_state: 'paused' });
+        this.loopWait(run.id, `gru necesita a una persona: ${why}`);
+        this.agentEvent(run, 'loop.needs_human', { why });
+        return { ok: true, message: 'Avisada la persona: espera su respuesta (el loop queda en pausa).' };
+      }
+      case 'loop-finish': {
+        const denied = lead();
+        if (denied) return denied;
+        if (!active) return { ok: false, message: `El loop no está en marcha (${state ?? 'sin iniciar'}).` };
+        const result = req.result === 'pass' ? 'pass' : 'fail';
+        const report = text(req.report);
+        this.runRepo.update(run.id, { loop_state: 'finished' });
+        if (run.container_name) await this.dockerClient.exec(run.container_name, LOOP_ENV_OFF_COMMAND, 'runner').catch(() => undefined);
+        await this.dropLoopAsks(run.id, 'El loop ha terminado.');
+        this.agentEvent(run, 'loop.finished', { result, report, iteration: run.loop_iteration ?? 0 });
+        if (result === 'pass') {
+          // D5: a positive evaluation delivers as usual (verification, push, PR).
+          void this.deliverRun(run.id).catch(() => {});
+          return { ok: true, message: 'Evaluación positiva: bond-app entrega el run (verificación, push y PR).' };
+        }
+        this.loopWait(run.id, `Loop terminado con evaluación negativa: revisa ${report || 'el registro del loop'}.`);
+        return { ok: true, message: 'Evaluación negativa: el run espera a la persona.' };
+      }
+      default:
+        return { ok: false, message: `Comando de loop desconocido: ${String(req.cmd)}` };
+    }
+  }
+
+  /**
+   * The run's `bond-app` command (as root): the shell script (`pr`) and, for LOOP P3, the node
+   * CLI it hands `ask`, `answer` and `loop` to. Installed at start, and again when a loop
+   * starts on a run from before the loop existed.
+   */
+  async installBondAppCli(containerName: string): Promise<void> {
+    await this.dockerClient.injectStdin(containerName, ['sh', '-c', 'cat > /usr/local/bin/bond-app && chmod 0755 /usr/local/bin/bond-app'], BOND_APP_SCRIPT, 'root');
+    await this.dockerClient.injectStdin(
+      containerName,
+      ['sh', '-c', 'mkdir -p /usr/local/lib && cat > /usr/local/lib/bond-app-loop.js && chmod 0755 /usr/local/lib/bond-app-loop.js'],
+      BOND_APP_LOOP_CLI,
+      'root'
+    );
   }
 
   /** A `verifying` run with no delivery in progress (e.g. after a restart): resume it. */
@@ -3824,11 +4060,43 @@ export class Orchestrator {
     let stopped = false;
     let buffer = '';
 
+    const writeResult = async (reqId: string, result: Record<string, unknown>) => {
+      if (stopped) return;
+      const resultPath = `/var/run/bond-app/pr-${reqId}.json`;
+      try {
+        await this.dockerClient.injectStdin(
+          containerName,
+          ['sh', '-c', `cat > "${resultPath}.tmp" && chown runner:runner "${resultPath}.tmp" && chmod 0600 "${resultPath}.tmp" && mv "${resultPath}.tmp" "${resultPath}"`],
+          JSON.stringify(result),
+          'root'
+        );
+      } catch {
+        // the container may have stopped
+      }
+    };
+
     const handleLine = async (rawLine: string) => {
-      const match = /^([a-f0-9]+)\s+([A-Za-z0-9_-]{1,64})$/.exec(rawLine.trim());
+      // `<token> <reqId>` is `bond-app pr`; `<token> <reqId> <base64 json>` a LOOP P3 request.
+      const match = /^([a-f0-9]+)\s+([A-Za-z0-9_-]{1,64})(?:\s+([A-Za-z0-9+/=]{1,8000}))?$/.exec(rawLine.trim());
       if (!match) return;
-      const [, providedToken, reqId] = match;
+      const [, providedToken, reqId, payload] = match;
       if (!safeCompare(providedToken, token)) return;
+      if (payload) {
+        let req: Record<string, unknown>;
+        try {
+          req = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+        } catch {
+          return;
+        }
+        let out: Record<string, unknown> | null;
+        try {
+          out = await this.handleLoopRequest(runId, req, (r) => writeResult(reqId, r));
+        } catch (err) {
+          out = { ok: false, message: String((err as Error).message || err) };
+        }
+        if (out) await writeResult(reqId, out);
+        return;
+      }
 
       let result: Record<string, unknown>;
       try {
@@ -4077,74 +4345,8 @@ export class Orchestrator {
       // P7 / D6-rev (2026-11-25): per-run docker exec FIFO watcher + 0600 token via stdin + CLI
       await this.ensureRunPrWatcher(run.id, containerInfo.containerName);
 
-      const bondAppScript = `#!/bin/sh
-set -e
 
-if [ "$1" != "pr" ]; then
-  echo "bond-app: unknown command '$1'. Available: pr" >&2
-  exit 1
-fi
-
-if [ "$#" -gt 1 ]; then
-  echo "Error: bond-app pr takes no parameters (repo or branch). It delivers only the current run." >&2
-  exit 1
-fi
-
-PR_ENV="/var/run/bond-app/pr.env"
-FIFO="/var/run/bond-app/pr.fifo"
-if [ ! -f "$PR_ENV" ]; then
-  echo "Error: bond-app PR channel not configured at $PR_ENV" >&2
-  exit 1
-fi
-
-. "$PR_ENV"
-if [ -z "$BOND_APP_PR_TOKEN" ]; then
-  echo "Error: bond-app PR token missing" >&2
-  exit 1
-fi
-
-WAITED_FIFO=0
-while [ ! -p "$FIFO" ] && [ "$WAITED_FIFO" -lt 10 ]; do
-  sleep 0.2
-  WAITED_FIFO=$((WAITED_FIFO + 1))
-done
-if [ ! -p "$FIFO" ]; then
-  echo "Error: bond-app PR FIFO not available at $FIFO" >&2
-  exit 1
-fi
-
-REQ_ID="$(date +%s)-$$-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
-RES_FILE="/var/run/bond-app/pr-\${REQ_ID}.json"
-rm -f "$RES_FILE"
-
-printf '%s %s\\n' "$BOND_APP_PR_TOKEN" "$REQ_ID" > "$FIFO"
-
-WAITED=0
-while [ "$WAITED" -lt 600 ]; do
-  if [ -f "$RES_FILE" ]; then
-    RES=$(cat "$RES_FILE")
-    rm -f "$RES_FILE"
-    echo "$RES"
-    if echo "$RES" | grep -q '"ok":true' && echo "$RES" | grep -q '"pr_url"'; then
-      exit 0
-    else
-      exit 1
-    fi
-  fi
-  sleep 1
-  WAITED=$((WAITED + 1))
-done
-
-echo "Error: timed out waiting for bond-app PR response after 600s" >&2
-exit 1
-`;
-
-      await this.dockerClient.injectStdin(
-        containerInfo.containerName,
-        ['sh', '-c', 'cat > /usr/local/bin/bond-app && chmod 0755 /usr/local/bin/bond-app'],
-        bondAppScript,
-        'root'
-      );
+      await this.installBondAppCli(containerInfo.containerName);
 
       // Offline git rewrites for tests (L5), before any clone.
       if (!options.skipClone && options.gitInsteadOf) {
@@ -5232,3 +5434,71 @@ export function agentKindOfArgv(argv: string[] | undefined): SupportedAgent | nu
   }
   return best?.kind ?? null;
 }
+
+/** The run's `bond-app` command (P7 `pr`; LOOP P3 `ask`, `answer`, `loop` via the node CLI). */
+const BOND_APP_SCRIPT = `#!/bin/sh
+set -e
+
+case "$1" in
+  pr) ;;
+  # LOOP P3 (issue #2): the loop's commands go to the node CLI next to this script.
+  ask|answer|loop) exec node /usr/local/lib/bond-app-loop.js "$@" ;;
+  *)
+    echo "bond-app: unknown command '$1'. Available: pr, ask, answer, loop" >&2
+    exit 1
+    ;;
+esac
+
+if [ "$#" -gt 1 ]; then
+  echo "Error: bond-app pr takes no parameters (repo or branch). It delivers only the current run." >&2
+  exit 1
+fi
+
+PR_ENV="/var/run/bond-app/pr.env"
+FIFO="/var/run/bond-app/pr.fifo"
+if [ ! -f "$PR_ENV" ]; then
+  echo "Error: bond-app PR channel not configured at $PR_ENV" >&2
+  exit 1
+fi
+
+. "$PR_ENV"
+if [ -z "$BOND_APP_PR_TOKEN" ]; then
+  echo "Error: bond-app PR token missing" >&2
+  exit 1
+fi
+
+WAITED_FIFO=0
+while [ ! -p "$FIFO" ] && [ "$WAITED_FIFO" -lt 10 ]; do
+  sleep 0.2
+  WAITED_FIFO=$((WAITED_FIFO + 1))
+done
+if [ ! -p "$FIFO" ]; then
+  echo "Error: bond-app PR FIFO not available at $FIFO" >&2
+  exit 1
+fi
+
+REQ_ID="$(date +%s)-$$-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
+RES_FILE="/var/run/bond-app/pr-\${REQ_ID}.json"
+rm -f "$RES_FILE"
+
+printf '%s %s\\n' "$BOND_APP_PR_TOKEN" "$REQ_ID" > "$FIFO"
+
+WAITED=0
+while [ "$WAITED" -lt 600 ]; do
+  if [ -f "$RES_FILE" ]; then
+    RES=$(cat "$RES_FILE")
+    rm -f "$RES_FILE"
+    echo "$RES"
+    if echo "$RES" | grep -q '"ok":true' && echo "$RES" | grep -q '"pr_url"'; then
+      exit 0
+    else
+      exit 1
+    fi
+  fi
+  sleep 1
+  WAITED=$((WAITED + 1))
+done
+
+echo "Error: timed out waiting for bond-app PR response after 600s" >&2
+exit 1
+`;

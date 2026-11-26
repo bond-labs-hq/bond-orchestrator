@@ -77,6 +77,9 @@ export function initDatabase(dbPath: string): DatabaseSync {
       model_override TEXT,
       resume_at TEXT,
       resume_agent TEXT,
+      loop_state TEXT,
+      loop_iteration INTEGER NOT NULL DEFAULT 0,
+      loop_stalls INTEGER NOT NULL DEFAULT 0,
       cost_usd REAL NOT NULL DEFAULT 0.0,
       cleanup_pending INTEGER NOT NULL DEFAULT 0,
       verify_failures INTEGER NOT NULL DEFAULT 0,
@@ -173,9 +176,15 @@ export function initDatabase(dbPath: string): DatabaseSync {
       db.exec(`ALTER TABLE runs DROP COLUMN ${col};`);
     }
   }
-  for (const col of ['hc_machine', 'hc_terminal', 'agent_override', 'model_override', 'resume_at', 'resume_agent']) {
+  for (const col of ['hc_machine', 'hc_terminal', 'agent_override', 'model_override', 'resume_at', 'resume_agent', 'loop_state']) {
     if (!colNames.has(col)) {
       db.exec(`ALTER TABLE runs ADD COLUMN ${col} TEXT;`);
+    }
+  }
+  // LOOP P3 (issue #2): the loop's counters (review rounds; rounds in a row without progress).
+  for (const col of ['loop_iteration', 'loop_stalls']) {
+    if (!colNames.has(col)) {
+      db.exec(`ALTER TABLE runs ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0;`);
     }
   }
   if (!colNames.has('cleanup_pending')) {

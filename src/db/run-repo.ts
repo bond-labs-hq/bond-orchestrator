@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { LoopState } from '../core/loop.ts';
 import { randomUUID } from 'node:crypto';
 import { ACTIVE_TIMEOUT_STATES, type Run, type RunState, type FailureReason, type HubAnalysis, type RepoDelivery } from '../types.ts';
 
@@ -87,7 +88,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
-        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, resume_at = ?, resume_agent = ?, cost_usd = ?, cleanup_pending = ?,
+        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, resume_at = ?, resume_agent = ?, loop_state = ?, loop_iteration = ?, loop_stalls = ?, cost_usd = ?, cleanup_pending = ?,
         verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?, repo_states = ?,
         active_ms = ?, last_active_at = ?,
         started_at = ?, finished_at = ?, updated_at = ?, created_at = ?
@@ -105,6 +106,9 @@ export class RunRepository {
       merged.model_override || null,
       merged.resume_at || null,
       merged.resume_agent || null,
+      merged.loop_state || null,
+      merged.loop_iteration || 0,
+      merged.loop_stalls || 0,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
       merged.verify_failures || 0,
@@ -157,7 +161,7 @@ export class RunRepository {
     const stmt = this.db.prepare(`
       UPDATE runs SET
         state = ?, failure_reason = ?, container_id = ?, container_name = ?,
-        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, resume_at = ?, resume_agent = ?, cost_usd = ?, cleanup_pending = ?,
+        hc_machine = ?, hc_terminal = ?, agent_override = ?, model_override = ?, resume_at = ?, resume_agent = ?, loop_state = ?, loop_iteration = ?, loop_stalls = ?, cost_usd = ?, cleanup_pending = ?,
         verify_failures = ?, pr_url = ?, pr_number = ?, hub_analysis = ?, repo_states = ?,
         active_ms = ?, last_active_at = ?,
         started_at = ?, finished_at = ?, updated_at = ?
@@ -175,6 +179,9 @@ export class RunRepository {
       merged.model_override || null,
       merged.resume_at || null,
       merged.resume_agent || null,
+      merged.loop_state || null,
+      merged.loop_iteration || 0,
+      merged.loop_stalls || 0,
       merged.cost_usd,
       merged.cleanup_pending ? 1 : 0,
       merged.verify_failures || 0,
@@ -217,6 +224,9 @@ export class RunRepository {
       model_override: row.model_override ? String(row.model_override) : undefined,
       resume_at: row.resume_at ? String(row.resume_at) : undefined,
       resume_agent: row.resume_agent ? String(row.resume_agent) : undefined,
+      loop_state: row.loop_state ? (String(row.loop_state) as LoopState) : undefined,
+      loop_iteration: Number(row.loop_iteration || 0),
+      loop_stalls: Number(row.loop_stalls || 0),
       cost_usd: Number(row.cost_usd),
       cleanup_pending: Boolean(row.cleanup_pending),
       verify_failures: Number(row.verify_failures || 0),

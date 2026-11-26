@@ -646,6 +646,30 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // LOOP P3 (issue #2): «Iniciar loop» and the person's pause, resume and stop.
+      const loopMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/loop\/(start|pause|resume|stop)$/);
+      if (loopMatch && method === 'POST') {
+        const [, runId, action] = loopMatch;
+        try {
+          const run = action === 'start' ? await orchestrator.startLoop(runId)
+            : action === 'pause' ? await orchestrator.pauseLoop(runId)
+            : action === 'resume' ? await orchestrator.resumeLoop(runId)
+            : await orchestrator.stopLoop(runId);
+          sendJson(200, run);
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       // Issue #3 P4: «Reanudar al restablecerse»: the same agent goes on when its budget is back.
       const resumeMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/agents\/([^/]+)\/resume$/);
       if (resumeMatch && method === 'POST') {

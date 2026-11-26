@@ -56,3 +56,19 @@ describe('stuck agent in the run’s reason (issue #3 P3)', () => {
     assert.strictEqual(m.stuckAgentOf(null), null);
   });
 });
+
+describe('the run’s loop strip (LOOP P3)', () => {
+  it('label and actions per loop state; nothing without the ticket’s loop', async () => {
+    const m: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
+    const t = (max: number | null) => ({ loop: { enabled: true, max_iterations: max } });
+    const run = (o: Record<string, unknown>) => ({ id: 'r', state: 'running', loop_iteration: 0, ...o });
+    assert.strictEqual(m.loopStripOf(run({}), { loop: { enabled: false } }), null);
+    assert.deepStrictEqual(m.loopStripOf(run({}), t(10)), { label: 'Loop · sin iniciar · máx. 10', tone: 'dim', actions: ['start'] });
+    assert.deepStrictEqual(m.loopStripOf(run({ loop_state: 'running', loop_iteration: 3 }), t(10)), { label: 'Loop · iteración 3 de 10', tone: 'working', actions: ['pause', 'stop'] });
+    assert.deepStrictEqual(m.loopStripOf(run({ loop_state: 'paused', loop_iteration: 3 }), t(null)).actions, ['resume', 'stop']);
+    assert.strictEqual(m.loopStripOf(run({ loop_state: 'paused', loop_iteration: 3 }), t(null)).label, 'Loop · en pausa · iteración 3 (sin límite)');
+    assert.deepStrictEqual(m.loopStripOf(run({ loop_state: 'finished', loop_iteration: 1 }), t(10)), { label: 'Loop · terminado tras 1 vuelta', tone: 'dim', actions: [] });
+    assert.deepStrictEqual(m.loopStripOf(run({ state: 'failed' }), t(10)).actions, [], 'no start on a run that is over');
+    assert.strictEqual(m.loopActionPath('run 1', 'start'), '/runs/run%201/loop/start');
+  });
+});
