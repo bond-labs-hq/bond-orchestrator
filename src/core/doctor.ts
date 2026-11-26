@@ -329,18 +329,27 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const herdrAppRes = await runCommand('herdr-app', ['--version']);
   const herdrAppVer = herdrAppRes.ok ? extractSemver(herdrAppRes.stdout) : null;
   const herdrAppOk = Boolean(herdrAppVer && compareVersions(herdrAppVer, MIN_HERDR_APP_VERSION) >= 0);
+  // Installed but unable to start: a system library is missing (usually the graphical stack on a
+  // server or a minimal install, e.g. libxcb.so.1).
+  const missingLib = herdrAppRes.ok
+    ? null
+    : /error while loading shared libraries: ([^\s:]+)/.exec(`${herdrAppRes.stderr}\n${herdrAppRes.error ?? ''}`)?.[1] ?? null;
   checks.push({
     id: 'herdr-app',
     name: 'herdr-app',
     status: herdrAppOk ? 'ok' : 'fail',
     essential: true,
-    detail: !herdrAppRes.ok
+    detail: missingLib
+      ? `installed but cannot start: missing system library ${missingLib}`
+      : !herdrAppRes.ok
       ? `not found (min ${MIN_HERDR_APP_VERSION})`
       : herdrAppOk
         ? `${herdrAppVer} (>= ${MIN_HERDR_APP_VERSION})`
         : `${herdrAppVer ?? 'unknown'} < ${MIN_HERDR_APP_VERSION}`,
     fix: herdrAppOk
       ? undefined
+      : missingLib
+      ? `Install the package that provides ${missingLib} (herdr-app is a desktop app; on Debian/Ubuntu: sudo apt install libxcb1 libxkbcommon0, on Arch: sudo pacman -S libxcb libxkbcommon)`
       : fixByPlatform(platform, {
           linux: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (linux-x86_64 or linux-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,
           macos: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (macos-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,

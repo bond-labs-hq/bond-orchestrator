@@ -46,6 +46,11 @@ import {
   launcherPaths,
   removeLauncher,
 } from '../../scripts/app-install.ts';
+import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
+/** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
+const BOND_PIN = readBondVersionFromEnv();
+/** What `npm ls -g --json <pkg>` prints with bond-app at `version` in the global install. */
+const npmLsGlobal = (version: string) => JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version } } });
 
 /** The package's own version: a faked installed bond-app is never older than this checkout. */
 const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -223,7 +228,7 @@ describe('P5 Windows platform support', () => {
             if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
             if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
             if (cmd === 'hc') return okCmd('hc 0.1.22');
-            if (cmd === 'bond') return okCmd('bond 1.16.8');
+            if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
             if (cmd === 'gh') return okCmd('gh version 2.60.0');
             if (cmd === 'icacls') return okCmd(`${args[0]} DESKTOP\\jose:(F)\nSuccessfully processed 1 files`);
             return failCmd('unexpected');
@@ -253,7 +258,7 @@ describe('P5 Windows platform support', () => {
             if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
             if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
             if (cmd === 'hc') return okCmd('hc 0.1.22');
-            if (cmd === 'bond') return okCmd('bond 1.16.8');
+            if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
             if (cmd === 'gh') return okCmd('gh version 2.60.0');
             if (cmd === 'icacls') {
               return okCmd(`${args[0]} DESKTOP\\jose:(F)\nBUILTIN\\Users:(R)\nSuccessfully processed 1 files`);
@@ -433,8 +438,9 @@ describe('P5 Windows platform support', () => {
             }
             if (cmd === 'herdr-app') return appInstalled ? okCmd('herdr-app 0.1.18') : failCmd('missing');
             if (cmd === 'hc') return hcInstalled ? okCmd('hc 0.1.22') : failCmd('missing');
-            if (cmd === 'bond') return okCmd('bond 1.16.8');
+            if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
             if (cmd === 'bond-app') return okCmd(PKG_VERSION);
+          if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
             if (cmd === 'icacls') return okCmd('processed');
             return failCmd(`unexpected ${cmd}`);
           },

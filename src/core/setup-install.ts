@@ -174,6 +174,26 @@ function extractSemver(text: string): string | null {
   return m ? m[1] : null;
 }
 
+/**
+ * The version of a package in npm's global install, or null when it is not there. Asking
+ * `bond-app --version` is not enough: under `npx` the PATH holds npx's own copy, and bond up to
+ * 1.16.8 shipped a `bond-app` shim that ran its own, older dependency.
+ */
+export async function globalNpmVersion(
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
+  name: string
+): Promise<string | null> {
+  // `npm ls` exits 1 when the package is missing but still prints its JSON.
+  const res = await runCommand('npm', ['ls', '-g', '--depth=0', '--json', name], 30_000);
+  try {
+    const tree = JSON.parse(res.stdout || '{}') as { dependencies?: Record<string, { version?: unknown }> };
+    const version = tree.dependencies?.[name]?.version;
+    return typeof version === 'string' ? version : null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveTargetKey(platform: NodeJS.Platform, arch: string): string | null {
   if (platform === 'linux' && arch === 'x64') return 'linux-x86_64';
   if (platform === 'linux' && arch === 'arm64') return 'linux-aarch64';
@@ -755,10 +775,11 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     steps.push({ id: 'bond', ok: true, detail });
   }
 
-  const bondAppRes = await runCommand('bond-app', ['--version'], 10_000);
-  const installedBondAppVer = bondAppRes.ok ? extractSemver(bondAppRes.stdout) : null;
+  // bond-app must be in npm's global install (what `bond-app service` and `update` use), not
+  // just on the PATH: under `npx` the PATH has npx's temporary copy.
+  const installedBondAppVer = await globalNpmVersion(runCommand, '@jmanuelcorral/bond-app');
   const bondAppNeedsInstall =
-    !bondAppRes.ok || (installedBondAppVer !== null && compareVersions(installedBondAppVer, bondAppVersion) < 0);
+    installedBondAppVer === null || compareVersions(installedBondAppVer, bondAppVersion) < 0;
 
   if (!bondAppNeedsInstall) {
     const detail = `${installedBondAppVer ?? bondAppVersion} (>= ${bondAppVersion})`;
@@ -1078,31 +1099,8 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
 
   log(`bond-app update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
-  // 1. Update @jmanuelcorral/bond-app via npm (public registry)
-  if (dryRun) {
-    const detail = `would run: npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
-    logStep('✓', 'bond-app', detail);
-    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
-  } else {
-    const npmRes = await runCommand(
-      'npm',
-      ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
-      180_000
-    );
-    if (!npmRes.ok) {
-      const fix = `npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
-      logStep('✗', 'bond-app', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
-      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
-      return { ok: false, dryRun, steps, imageOutdated: false };
-    }
-    const verRes = await runCommand('bond-app', ['--version'], 10_000);
-    const ver = verRes.ok ? extractSemver(verRes.stdout) : null;
-    const detail = ver ? `updated to ${ver}` : 'updated';
-    logStep('✓', 'bond-app', detail);
-    steps.push({ id: 'bond-app', ok: true, detail });
-  }
-
-  // 2. Update @jmanuelcorral/bond via npm (public registry)
+  // 1. Update @jmanuelcorral/bond via npm (public registry). bond goes first: up to 1.16.8 it
+  //    shipped its own `bond-app` bin, and npm would refuse to install bond-app over it (EEXIST).
   if (dryRun) {
     const detail = `would run: npm install -g @jmanuelcorral/bond@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
     logStep('✓', 'bond CLI', detail);
@@ -1124,6 +1122,29 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     const detail = ver ? `updated to ${ver}` : 'updated';
     logStep('✓', 'bond CLI', detail);
     steps.push({ id: 'bond', ok: true, detail });
+  }
+
+  // 2. Update @jmanuelcorral/bond-app via npm (public registry)
+  if (dryRun) {
+    const detail = `would run: npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
+    logStep('✓', 'bond-app', detail);
+    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+  } else {
+    const npmRes = await runCommand(
+      'npm',
+      ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
+      180_000
+    );
+    if (!npmRes.ok) {
+      const fix = `npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
+      logStep('✗', 'bond-app', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
+      return { ok: false, dryRun, steps, imageOutdated: false };
+    }
+    const ver = await globalNpmVersion(runCommand, '@jmanuelcorral/bond-app');
+    const detail = ver ? `updated to ${ver}` : 'updated';
+    logStep('✓', 'bond-app', detail);
+    steps.push({ id: 'bond-app', ok: true, detail });
   }
 
   // 3. Reinstall layout, mods and themes into herdr-app

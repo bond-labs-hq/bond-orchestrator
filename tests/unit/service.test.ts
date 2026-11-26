@@ -20,6 +20,9 @@ import {
 import { runDoctor, type CommandOutput, type DoctorDeps } from '../../src/core/doctor.ts';
 import { runSetup, type FetchLike, type SetupDeps } from '../../src/core/setup-install.ts';
 import { handleStart, runCli } from '../../src/cli.ts';
+import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
+/** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
+const BOND_PIN = readBondVersionFromEnv();
 
 /** The package's own version: a faked installed bond-app is never older than this checkout. */
 const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -314,7 +317,7 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
         if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
-        if (cmd === 'bond') return okCmd('bond 1.16.8');
+        if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
         if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd();
         if (cmd === 'systemctl' && args[1] === 'is-active') return svcActive ? okCmd('active') : failCmd('inactive');
@@ -372,8 +375,9 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
         if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
-        if (cmd === 'bond') return okCmd('bond 1.16.8');
+        if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'bond-app') return okCmd(`bond-app ${PKG_VERSION}`);
+        if (cmd === 'npm' && args[0] === 'ls') return okCmd(JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version: PKG_VERSION } } }));
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
         return failCmd();
       },

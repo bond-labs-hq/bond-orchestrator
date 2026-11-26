@@ -21,6 +21,11 @@ import {
 import { install, removeApp } from '../../scripts/app-install.ts';
 import { runCli } from '../../src/cli.ts';
 import type { CommandOutput } from '../../src/core/doctor.ts';
+import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
+/** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
+const BOND_PIN = readBondVersionFromEnv();
+/** What `npm ls -g --json <pkg>` prints with bond-app at `version` in the global install. */
+const npmLsGlobal = (version: string) => JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version } } });
 
 /** The package's own version: a faked installed bond-app is never older than this checkout. */
 const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -238,11 +243,12 @@ describe('bond-app setup (P2)', () => {
           return fs.existsSync(bin) ? okCmd('hc 0.1.22') : failCmd('not found');
         }
         if (cmd === 'bond') {
-          return bondInstalled ? okCmd('bond 1.16.8') : failCmd('not found');
+          return bondInstalled ? okCmd(`bond ${BOND_PIN}`) : failCmd('not found');
         }
         if (cmd === 'bond-app') {
           return bondAppInstalled ? okCmd(PKG_VERSION) : failCmd('not found');
         }
+        if (cmd === 'npm' && args[0] === 'ls') return okCmd(bondAppInstalled ? npmLsGlobal(PKG_VERSION) : '{}');
         if (cmd === 'npm' && args[0] === 'install') {
           if (args.some((a) => a.startsWith('@jmanuelcorral/bond@'))) bondInstalled = true;
           if (args.some((a) => a.startsWith('@jmanuelcorral/bond-app@'))) bondAppInstalled = true;
@@ -258,7 +264,7 @@ describe('bond-app setup (P2)', () => {
     assert.ok(res.record);
     assert.strictEqual(res.record.herdr_app, '0.1.18');
     assert.strictEqual(res.record.hc, '0.1.22');
-    assert.strictEqual(res.record.bond, '1.16.8');
+    assert.strictEqual(res.record.bond, BOND_PIN);
     assert.strictEqual(res.record.platform, 'linux');
 
     // Extracted binaries & symlinks
@@ -276,8 +282,14 @@ describe('bond-app setup (P2)', () => {
     assert.ok(logs.some((l) => l.includes('PATH') && l.includes('.local/bin')));
 
     // npm install used public registry
-    const npmCalls = commandsRun.filter((c) => c.cmd === 'npm');
-    assert.strictEqual(npmCalls.length, 2);
+    const npmCalls = commandsRun.filter((c) => c.cmd === 'npm' && c.args[0] === 'install');
+    assert.deepStrictEqual(
+      npmCalls.map((c) => c.args[2]),
+      [`@jmanuelcorral/bond@${BOND_PIN}`, `@jmanuelcorral/bond-app@${PKG_VERSION}`]
+    );
+    // bond-app is looked up in npm's global install, not on the PATH (npx puts its copy there).
+    assert.ok(commandsRun.some((c) => c.cmd === 'npm' && c.args[0] === 'ls' && c.args.includes('@jmanuelcorral/bond-app')));
+    assert.ok(!commandsRun.some((c) => c.cmd === 'bond-app'));
     assert.ok(npmCalls.every((c) => c.args.includes(NPM_PUBLIC_REGISTRY_ARG)));
 
     // Never ran docker build (D5)
@@ -309,7 +321,7 @@ describe('bond-app setup (P2)', () => {
     });
     assert.strictEqual(res2.ok, true);
     assert.strictEqual(fetchCalls.length, 0);
-    assert.ok(!commandsRun.some((c) => c.cmd === 'npm'));
+    assert.ok(!commandsRun.some((c) => c.cmd === 'npm' && c.args[0] === 'install'));
     assert.strictEqual(readSetupRecord(dataDir)!.at, '2026-11-25T16:00:00.000Z');
   });
 
@@ -379,8 +391,9 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === 'image') return failCmd('no image');
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
-          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'bond-app') return okCmd(PKG_VERSION);
+          if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
           return failCmd('not found');
         },
       }),
@@ -423,8 +436,9 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
-          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'bond-app') return okCmd(PKG_VERSION);
+          if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
           return failCmd('not found');
         },
       })
@@ -506,9 +520,10 @@ describe('bond-app setup (P2)', () => {
       assert.strictEqual(res.ok, true);
       assert.strictEqual(res.imageOutdated, true);
       assert.strictEqual(appInstalled, true);
-      assert.deepStrictEqual(npmCalls, [
-        ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
+      // bond first: up to 1.16.8 it owned the `bond-app` bin and npm refused bond-app over it.
+      assert.deepStrictEqual(npmCalls.filter((a) => a[0] === 'install'), [
         ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
+        ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
       ]);
       assert.ok(systemctlCalls.some((a) => a.includes('restart') && a.includes('bond-app.service')));
       assert.ok(logs.some((l) => l.includes('Runner image') && l.includes('not rebuilt automatically')));

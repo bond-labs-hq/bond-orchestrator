@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Silence ExperimentalWarning for stripTypeScriptTypes in Node >= 22.15
+// Silence the ExperimentalWarnings of stripTypeScriptTypes (Node >= 22.15) and node:sqlite
+// (Node 22): both are what bond-app is built on, and the warning only confuses whoever installs it.
 const origEmit = process.emit;
 process.emit = function (name, data, ...args) {
   if (
     name === 'warning' &&
     typeof data === 'object' &&
     data &&
-    String(data.message).includes('stripTypeScriptTypes')
+    /stripTypeScriptTypes|SQLite is an experimental feature/.test(String(data.message))
   ) {
     return false;
   }

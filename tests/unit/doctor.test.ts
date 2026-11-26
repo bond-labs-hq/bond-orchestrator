@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 import { runDoctor, type DoctorDeps, type CommandOutput } from '../../src/core/doctor.ts';
 import { handleDoctor } from '../../src/cli.ts';
+import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
+/** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
+const BOND_PIN = readBondVersionFromEnv();
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
@@ -60,7 +63,7 @@ describe('bond-app doctor (P1)', () => {
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
         if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
-        if (cmd === 'bond') return okCmd('bond 1.16.8');
+        if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
         if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd('HOME=/tmp');
         if (cmd === 'systemctl' && args[1] === 'is-active') return okCmd('active');
@@ -83,6 +86,25 @@ describe('bond-app doctor (P1)', () => {
     assert.strictEqual(report.summary.warn, 0);
     assert.strictEqual(report.checks.length, 11);
     assert.ok(report.checks.every((c) => c.status === 'ok'));
+  });
+
+  it('says herdr-app is installed but cannot start when a system library is missing', async () => {
+    const healthy = healthyDeps();
+    const report = await runDoctor({
+      dataDir,
+      home: homeDir,
+      deps: healthyDeps({
+        runCommand: async (cmd, args) =>
+          cmd === 'herdr-app'
+            ? failCmd('herdr-app: error while loading shared libraries: libxcb.so.1: cannot open shared object file: No such file or directory')
+            : healthy.runCommand!(cmd, args),
+      }),
+    });
+    const check = report.checks.find((c) => c.id === 'herdr-app')!;
+    assert.strictEqual(check.status, 'fail');
+    assert.match(check.detail, /installed but cannot start: missing system library libxcb\.so\.1/);
+    assert.match(check.fix ?? '', /apt install libxcb1 libxkbcommon0/);
+    assert.match(check.fix ?? '', /pacman -S libxcb libxkbcommon/);
   });
 
   it('fails with platform-specific fixes on linux, darwin, and win32', async () => {
@@ -132,7 +154,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === 'image') return failCmd('No such image');
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
-          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return failCmd('not found');
           if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd('HOME=/tmp');
           if (cmd === 'systemctl' && args[1] === 'is-active') return okCmd('active');
@@ -174,7 +196,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === 'image') return failCmd('No such image');
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
-          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
           return failCmd('unexpected');
         },
@@ -237,7 +259,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === 'image') return failCmd('default image not found');
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
-          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
           return failCmd('unexpected');
         },
@@ -267,7 +289,7 @@ describe('bond-app doctor (P1)', () => {
           }
           if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
-          if (cmd === 'bond') return okCmd('bond 1.16.8');
+          if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
           return failCmd('unexpected');
         },
