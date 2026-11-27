@@ -162,3 +162,38 @@ describe('hub teams take the agents the image really carries (not a pi-only defa
     }
   });
 });
+
+describe('«Login de Azure» in a new ticket: tenant and subscription among those the session sees', () => {
+  it('groups subscriptions by tenant, defaults to the session’s, and a tenant pick narrows the subscriptions', async () => {
+    const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
+    const T1 = 'aaaaaaaa-0000-0000-0000-000000000001';
+    const T2 = 'bbbbbbbb-0000-0000-0000-000000000002';
+    const session = {
+      configured: true,
+      subscription: { id: SUB_B, name: 'Prod' },
+      subscriptions: [
+        { id: SUB_A, name: 'Dev', tenant_id: T1, tenant_name: 'Contoso' },
+        { id: SUB_B, name: 'Prod', tenant_id: T1, tenant_name: 'Contoso' },
+        { id: '33333333-3333-3333-3333-333333333333', name: 'Cliente', tenant_id: T2 },
+      ],
+    };
+    const def = board.azureChoices(session);
+    assert.deepStrictEqual(def.tenants, [{ id: T1, label: 'Contoso' }, { id: T2, label: 'tenant bbbbbbbb' }]);
+    assert.deepStrictEqual([def.tenant, def.subscription, def.subs.length], [T1, SUB_B, 2], 'the session’s default');
+    const other = board.azureChoices(session, T2);
+    assert.deepStrictEqual([other.tenant, other.subscription, other.subs.map((x: any) => x.name)], [T2, '33333333-3333-3333-3333-333333333333', ['Cliente']]);
+    assert.strictEqual(board.azureChoices(session, T1, SUB_A).subscription, SUB_A);
+    assert.strictEqual(board.azureChoices(session, T2, SUB_A).subscription, '33333333-3333-3333-3333-333333333333', 'a subscription of another tenant is not kept');
+    assert.deepStrictEqual(board.azureChoices({ configured: false }), { tenants: [], tenant: null, subs: [], subscription: null });
+  });
+
+  it('the session summary carries each subscription’s tenant name (from az’s profile)', async () => {
+    const { azureLoginSummary } = await import('../../src/db/settings-repo.ts');
+    const profile = JSON.stringify({ subscriptions: [
+      { id: SUB_A, name: 'Dev', tenantId: 't1', tenantDisplayName: 'Contoso', isDefault: true, user: { name: 'a@b' } },
+      { id: SUB_B, name: 'Prod', tenantId: 't2', tenantDefaultDomain: 'fabrikam.onmicrosoft.com', user: { name: 'a@b' } },
+    ] });
+    const s = azureLoginSummary(JSON.stringify({ version: 1, profile, msal: '{}', subscription_id: SUB_A }), '2026-11-27T10:00:00Z');
+    assert.deepStrictEqual(s.subscriptions!.map((x) => x.tenant_name), ['Contoso', 'fabrikam.onmicrosoft.com']);
+  });
+});

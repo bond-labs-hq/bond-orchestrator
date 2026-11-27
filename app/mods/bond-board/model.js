@@ -793,3 +793,25 @@ export const INIT_ARGV = ["sh", "-c", [
   "printf '  y esta pestaña se cierra sola. El estado está en el panel Agentes.\\n\\n'",
   "exec sh",
 ].join("; ")];
+
+/**
+ * «Login de Azure» in a new ticket: the tenants the Azure session sees (by their name when az
+ * knows it), the chosen one (by default the tenant of the session's default subscription),
+ * its subscriptions and the chosen subscription (the default one when it is in that tenant,
+ * else the first). `tenantSel`/`subSel` are the person's picks, null for the defaults.
+ */
+export function azureChoices(session, tenantSel = null, subSel = null) {
+  const subs = Array.isArray(session?.subscriptions) ? session.subscriptions : [];
+  const tenants = [];
+  for (const x of subs) {
+    if (!x?.tenant_id || tenants.some((t) => t.id === x.tenant_id)) continue;
+    tenants.push({ id: x.tenant_id, label: x.tenant_name || `tenant ${x.tenant_id.slice(0, 8)}` });
+  }
+  const defSub = subs.find((x) => x.id === session?.subscription?.id) ?? subs[0] ?? null;
+  const tenant = tenants.some((t) => t.id === tenantSel) ? tenantSel : defSub?.tenant_id ?? tenants[0]?.id ?? null;
+  const inTenant = subs.filter((x) => !tenant || x.tenant_id === tenant);
+  const subscription = inTenant.some((x) => x.id === subSel)
+    ? subSel
+    : (inTenant.find((x) => x.id === defSub?.id) ?? inTenant[0])?.id ?? null;
+  return { tenants, tenant, subs: inTenant, subscription };
+}

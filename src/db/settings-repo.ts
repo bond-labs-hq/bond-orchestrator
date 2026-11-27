@@ -75,10 +75,10 @@ export interface AzureLoginDoc {
   subscription_id: string | null;
 }
 
-type AzureProfile = { subscriptions?: Array<{ id?: unknown; name?: unknown; tenantId?: unknown; isDefault?: unknown; user?: { name?: unknown } }> };
+type AzureProfile = { subscriptions?: Array<{ id?: unknown; name?: unknown; tenantId?: unknown; tenantDisplayName?: unknown; tenantDefaultDomain?: unknown; isDefault?: unknown; user?: { name?: unknown } }> };
 
 /** The subscriptions of an azureProfile.json ({id, name, tenant_id, default}); [] when unreadable. */
-export function azureSubscriptions(profileText: string): Array<{ id: string; name: string; tenant_id: string; default: boolean; user: string }> {
+export function azureSubscriptions(profileText: string): Array<{ id: string; name: string; tenant_id: string; tenant_name: string; default: boolean; user: string }> {
   try {
     const doc = JSON.parse(profileText.replace(/^\uFEFF/, '')) as AzureProfile;
     return (doc.subscriptions ?? [])
@@ -87,6 +87,10 @@ export function azureSubscriptions(profileText: string): Array<{ id: string; nam
         id: String(s.id),
         name: typeof s.name === 'string' ? s.name : String(s.id),
         tenant_id: typeof s.tenantId === 'string' ? s.tenantId : '',
+        // az writes the tenant's name and domain in its profile: what the ticket's selector shows.
+        tenant_name: typeof s.tenantDisplayName === 'string' && s.tenantDisplayName
+          ? s.tenantDisplayName
+          : typeof s.tenantDefaultDomain === 'string' ? s.tenantDefaultDomain : '',
         default: s.isDefault === true,
         user: typeof s.user?.name === 'string' ? s.user.name : '',
       }));
@@ -111,7 +115,7 @@ export function azureLoginSummary(configJson: string | null | undefined, updated
     user: chosen?.user || subs[0]?.user || undefined,
     tenant_id: chosen?.tenant_id || undefined,
     subscription: chosen ? { id: chosen.id, name: chosen.name } : null,
-    subscriptions: subs.map((s) => ({ id: s.id, name: s.name, tenant_id: s.tenant_id })),
+    subscriptions: subs.map((s) => ({ id: s.id, name: s.name, tenant_id: s.tenant_id, ...(s.tenant_name ? { tenant_name: s.tenant_name } : {}) })),
   };
   if (updatedAt) {
     out.updated_at = updatedAt;

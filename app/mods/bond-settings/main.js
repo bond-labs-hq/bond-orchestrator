@@ -1147,7 +1147,7 @@ export default class BondSettings extends View {
     const subs = az.subscriptions ?? [];
     // Several tenants: each subscription says which one it lives in.
     const tenants = new Set(subs.map((x) => x.tenant_id).filter(Boolean));
-    const subLabel = (sub) => (tenants.size > 1 && sub.tenant_id ? `${sub.name} · tenant ${sub.tenant_id.slice(0, 8)}` : sub.name);
+    const subLabel = (sub) => (tenants.size > 1 && sub.tenant_id ? `${sub.name} · ${sub.tenant_name || `tenant ${sub.tenant_id.slice(0, 8)}`}` : sub.name);
     if (on && !this.azureTenantLoaded && az.tenant_id) {
       this.azureTenantLoaded = true;
       this.azureTenant.set_value(az.tenant_id);

@@ -27,7 +27,7 @@ import {
   deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
-  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, repoCheckQuery,
+  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 
@@ -164,6 +164,7 @@ export default class BondBoard extends View {
       this.azureLoginOn = false;
       this.azureTouched = false;
       this.azureSub = null; // null = the default subscription of Ajustes (D4)
+      this.azureTenantSel = null; // null = the tenant of that default subscription
       this.azureSession = null;
       cx.spawn(async (cx) => {
         try {
@@ -501,7 +502,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedPr ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
-          azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: this.azureSub,
+          azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: azureChoices(this.azureSession, this.azureTenantSel ?? null, this.azureSub ?? null).subscription,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         })
       : validateNewTicket({
@@ -514,7 +515,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
-          azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: this.azureSub,
+          azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: azureChoices(this.azureSession, this.azureTenantSel ?? null, this.azureSub ?? null).subscription,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         });
     this.errors = check.errors;
@@ -1445,8 +1446,7 @@ export default class BondBoard extends View {
     const az = this.azureSession;
     const usable = Boolean(az?.configured) && !az?.expired;
     const on = usable && this.azureLoginOn;
-    const subs = az?.subscriptions ?? [];
-    const chosen = this.azureSub ?? az?.subscription?.id ?? null;
+    const pick = azureChoices(az, this.azureTenantSel ?? null, this.azureSub ?? null);
     const why = !az ? "comprobando la sesión de Azure…"
       : !az.configured ? "sin sesión de Azure: inicia sesión en Ajustes → Azure"
       : az.expired ? "la sesión de Azure ha caducado: vuelve a iniciarla en Ajustes → Azure" : null;
@@ -1465,11 +1465,18 @@ export default class BondBoard extends View {
       .when(on, (el) => el
         .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
           .child("Los agentes del run usan az con tu cuenta: tienen en Azure tus mismos permisos, producción incluida. La sesión va al run por stdin y se va con el contenedor."))
-        .when(subs.length > 1, (el2) => el2.child(h_flex().pl(22).gap(6).flex_wrap().items_center()
+        // Tenant and subscription, among those the session sees (one session; decision 2026-11-27).
+        .child(h_flex().id("azure-tenants").pl(22).gap(6).flex_wrap().items_center()
+          .child(div().text_size(UI.text.tiny).text_color(t.muted).child("Tenant:"))
+          .children(pick.tenants.length > 1
+            ? pick.tenants.map((tn) => this.choice(`azure-tenant-${tn.id}`, tn.label, pick.tenant === tn.id,
+              () => { this.azureTenantSel = tn.id; this.azureSub = null; }))
+            : [div().text_size(UI.text.tiny).text_color(t.foreground).child(pick.tenants[0]?.label ?? "—")]))
+        .child(h_flex().id("azure-subs").pl(22).gap(6).flex_wrap().items_center()
           .child(div().text_size(UI.text.tiny).text_color(t.muted).child("Suscripción:"))
-          .children(subs.map((sub) => this.choice(`azure-sub-${sub.id}`, sub.name, chosen === sub.id,
-            () => { this.azureSub = sub.id === az.subscription?.id ? null : sub.id; })))))
-        .when(subs.length === 1, (el2) => el2.child(div().pl(22).text_size(UI.text.tiny).text_color(t.muted).child(`Suscripción: ${subs[0].name}`))));
+          .children(pick.subs.length > 1
+            ? pick.subs.map((sub) => this.choice(`azure-sub-${sub.id}`, sub.name, pick.subscription === sub.id, () => { this.azureSub = sub.id; }))
+            : [div().text_size(UI.text.tiny).text_color(t.foreground).child(pick.subs[0]?.name ?? "—")])));
   }
 
   /** LOOP P1: the loop is for hub tickets only (v1, decision D7). */
