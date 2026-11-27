@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.3.0 — 2026-11-27
+
+### Novedades
+
+- **Modo loop** (tickets de hub): gru ejecuta un plan aprobado con el equipo sin que estés delante, una vuelta de revisión por iteración.
+  - Se activa por ticket («Nuevo ticket» → Opciones → «Modo loop», con sus iteraciones o sin límite) y se arranca desde el run con **«Iniciar loop»**. Ahí eliges el plan («Historia del ticket» o un fichero de `docs/plans/`), las iteraciones y tus instrucciones para gru, que quedan al principio del registro del loop (`docs/loops/<run>.md`).
+  - Con el loop en marcha: **«Mensaje a gru»**, Pausar, Reanudar y Parar en el panel Agentes. El equipo pregunta a gru con `bond-app ask`. gru cierra cada vuelta con `bond-app loop next`, te pide ayuda con `bond-app loop needs-human` (el run queda en espera hasta que tú lo decidas) y termina con `bond-app loop finish`: con `pass` se entrega como siempre; con `fail`, el run espera.
+  - bond-app lleva la cuenta: al llegar al máximo de iteraciones pide la evaluación, y tras varias vueltas seguidas sin avance (Ajustes → Avanzado) para el loop. gru puede subir las ramas del run para probarlas en entornos, nunca a una rama principal.
+  - Necesita bond 1.17.0 (skills `loop-lead` y `loop-member`), que la imagen del runner ya instala. Si el hub ya tiene su propia copia de esas skills, se respeta, y lo que añade bond-app no entra en el git del hub.
+- **Login de Azure en los runs:**
+  - Ajustes → Azure → «Iniciar sesión en Azure…» inicia sesión con código de dispositivo (`az login` en un contenedor efímero). Desde ahí se elige la suscripción por defecto y se cierra la sesión. `bond-app doctor` muestra la cuenta, la suscripción y cuándo caduca (unos 90 días).
+  - «Nuevo ticket» → Opciones → **«Login de Azure»**, marcado cuando hay sesión, con la suscripción si hay varias. Los agentes del run usan `az` sin `az login`, con tus permisos (la casilla lo avisa). La sesión llega al run por stdin (ficheros 0600 en `~/.azure`) y se va con el contenedor.
+- **Relanzar un agente con resumen** (clic derecho sobre el agente): se cierra y arranca otro, del mismo tipo o de otro, que lee un traspaso de lo hecho (sesión, git y decisiones, sin secretos). Funciona aunque el agente se haya quedado sin contexto o sin presupuesto.
+- **Agentes atascados:** el run avisa cuando un agente se queda con el contexto lleno o sin presupuesto, y ofrece relanzarlo con resumen o **reanudarlo solo** cuando vuelva su presupuesto.
+- **Análisis del hub:**
+  - Si lo que falta es solo la opinión del agente de análisis, «Seguir sin ellos…» arranca el equipo igualmente.
+  - Los resultados salen como una línea de avisos en el panel Agentes, con un diálogo de detalle.
+  - Mientras se analiza, el panel muestra «Analizando el hub · m:ss» y la pestaña inicial explica qué está pasando.
+
+### Cambios
+
+- gru, el líder de un run de hub, arranca sin pedir permisos (como el resto de agentes del run).
+- pi compacta antes en modelos de contexto pequeño también dentro de los runs.
+
+### Correcciones
+
+- Los hubs de Azure Repos se detectan en «Nuevo ticket», y su URL se acepta en el campo del hub. El análisis del hub propone repos de Azure.
+- El panel Agentes enseña el espacio donde está gru y cierra el de `bond-init` que sobra si abriste el run mientras se analizaba. Cancelar o borrar un run cierra todos sus espacios.
+- El aviso de gru pidiendo a una persona ya no desaparece a los dos segundos.
+
 ## v0.2.2 — 2026-11-26
 
 ### Correcciones

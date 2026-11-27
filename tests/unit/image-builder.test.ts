@@ -240,7 +240,10 @@ describe('image-builder: agent list and staged config/credentials (image plan P2
     assert.ok(docker.includes('--with-bond'), 'bond installed by setup.sh (P4)');
     assert.ok(!/@jmanuelcorral\/bond@/.test(docker), 'bond no longer installed inline in the Dockerfile');
     const versions = fs.readFileSync(path.join(runnerContext, 'versions.env'), 'utf8');
-    assert.match(versions, /^BOND_VERSION=1\.16\.\d+$/m, 'bond pinned >= 1.16.4 (first with tui)');
+    const pin = /^BOND_VERSION=(\d+)\.(\d+)\.(\d+)$/m.exec(versions);
+    assert.ok(pin, 'bond pinned to an exact version');
+    const [maj, min, pat] = pin!.slice(1).map(Number);
+    assert.ok(maj > 1 || min > 16 || (min === 16 && pat >= 4), 'bond pinned >= 1.16.4 (first with tui)');
     assert.ok(!/pi-coding-agent/.test(docker), 'pi now comes from setup.sh, not the Dockerfile');
     assert.ok(docker.includes('build-config') && docker.includes('build-creds'), 'staged dirs COPYed');
   });
