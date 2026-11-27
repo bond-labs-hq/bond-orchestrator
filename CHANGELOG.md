@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.7 — 2026-11-27
+
+### Cambios
+
+- La imagen del runner instala bond 1.17.1: la skill `loop-lead` ya no da por hecho que bond-app limita el push dentro del run. Reconstruye la imagen para tenerla.
+
 ## v0.3.6 — 2026-11-27
 
 ### Novedades
