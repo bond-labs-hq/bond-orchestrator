@@ -1003,11 +1003,10 @@ export class Orchestrator {
   /**
    * Git inside the run (decision 2026-11-25): the person's identity, `push.default=current`
    * with autoSetupRemote, and — with `withCredentials` — a credential helper reading each
-   * host's token from a 0600 file (written by stdin, never argv/env/image) plus a pre-push
-   * hook that only lets the run's branch through: no other branch, no deletion, no
-   * non-fast-forward, nothing under .github/workflows (the delivery's own barriers). The
-   * hook is a guardrail, not a lock: the delivery still checks everything on its push.
-   * `repos` are the run's checkouts with their base (the hook diffs against it).
+   * host's token from a 0600 file (written by stdin, never argv/env/image). No push
+   * restrictions inside the run (decision 2026-11-27, the person's): the agents push as the
+   * person would; bond-app's own delivery keeps its checks on its push.
+   * `repos` are the run's checkouts with their base (bondapp.base, read by the handoff).
    */
   async prepareGit(
     containerName: string,

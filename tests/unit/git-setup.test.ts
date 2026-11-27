@@ -1,6 +1,6 @@
 // Decision 2026-11-25 (git en el run): the agents of a run commit with the person's identity,
 // reach the remote with the run's token (0600 file behind a credential helper, by stdin) and
-// only push the run's branch (pre-push hook). Here: what bond-app sends into the container.
+// push as the person would (no bond-app hook since 2026-11-27). Here: what bond-app sends into the container.
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
@@ -117,5 +117,27 @@ describe('git en el run (decisión 2026-11-25)', () => {
       await h.orch.stop();
       fs.rmSync(h.tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('no push restrictions from bond-app inside the run (decision 2026-11-27)', () => {
+  it('no pre-push hook nor core.hooksPath; an older run loses both, and the repos’ own hooks work again', async () => {
+    const { GIT_SETUP_COMMAND } = await import('../../src/core/delivery.ts');
+    const { spawnSync } = await import('node:child_process');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-git-nohook-'));
+    const hookDir = path.join(home, '.config', 'bond-app', 'git-hooks');
+    fs.mkdirSync(hookDir, { recursive: true });
+    fs.writeFileSync(path.join(hookDir, 'pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: path.join(home, '.config') };
+    spawnSync('git', ['config', '--global', 'core.hooksPath', hookDir], { env });
+    const run = spawnSync(GIT_SETUP_COMMAND[0], GIT_SETUP_COMMAND.slice(1), {
+      env, input: JSON.stringify({ name: 'Ana', email: 'ana@x.test', branch: 'feat/x', repos: [], creds: [] }), encoding: 'utf8',
+    });
+    assert.strictEqual(run.status, 0, run.stderr);
+    const hooksPath = spawnSync('git', ['config', '--global', '--get', 'core.hooksPath'], { env, encoding: 'utf8' });
+    assert.strictEqual(hooksPath.stdout.trim(), '', 'core.hooksPath unset');
+    assert.ok(!fs.existsSync(path.join(hookDir, 'pre-push')), 'the old hook is gone');
+    assert.strictEqual(spawnSync('git', ['config', '--global', '--get', 'user.email'], { env, encoding: 'utf8' }).stdout.trim(), 'ana@x.test');
+    fs.rmSync(home, { recursive: true, force: true });
   });
 });

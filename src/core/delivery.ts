@@ -241,9 +241,9 @@ export function tail(text: string, lines = 20, maxChars = 2000): string {
  * Decision 2026-11-25 (git en el run): runs inside the container as `runner` (node), with a
  * JSON object on stdin — { name, email, branch, repos: [{dir, base}], creds: [{host, token}] }.
  * Sets the person's identity and push defaults, writes each host's token to
- * ~/.config/bond-app/git-credentials.d/<host> (0600) behind a credential helper, and a
- * global pre-push hook that only lets the run's branch through (fast-forward, no deletion,
- * nothing under .github/workflows). Tokens only travel on stdin. Plain JS on purpose: it is
+ * ~/.config/bond-app/git-credentials.d/<host> (0600) behind a credential helper. No push
+ * restrictions inside the run (decision 2026-11-27): the pre-push hook older versions
+ * installed is removed. Tokens only travel on stdin. Plain JS on purpose: it is
  * serialised with toString() and run with `node -e`.
  */
 function gitSetupInContainer() {
@@ -261,8 +261,6 @@ function gitSetupInContainer() {
   git('config', '--global', 'user.email', String(cfg.email));
   git('config', '--global', 'push.default', 'current');
   git('config', '--global', 'push.autoSetupRemote', 'true');
-  git('config', '--global', 'core.hooksPath', hookDir);
-  fs.writeFileSync(path.join(dir, 'git-push-branch'), String(cfg.branch) + '\n', { mode: 0o600 });
   for (const r of cfg.repos || []) {
     try { git('-C', String(r.dir), 'config', 'bondapp.base', String(r.base)); } catch (e) { /* not a checkout yet */ }
   }
@@ -288,29 +286,15 @@ function gitSetupInContainer() {
     try { git('config', '--global', '--unset-all', 'credential.helper'); } catch (e) { /* none set */ }
     git('config', '--global', 'credential.helper', '!' + helper);
   }
-  fs.writeFileSync(path.join(hookDir, 'pre-push'), [
-    '#!/bin/sh',
-    '# bond-app: a push from the run only updates the run branch, fast-forward, and never',
-    '# touches .github/workflows (the same barriers as the delivery).',
-    'branch=$(cat "$HOME/.config/bond-app/git-push-branch" 2>/dev/null)',
-    'zero=0000000000000000000000000000000000000000',
-    'base=$(git config bondapp.base 2>/dev/null || true)',
-    'while read -r lref lsha rref rsha; do',
-    '  [ -n "$rref" ] || continue',
-    '  if [ "$rref" != "refs/heads/$branch" ]; then echo "bond-app: desde el run solo se hace push de su rama ($branch), no de $rref" >&2; exit 1; fi',
-    '  if [ "$lsha" = "$zero" ]; then echo "bond-app: la rama del run no se borra" >&2; exit 1; fi',
-    '  from=',
-    '  if [ "$rsha" != "$zero" ]; then',
-    '    if ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then echo "bond-app: la rama remota tiene commits que no tienes; haz git fetch y unelos antes del push" >&2; exit 1; fi',
-    '    if ! git merge-base --is-ancestor "$rsha" "$lsha"; then echo "bond-app: push que no es fast-forward rechazado (desde el run no se fuerza)" >&2; exit 1; fi',
-    '    from=$rsha',
-    '  elif [ -n "$base" ]; then',
-    '    from=$(git merge-base "$lsha" "origin/$base" 2>/dev/null || true)',
-    '  fi',
-    '  if [ -n "$from" ] && [ -n "$(git diff --name-only "$from" "$lsha" -- .github/workflows)" ]; then echo "bond-app: el push cambia .github/workflows; eso no sale de un run" >&2; exit 1; fi',
-    'done',
-    'exit 0',
-    ''].join('\n'), { mode: 0o700 });
+  // Decision 2026-11-27: no push restrictions from bond-app inside the run (the person's
+  // call). A run configured by an older bond-app had a global pre-push hook behind
+  // core.hooksPath, which also hid the repos' own hooks: both go.
+  try {
+    const current = execFileSync('git', ['config', '--global', '--get', 'core.hooksPath'], { encoding: 'utf8' }).trim();
+    if (current === hookDir) git('config', '--global', '--unset', 'core.hooksPath');
+  } catch (e) { /* not set */ }
+  fs.rmSync(path.join(hookDir, 'pre-push'), { force: true });
+  fs.rmSync(path.join(dir, 'git-push-branch'), { force: true });
 }
 
 /** The command that runs gitSetupInContainer (its config on stdin). */
