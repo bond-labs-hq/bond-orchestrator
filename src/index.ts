@@ -30,6 +30,8 @@ export async function bootstrap(configOverrides = {}, hooks: ServerHooks = {}) {
   );
 
   await orchestrator.start();
+  // «Hay versión nueva»: ask npm now and once a day (BOND_APP_UPDATE_CHECK=0 turns it off).
+  if (config.updateCheck) orchestrator.updates.start();
 
   const server = createServer(orchestrator, hooks);
 

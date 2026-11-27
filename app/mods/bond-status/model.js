@@ -91,3 +91,16 @@ export function statusSummary(state, versions) {
     },
   };
 }
+
+/**
+ * «Hay versión nueva» in the status bar: what is newer (bond-app first, then bond), from the
+ * orchestrator's GET /system/updates. Null when everything is up to date or not known yet.
+ */
+export function updateNotice(u) {
+  if (!u || !u.available) return null;
+  const parts = [];
+  if (u.bond_app?.update) parts.push(`bond-app ${u.bond_app.latest}`);
+  if (u.bond?.update) parts.push(`bond ${u.bond.latest}`);
+  if (!parts.length) return null;
+  return { text: `${parts.join(" y ")} disponible${parts.length > 1 ? "s" : ""}: actualizar` };
+}

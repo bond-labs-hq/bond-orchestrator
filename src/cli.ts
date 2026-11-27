@@ -18,6 +18,7 @@ import type { ServerHooks } from './server/app.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
 import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
 import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
+import { collectDiagnosis, ISSUE_REPO } from './core/diagnose.ts';
 import {
   maybeHandleFirstRun,
   runSetup,
@@ -549,6 +550,103 @@ export async function handleStatus(args: string[]): Promise<number> {
   return res.running ? 0 : 1;
 }
 
+/**
+ * `bond-app diagnose [--out <file.zip>] [--issue [--yes]]`: the logs, doctor, versions, the
+ * service and the last runs in a zip without secrets (works with the orchestrator down).
+ * `--issue` shows what it will send and, once confirmed, opens an issue in jmanuelcorral/bond-app
+ * with gh; the zip is attached by the person (GitHub's API cannot attach files).
+ */
+export async function handleDiagnose(args: string[]): Promise<number> {
+  let dataDir = defaultDataDir();
+  let home = defaultHerdrAppHome();
+  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let host = process.env.BOND_APP_HOST || '127.0.0.1';
+  let out: string | null = null;
+  let issue = false;
+  let yes = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const value = () => {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error(`${arg} requires a value`);
+      return v;
+    };
+    if (arg === '--data-dir') dataDir = path.resolve(value());
+    else if (arg === '--home') home = path.resolve(value());
+    else if (arg === '--port') port = parseInt(value(), 10);
+    else if (arg === '--host') host = value();
+    else if (arg === '--out') out = path.resolve(value());
+    else if (arg === '--issue') issue = true;
+    else if (arg === '--yes' || arg === '-y') yes = true;
+    else if (arg === '-h' || arg === '--help') {
+      console.log(`Usage: bond-app diagnose [--out <file.zip>] [--issue [--yes]] [--data-dir <dir>] [--home <dir>]
+
+Zips the orchestrator and herdr-app logs, bond-app doctor, versions (bond, hc, herdr-app,
+docker), the user service and the last runs, with tokens and credentials replaced by ***.
+--issue shows the summary it will send and opens an issue in ${ISSUE_REPO} with gh; then
+drag the zip into the issue.`);
+      return 0;
+    } else throw new Error(`unknown option '${arg}' for diagnose`);
+  }
+
+  console.log('Recogiendo el diagnóstico (doctor, versiones, logs)…');
+  const report = await runDoctor({ port, host, dataDir, home });
+  let service: { status: string; unitPath: string | null } | undefined;
+  try {
+    const st = await getServiceStatus({ dataDir });
+    service = { status: JSON.stringify(st, null, 2), unitPath: st.unitPath };
+  } catch {}
+  const d = await collectDiagnosis({ dataDir, herdrAppHome: home, doctorJson: JSON.stringify(report, null, 2), service, version: VERSION });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const zipPath = out ?? path.join(dataDir, 'diagnostics', `bond-app-diagnose-${stamp}.zip`);
+  fs.mkdirSync(path.dirname(zipPath), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(zipPath, d.zip, { mode: 0o600 });
+  console.log(`\nZip: ${zipPath}`);
+  console.log(`Contiene: ${d.files.join(', ')}`);
+  console.log('Tokens y credenciales sustituidos por ***. Revísalo antes de compartirlo si quieres.');
+  if (!issue) return 0;
+
+  const auth = await new Promise<boolean>((resolve) => {
+    const child = spawn('gh', ['auth', 'status'], { stdio: 'ignore', shell: process.platform === 'win32' });
+    child.on('error', () => resolve(false));
+    child.on('exit', (code) => resolve(code === 0));
+  });
+  if (!auth) {
+    console.error(`\nPara abrir la issue hace falta gh con sesión (gh auth login). Mientras, abre una a mano en https://github.com/${ISSUE_REPO}/issues/new y adjunta el zip.`);
+    return 1;
+  }
+  const firstFail = report.checks.find((c) => c.status === 'fail') ?? report.checks.find((c) => c.status === 'warn');
+  const title = `Diagnóstico: ${firstFail ? `${firstFail.name} — ${firstFail.detail}`.slice(0, 90) : 'informe'} (bond-app ${VERSION}, ${report.platform})`;
+  console.log(`\n--- Se abrirá esta issue en ${ISSUE_REPO} ---\nTítulo: ${title}\n\n${d.summary}\n--- fin ---\n`);
+  if (!yes) {
+    process.stdout.write('¿La abro? [s/N] ');
+    const answer = await new Promise<string>((resolve) => {
+      process.stdin.resume();
+      process.stdin.once('data', (b) => { process.stdin.pause(); resolve(String(b).trim().toLowerCase()); });
+    });
+    if (!['s', 'si', 'sí', 'y', 'yes'].includes(answer)) {
+      console.log('No se ha abierto nada. El zip queda en', zipPath);
+      return 0;
+    }
+  }
+  const bodyFile = path.join(path.dirname(zipPath), `issue-${stamp}.md`);
+  fs.writeFileSync(bodyFile, d.summary, { mode: 0o600 });
+  const url = await new Promise<string | null>((resolve) => {
+    let outText = '';
+    const child = spawn('gh', ['issue', 'create', '-R', ISSUE_REPO, '--title', title, '--body-file', bodyFile], { stdio: ['ignore', 'pipe', 'inherit'], shell: process.platform === 'win32' });
+    child.stdout.on('data', (b) => { outText += String(b); });
+    child.on('error', () => resolve(null));
+    child.on('exit', (code) => resolve(code === 0 ? (/https:\/\/\S+/.exec(outText)?.[0] ?? outText.trim()) : null));
+  });
+  if (!url) {
+    console.error('gh no pudo abrir la issue. El zip queda en', zipPath);
+    return 1;
+  }
+  console.log(`\nIssue abierta: ${url}`);
+  console.log(`Ahora arrastra el zip a un comentario de la issue (GitHub no deja adjuntarlo por API):\n  ${zipPath}`);
+  return 0;
+}
+
 export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<number> {
   let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
@@ -859,6 +957,7 @@ Commands:
   open      Open herdr-app and switch to the bond layout
   status    Check the status of the orchestrator and herdr-app integration
   doctor    Diagnose requirements, binaries, mods, data dir, orchestrator and image
+  diagnose  Zip logs and diagnostics (no secrets) to report a problem; --issue opens a GitHub issue
 
 Options:
   -v, --version  Show version number
@@ -1057,6 +1156,8 @@ export async function runCli(argv: string[], setupDeps?: SetupDeps): Promise<num
       return await handleStatus(rest);
     case 'doctor':
       return await handleDoctor(rest);
+    case 'diagnose':
+      return await handleDiagnose(rest);
     default:
       console.error(`bond-app: unknown command '${cmd}'\n`);
       printHelp();

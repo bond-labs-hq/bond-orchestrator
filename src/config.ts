@@ -41,6 +41,8 @@ export interface AppConfig {
   stuckCheckIntervalMs: number;
   /** A pi agent with a full context (or a failed compaction) is relaunched with a handoff on its own; BOND_APP_AUTO_RELAUNCH=0 turns it off. */
   autoRelaunchContext: boolean;
+  /** Ask npm at start and once a day whether bond-app or bond have a newer version; BOND_APP_UPDATE_CHECK=0 turns it off. */
+  updateCheck: boolean;
   /** P4: time limit of each verify command. */
   verifyTimeoutMs: number;
   /**
@@ -160,6 +162,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     maxVerifyFailures: Math.max(1, parseInt(process.env.BOND_APP_MAX_VERIFY_FAILURES || '3', 10) || 3),
     stuckCheckIntervalMs: Math.max(0, parseInt(process.env.BOND_APP_STUCK_CHECK_MS || '60000', 10) || 0),
     autoRelaunchContext: process.env.BOND_APP_AUTO_RELAUNCH !== '0',
+    updateCheck: process.env.BOND_APP_UPDATE_CHECK !== '0',
     verifyTimeoutMs: 10 * 60 * 1000,
     analysisCommand: parseAnalysisCommand(process.env.BOND_APP_ANALYSIS_COMMAND),
     analysisTimeoutMs: 5 * 60 * 1000,

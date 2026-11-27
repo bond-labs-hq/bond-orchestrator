@@ -33,7 +33,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { props, theme, openOverlay, closeOverlay, notify, shared, setShared, exec, run } from "herdr";
-import { api, diagnose, health, resetToken, startCommand, apiUrl } from "./api.js";
+import { api, diagnose, health, resetToken, startCommand, updateCommand, diagnoseCommand, apiUrl } from "./api.js";
 import { UI, stateColor } from "./brand.js";
 import { buildPiModelsDoc, validateConfigJson, normalizeBaseUrl, parseModelIds, suggestSuggestionModel, suggestDefaultModel, toggleModelLine } from "./pi-models.js";
 
@@ -335,6 +335,7 @@ export default class BondSettings extends View {
     if (!this.doctorLoaded) {
       this.doctorLoaded = true;
       this.loadDoctor(cx);
+      this.loadUpdates(cx);
     }
     if (!this.loopLoaded) {
       this.loopLoaded = true;
@@ -382,6 +383,65 @@ export default class BondSettings extends View {
       }
       cx.notify();
     });
+  }
+
+  /** «Hay versión nueva»: what the orchestrator learnt from npm; «Comprobar ahora» asks again. */
+  loadUpdates(cx, force = false) {
+    this.updatesBusy = force;
+    cx.spawn(async (cx) => {
+      try {
+        this.updates = await api("/system/updates", force ? { method: "POST", body: {} } : undefined);
+      } catch {}
+      this.updatesBusy = false;
+      cx.notify();
+    });
+  }
+
+  /** `bond-app update` in a space of its own on this computer: bond-app, bond, mods and service. */
+  runUpdate() {
+    try {
+      run("space.new", { name: "bond-app update", machine: "", argv: updateCommand() });
+      notify({ title: "Actualizando bond-app", body: "Mira el espacio «bond-app update»: al terminar, el orquestador se reinicia.", level: "info" });
+    } catch (e) {
+      this.error = `Actualizar: ${String(e?.message ?? e)}`;
+    }
+  }
+
+  /** «Exportar diagnóstico» / «Abrir issue»: bond-app diagnose in a space of its own (works with the orchestrator down). */
+  runDiagnose(issue) {
+    try {
+      run("space.new", { name: issue ? "bond-app issue" : "bond-app diagnose", machine: "", argv: diagnoseCommand(issue) });
+    } catch (e) {
+      this.error = `Diagnóstico: ${String(e?.message ?? e)}`;
+    }
+  }
+
+  diagnoseBlock() {
+    const t = theme();
+    return v_flex().id("diagnose-block").gap(8)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Informar de un problema"))
+        .child(this.button("diagnose-zip", "Exportar diagnóstico", false, () => this.runDiagnose(false)))
+        .child(this.button("diagnose-issue", "Abrir issue en GitHub", false, () => this.runDiagnose(true))))
+      .child(this.note("Un zip con los logs del orquestador y de herdr-app, el estado de la instalación, las versiones, el servicio y los últimos runs, sin tokens ni credenciales. «Abrir issue» te enseña lo que va a enviar y te pregunta antes; el zip lo adjuntas tú a la issue."));
+  }
+
+  versionsBlock() {
+    const t = theme();
+    const u = this.updates;
+    const row = (id, name, p) => h_flex().id(id).gap(8).items_center()
+      .child(div().w(90).flex_none().text_size(UI.text.small).font_semibold().text_color(t.foreground).child(name))
+      .child(div().flex_1().text_size(UI.text.small).text_color(p?.update ? this.tone(t, "waiting") : t.muted)
+        .child(p ? `${p.installed ?? "?"}${p.latest ? (p.update ? ` → ${p.latest} disponible` : " (la última)") : ""}` : "…"));
+    return v_flex().id("versions-block").gap(8)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Versiones"))
+        .child(this.button("updates-check", this.updatesBusy ? "Comprobando…" : "Comprobar ahora", false, (cx) => this.loadUpdates(cx, true)))
+        .when(Boolean(u?.available), (el) => el.child(this.button("updates-run", "Actualizar", true, () => this.runUpdate()))))
+      .child(row("version-bond-app", "bond-app", u?.bond_app))
+      .child(row("version-bond", "bond", u?.bond))
+      .when(Boolean(u?.error), (el) => el.child(this.note(`No se pudo consultar npm: ${u.error}`)))
+      .child(this.note("Se comprueba al arrancar el orquestador y una vez al día. «Actualizar» ejecuta bond-app update (bond-app, bond, mods y servicio); si la imagen del runner queda vieja, te avisa para reconstruirla."));
   }
 
   loadDoctor(cx) {
@@ -1370,7 +1430,9 @@ export default class BondSettings extends View {
         .child(row("API", apiUrl()))
         .child(row("Asistente", s ? (s.setup_done ? "terminado" : "sin terminar") : "—"))
         .child(row("Credenciales", "En el orquestador, 0600; llegan a cada run por stdin.")))
+      .child(this.versionsBlock())
       .child(this.doctorBlock())
+      .child(this.diagnoseBlock())
       .child(this.loopBlock())
       .child(this.favoritesBlock())
       .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
@@ -1425,7 +1487,7 @@ export default class BondSettings extends View {
     return v_flex().id("doctor-block").gap(8)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Estado de la instalación"))
-        .child(this.button("doctor-refresh", this.doctorBusy ? "Actualizando…" : "Actualizar", false, (cx) => this.loadDoctor(cx))))
+        .child(this.button("doctor-refresh", this.doctorBusy ? "Comprobando…" : "Volver a comprobar", false, (cx) => this.loadDoctor(cx))))
       .when(Boolean(summaryText), (el) => el.child(div().id("doctor-summary").text_size(UI.text.small).text_color(t.muted).child(summaryText)))
       .when(Boolean(this.doctorError), (el) => el.child(div().id("doctor-error").text_size(UI.text.small).text_color(t.blocked).child(this.doctorError)))
       .when(!d && !this.doctorError, (el) => el.child(this.note(this.doctorBusy ? "Comprobando…" : "Sin datos de diagnóstico.")))

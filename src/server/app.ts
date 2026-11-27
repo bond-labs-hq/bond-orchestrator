@@ -1358,6 +1358,12 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // «Hay versión nueva»: the last check of bond-app and bond against npm; POST asks again now.
+      if (pathname === '/api/v1/system/updates' && (method === 'GET' || method === 'POST')) {
+        sendJson(200, method === 'POST' ? await orchestrator.updates.check() : orchestrator.updates.get());
+        return;
+      }
+
       // Progress of the image build in flight, or how the last one ended (Ajustes → Imagen).
       if (pathname === '/api/v1/system/rebuild' && method === 'GET') {
         sendJson(200, orchestrator.getRebuildStatus());

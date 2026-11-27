@@ -99,6 +99,33 @@ export function startCommand() {
   return Array.isArray(CONFIG.start) && CONFIG.start.length ? CONFIG.start : ["bond-app", "start"];
 }
 
+/**
+ * `bond-app update` with the same bond-app that starts the orchestrator (CONFIG.start up to
+ * «start»), in a shell that stays open so the person reads how it went.
+ */
+export function updateCommand() {
+  return bondAppCommand(["update"], "bond-app update ha terminado: ya puedes cerrar esta pestaña.");
+}
+
+/**
+ * `bond-app diagnose` (with --issue: it shows what it will send and asks before opening the
+ * issue), with the same data dir the orchestrator uses.
+ */
+export function diagnoseCommand(issue = false) {
+  const start = startCommand();
+  const d = start.indexOf("--data-dir");
+  const dataDir = d >= 0 && start[d + 1] ? ["--data-dir", start[d + 1]] : [];
+  return bondAppCommand(["diagnose", ...dataDir, ...(issue ? ["--issue"] : [])], "Listo: ya puedes cerrar esta pestaña.");
+}
+
+/** A bond-app subcommand with the bond-app that starts the orchestrator, in a shell that stays open. */
+function bondAppCommand(args, done) {
+  const start = startCommand();
+  const i = start.indexOf("start");
+  const cmd = [...(i > 0 ? start.slice(0, i) : ["bond-app"]), ...args];
+  return ["sh", "-c", `"$@"; echo; echo "${done}"; exec sh`, `bond-app-${args[0]}`, ...cmd];
+}
+
 /** The API's base URL, for messages. */
 export function apiUrl() {
   return CONFIG.api;

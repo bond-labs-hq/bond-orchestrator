@@ -9,9 +9,9 @@
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, updates, openOverlay, run, exec, checking } from "herdr";
-import { api, health } from "./api.js";
+import { api, health, updateCommand } from "./api.js";
 import { UI, settingsOverlay, stateColor } from "./brand.js";
-import { statusSummary, compareVersions, MIN_HERDR_APP, MIN_HC, POLL_MS } from "./model.js";
+import { statusSummary, updateNotice, compareVersions, MIN_HERDR_APP, MIN_HC, POLL_MS } from "./model.js";
 
 export default class BondStatus extends View {
   init(_props, cx) {
@@ -39,10 +39,12 @@ export default class BondStatus extends View {
         await health();
         next.api = { ok: true };
         try {
-          const [github, runs, azure, jira] = await Promise.all([
+          const [github, runs, azure, jira, updates] = await Promise.all([
             api("/settings/github"), api("/runs"),
             api("/settings/azure-devops").catch(() => null), api("/settings/jira").catch(() => null),
+            api("/system/updates").catch(() => null),
           ]);
+          next.updates = updates;
           next.github = github ?? { configured: false };
           next.runs = runs ?? [];
           next.azure = azure;
@@ -58,6 +60,13 @@ export default class BondStatus extends View {
       this.state = next;
       cx.notify();
     });
+  }
+
+  /** «Actualizar»: `bond-app update` in a space of its own on this computer (never a run's). */
+  runUpdate() {
+    try {
+      run("space.new", { name: "bond-app update", machine: "", argv: updateCommand() });
+    } catch {}
   }
 
   openSettings(section) {
@@ -77,6 +86,7 @@ export default class BondStatus extends View {
     const t = theme();
     const u = updates();
     const s = statusSummary(this.state, { app: u?.app?.version ?? null, core: u?.core?.version ?? null, appReady: u?.app?.ready ?? null, appInstalled: this.appInstalled });
+    const upd = updateNotice(this.state.updates);
     const tone = { ok: stateColor(t, "running"), warn: t.bond_blocked ?? t.blocked, bad: t.blocked, unknown: t.dim };
     const version = (name, have, min) => {
       const ok = have && compareVersions(have, min) >= 0;
@@ -90,6 +100,7 @@ export default class BondStatus extends View {
       .when(Boolean(s.jira), (el) => el.child(this.item("st-jira", tone[s.jira.tone], s.jira.text, null, () => this.openSettings("jira"))))
       .child(this.item("st-runs", s.runs.active > 0 ? stateColor(t, "running") : t.dim, s.runs.text, null, null))
       .child(div().flex_1())
+      .when(Boolean(upd), (el) => el.child(this.item("st-bond-update", t.accent, upd.text, t.accent, () => this.runUpdate())))
       .when(Boolean(s.versions.appNewer), (el) => el.child(this.item("st-app-update", t.accent,
         s.versions.appRestart ? `herdr-app ${s.versions.appNewer}: reiniciar` : `herdr-app ${s.versions.appNewer} instalado: reinicia la app`,
         t.accent, s.versions.appRestart ? () => run("app.update") : null)))

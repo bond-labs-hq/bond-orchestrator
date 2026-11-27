@@ -378,6 +378,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
          ['    this.checkSetup(cx);\n', '']]],
       ['bond-status', {}, 'status-up',
         [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs })}; return;`]]],
+      // «Hay versión nueva»: bond-app and bond newer on npm, in the status bar.
+      ['bond-status', {}, 'status-update',
+        [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs, updates: { available: true, bond_app: { installed: '0.3.0', latest: '0.3.1', update: true }, bond: { installed: '1.17.0', latest: '1.17.1', update: true } } })}; return;`]]],
+      ['bond-settings', { section: 'advanced' }, 'advanced-versions',
+        [['this.azureDevOps = null;', 'this.azureDevOps = null; this.updates = { available: true, bond_app: { installed: "0.3.0", latest: "0.3.1", update: true }, bond: { installed: "1.17.0", latest: "1.17.0", update: false } };'],
+         ['    this.load(cx);\n', '']]],
       ['bond-status', {}, 'status-down',
         [['this.state = { api: null, github: null, runs: null };', 'this.state = { api: { ok: false, error: "x" }, github: null, runs: null }; return;']]],
       ['bond-board', { view: 'deliver', overlay: 'o1', runId: 'r-run', title: 'Running one', branch: 'feat/x', repo: 'org/api' }, 'deliver', []],
@@ -1101,7 +1107,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['this.favorites = null;', 'this.favorites = ["https://github.com/org/web", "https://dev.azure.com/acme/Web%20App/_git/api"];'],
       ['this.doctor = null;', 'this.doctor = { ok: false, platform: "linux", summary: { ok: 1, warn: 1, fail: 1 }, checks: [{ id: "node", name: "Node.js", status: "ok", essential: true, detail: "v22.15.0" }, { id: "gh", name: "GitHub CLI", status: "warn", essential: false, detail: "not found", fix: "install gh" }, { id: "docker", name: "Docker", status: "fail", essential: true, detail: "daemon down", fix: "systemctl start docker" }] };']]);
     assert.ok(favs.includes('org/web') && favs.includes('acme/Web App/api') && favs.includes('fav-del-https___github.com_org_web'));
-    assert.ok(favs.includes('doctor-block') && favs.includes('Estado de la instalación') && favs.includes('doctor-refresh') && favs.includes('"Actualizar"'));
+    assert.ok(favs.includes('doctor-block') && favs.includes('Estado de la instalación') && favs.includes('doctor-refresh') && favs.includes('"Volver a comprobar"'));
+    assert.ok(favs.includes('versions-block') && favs.includes('updates-check') && favs.includes('diagnose-block') && favs.includes('diagnose-issue'), 'Versiones and «Informar de un problema»');
     assert.ok(favs.includes('doctor-summary') && favs.includes('1 bien · 1 avisos · 1 fallos'));
     assert.ok(favs.includes('doctor-check-node') && favs.includes('doctor-check-gh') && favs.includes('doctor-check-docker'));
     assert.ok(favs.includes('doctor-fix-docker') && favs.includes('Solución: systemctl start docker'));
