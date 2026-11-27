@@ -72,6 +72,29 @@ describe('loop rounds and environment', () => {
     assert.strictEqual(run().status, 0, 'idempotent');
   });
 
+  it('a loop skill the hub tracks stays the hub’s; what bond-app adds stays out of the hub’s git', () => {
+    const home = tmp('loop-skills-git-');
+    const hub = path.join(home, 'hub');
+    for (const sk of ['loop-lead', 'loop-member']) {
+      fs.mkdirSync(path.join(home, '.bond', 'runtime', '1.16.9', 'catalog', 'skills', sk), { recursive: true });
+      fs.writeFileSync(path.join(home, '.bond', 'runtime', '1.16.9', 'catalog', 'skills', sk, 'SKILL.md'), `runtime ${sk}`);
+    }
+    fs.mkdirSync(path.join(hub, '.agents', 'skills', 'loop-lead'), { recursive: true });
+    fs.mkdirSync(path.join(hub, '.claude', 'skills'), { recursive: true });
+    fs.writeFileSync(path.join(hub, '.agents', 'skills', 'loop-lead', 'SKILL.md'), 'hub loop-lead');
+    const git = (...a: string[]) => spawnSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=t', ...a], { cwd: hub, encoding: 'utf8' });
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'init');
+    const run = () => spawnSync('sh', ['-c', LOOP_SKILLS_SCRIPT, 'x', hub], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    for (let i = 0; i < 2; i++) assert.strictEqual(run().status, 0);
+    assert.strictEqual(fs.readFileSync(path.join(hub, '.agents', 'skills', 'loop-lead', 'SKILL.md'), 'utf8'), 'hub loop-lead', 'the hub’s own copy');
+    assert.strictEqual(fs.readFileSync(path.join(hub, '.agents', 'skills', 'loop-member', 'SKILL.md'), 'utf8'), 'runtime loop-member');
+    assert.strictEqual(git('status', '--porcelain').stdout, '', 'nothing for the hub’s commits or PR');
+    const exclude = fs.readFileSync(path.join(hub, '.git', 'info', 'exclude'), 'utf8');
+    assert.strictEqual(exclude.split('\n').filter((l) => l === '/.agents/skills/loop-member/').length, 1, 'once, however many runs');
+  });
+
   it('the container CLI writes one token line with the request and prints the answer', async () => {
     const dir = tmp('loop-cli-');
     const cli = path.join(dir, 'cli.js');

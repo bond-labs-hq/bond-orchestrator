@@ -60,19 +60,25 @@ export const LOOP_ENV_OFF_COMMAND = ['sh', '-c', 'rm -f /home/runner/.config/bon
 /**
  * As runner, in the hub: make the loop skills available to the run's agents. They come with
  * bond (catalog, bond#91) and are copied from its runtime into the hub's `.agents/skills`,
- * linked from `.claude/skills` when that folder exists. Exit 4 when the image's bond does not
- * carry them (older than the loop).
+ * linked from `.claude/skills` when that folder exists. A skill the hub already tracks in git
+ * is the hub's own: left as it is. What bond-app adds goes to the clone's .git/info/exclude,
+ * so it never ends up in the hub's commits or PR. Exit 4 when the image's bond does not carry
+ * them (older than the loop).
  */
 export const LOOP_SKILLS_SCRIPT = [
   'set -eu',
   'cd "$1"',
   'bond --version >/dev/null 2>&1 || true',
+  'exclude=$(git rev-parse --git-path info/exclude 2>/dev/null || true)',
+  'ignore() { [ -n "$exclude" ] || return 0; mkdir -p "$(dirname "$exclude")"; touch "$exclude"; grep -qxF "$1" "$exclude" || printf \'%s\\n\' "$1" >> "$exclude"; }',
   'for s in loop-lead loop-member; do',
   '  src=$(ls -d "$HOME"/.bond/runtime/*/catalog/skills/"$s" 2>/dev/null | sort -V | tail -1)',
   '  [ -n "$src" ] || { echo "missing $s" >&2; exit 4; }',
+  '  if [ -n "$(git ls-files -- ".agents/skills/$s" 2>/dev/null)" ]; then echo "hub $s"; continue; fi',
   '  mkdir -p .agents/skills',
   '  rm -rf ".agents/skills/$s" && cp -R "$src" ".agents/skills/$s"',
-  '  if [ -d .claude/skills ] && [ ! -e ".claude/skills/$s" ]; then ln -s "../../.agents/skills/$s" ".claude/skills/$s"; fi',
+  '  ignore "/.agents/skills/$s/"',
+  '  if [ -d .claude/skills ] && [ ! -e ".claude/skills/$s" ]; then ln -s "../../.agents/skills/$s" ".claude/skills/$s"; ignore "/.claude/skills/$s"; fi',
   'done',
   'echo ok',
 ].join('\n');
