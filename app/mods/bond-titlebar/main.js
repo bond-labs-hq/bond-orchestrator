@@ -263,16 +263,16 @@ export default class BondTitlebar extends View {
     const active = activeTheme(themes() ?? [], t);
     const close = () => closeOverlay(p.overlay);
     const head = (text) => div().px(10).pt(8).pb(3).text_size(UI.text.tiny).font_semibold().text_color(t.dim).child(text);
-    const item = (id, label, on, enabled, action, hint) => h_flex().id(id).h(26).px(10).gap(8).items_center().rounded(UI.radius)
+    const item = (id, icon, label, enabled, action, hint) => h_flex().id(id).w_full().h(30).px(10).gap(10).items_center().rounded(UI.radius)
       .text_size(UI.text.small).text_color(enabled ? t.foreground : t.dim)
       .when(enabled, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); action(cx); }))
-      .child(div().w(14).text_center().text_color(t.accent).child(on ? "✓" : ""))
-      .child(div().flex_1().truncate().child(label))
-      .when(Boolean(hint), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child(hint)));
+      .child(svg(`${ICONS}/${icon}.svg`).size(15).flex_none().text_color(enabled ? t.muted : t.dim))
+      .child(div().flex_1().min_w(0).truncate().child(label))
+      .when(Boolean(hint), (el) => el.child(div().flex_none().px(6).rounded(UI.radius).bg(t.raised).text_size(UI.text.tiny).text_color(t.dim).child(hint)));
     return v_flex_menu(t, this.handle, (e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
-      .child(item("menu-hubs", "Hubs", false, false, () => {}, "pronto"))
-      .child(item("menu-catalogs", "Catálogos", false, false, () => {}, "pronto"))
-      .child(item("menu-theme", "Tema…", false, true, () => {
+      .child(item("menu-hubs", "hubs", "Hubs", false, () => {}, "pronto"))
+      .child(item("menu-catalogs", "catalogs", "Catálogos", false, () => {}, "pronto"))
+      .child(item("menu-theme", "palette", "Tema…", true, () => {
         close();
         openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 780, height: 0.88, props: { view: "themes", before: active ?? "bond" } });
       }));
@@ -525,7 +525,7 @@ export default class BondTitlebar extends View {
                 .flex().items_center().justify_center().cursor_pointer()
                 .hover((s) => s.bg(t.hover))
                 .tooltip("Más: nuevo hub, nuevo catálogo, modo y tema")
-                .on_click(() => openOverlay({ mod: "bond-titlebar", kind: "popup", width: 240, height: 0.7, props: { view: "menu" } }))
+                .on_click(() => openOverlay({ mod: "bond-titlebar", kind: "popup", width: 220, height: 106, props: { view: "menu" } }))
                 .child(svg(`${ICONS}/menu.svg`).size(14).text_color(t.muted))
             )
           )
@@ -546,6 +546,6 @@ export default class BondTitlebar extends View {
 
 /** The menu's frame: a focusable column (Esc closes it). */
 function v_flex_menu(t, handle, onKey) {
-  return h_flex().flex_col().id("bond-menu").track_focus(handle).on_key_down(onKey)
-    .w_full().p(4).gap(1).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans).overflow_y_scrollbar();
+  return v_flex().id("bond-menu").track_focus(handle).on_key_down(onKey)
+    .size_full().p(4).gap(1).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans);
 }
