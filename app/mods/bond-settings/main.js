@@ -881,6 +881,7 @@ export default class BondSettings extends View {
 
   /** Opens the credential or login dialog of an agent on top of this one. */
   openCredential(agent) {
+    if (LOGIN_TEXT[agent] && this.imageMissing()) return;
     const c = (this.creds ?? []).find((x) => x.agent === agent);
     openOverlay({
       mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92,
@@ -1090,7 +1091,20 @@ export default class BondSettings extends View {
 
   // ---- Issue #4 (P1): the Azure session for the runs ---------------------------------------
 
+  /**
+   * The logins (claude, codex, copilot, agy, Azure) run in the runner image: before it is built
+   * there is nothing to run them in. Say so and go to Imagen instead of a Docker pull error.
+   */
+  imageMissing() {
+    if (this.setup?.image?.present !== false) return false;
+    notify({ title: "Primero, la imagen del runner", body: "Los logins de los agentes se hacen dentro de ella. Constrúyela en Imagen (tarda unos minutos) y vuelve a iniciar sesión.", level: "warning" });
+    if (this.view === "wizard") this.step = WIZARD_STEPS.indexOf("image") + 1;
+    else this.section = "image";
+    return true;
+  }
+
   openAzureLogin() {
+    if (this.imageMissing()) return;
     openOverlay({ mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92, props: { view: "agy-login", agent: "azure" } });
   }
 

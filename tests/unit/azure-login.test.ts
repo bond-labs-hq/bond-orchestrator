@@ -219,3 +219,26 @@ describe('Azure session summary and doctor (issue #4 P1)', () => {
     assert.deepStrictEqual([gone.status, /caducada/.test(gone.detail)], ['warn', true]);
   });
 });
+
+describe('logins without the runner image', () => {
+  it('say to build it instead of pulling it from Docker Hub («pull access denied»)', async (t) => {
+    const { DefaultAgyLoginDriver, RUNNER_IMAGE_MISSING } = await import('../../src/core/agy-login.ts');
+    const { execFileSync } = await import('node:child_process');
+    try {
+      execFileSync('docker', ['version'], { stdio: 'ignore' });
+    } catch {
+      t.skip('no docker here');
+      return;
+    }
+    const image = 'bond-app-runner-test-missing:none';
+    const name = `bond-app-test-missing-${process.pid}`;
+    await assert.rejects(new DefaultAgyLoginDriver().spawnContainer(name, image), (err: Error) => err.message === `${RUNNER_IMAGE_MISSING} (${image})`);
+    let exists = true;
+    try {
+      execFileSync('docker', ['container', 'inspect', name], { stdio: 'ignore' });
+    } catch {
+      exists = false;
+    }
+    assert.strictEqual(exists, false, 'no container created');
+  });
+});

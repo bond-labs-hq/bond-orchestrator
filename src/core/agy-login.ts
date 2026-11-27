@@ -26,9 +26,18 @@ export interface AgyLoginDriver {
 
 export class DefaultAgyLoginDriver implements AgyLoginDriver {
   async spawnContainer(containerName: string, image: string): Promise<void> {
+    // The runner image is built on this machine (Ajustes → Imagen), never pulled: without it,
+    // `docker run` went to Docker Hub and failed with «pull access denied».
+    try {
+      await execFileAsync('docker', ['image', 'inspect', image]);
+    } catch {
+      throw new Error(`${RUNNER_IMAGE_MISSING} (${image})`);
+    }
     await execFileAsync('docker', [
       'run',
       '-d',
+      '--pull',
+      'never',
       '--name',
       containerName,
       '--label',
@@ -126,6 +135,9 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
     }
   }
 }
+
+/** The logins run the agent's CLI in the runner image: it has to be built first. */
+export const RUNNER_IMAGE_MISSING = 'Falta la imagen del runner: los logins de los agentes se hacen dentro de ella. Constrúyela en Ajustes → Imagen (tarda unos minutos) y vuelve a iniciar sesión';
 
 /** What a login is, per agent: the same container + tmux pilot, different CLI and result. */
 /** What a spec may do in the login container besides reading its screen. */
