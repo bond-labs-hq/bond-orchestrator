@@ -106,6 +106,7 @@ class LoopDocker extends DockerClient {
   execCalls: string[][] = [];
   stdinCalls: Array<{ command: string[]; input: string; user?: string }> = [];
   skillsExit = 0;
+  plans = 'docs/plans/2026-11-20-viejo.md\ndocs/plans/2026-11-25-caso.md\ndocs/plans/README.txt\n';
   override async createNetwork(runId: string) {
     return `bond-net-${runId}`;
   }
@@ -128,6 +129,7 @@ class LoopDocker extends DockerClient {
   override async exec(_c: string, command: string[]) {
     this.execCalls.push(command);
     if (command[3] === 'bond-loop-skills') return { stdout: '', stderr: '', exitCode: this.skillsExit };
+    if (command[3] === 'bond-loop-plans') return { stdout: this.plans, stderr: '', exitCode: 0 };
     return { stdout: '', stderr: '', exitCode: 0 };
   }
   override async injectStdin(_c: string, command: string[], input: string, user?: string) {
@@ -170,6 +172,76 @@ describe('the loop engine (LOOP P3)', () => {
     assert.match(hc.sent.at(-1)!.text, /^\[bond-app loop\] Arranca el modo loop \(máximo 3 iteraciones\)/);
     assert.strictEqual(hc.sent.at(-1)!.address, gru);
     await assert.rejects(() => o.startLoop(runId), /ya está en marcha/);
+  });
+
+  it('«Iniciar loop» with the person’s plan, instructions and iterations: in the log, in gru’s message and on the run', async () => {
+    const { o, docker, hc, runId } = await setup();
+    assert.deepStrictEqual(await o.listLoopPlans(runId), ['docs/plans/2026-11-25-caso.md', 'docs/plans/2026-11-20-viejo.md'], 'newest first, only .md');
+    await assert.rejects(() => o.startLoop(runId, { plan: 'docs/plans/otro.md' }), /no está en docs\/plans/);
+    await assert.rejects(() => o.startLoop(runId, { plan: '../../etc/passwd' }), /no está en docs\/plans/);
+    await assert.rejects(() => o.startLoop(runId, { max_iterations: 0 }), /de 1 a 1000/);
+    await assert.rejects(() => o.startLoop(runId, { instructions: 'x'.repeat(2001) }), /pasan de 2000/);
+    const run = await o.startLoop(runId, { plan: 'docs/plans/2026-11-20-viejo.md', instructions: 'Solo P0 y P1.\nNo grabes el caso BDD.', max_iterations: null });
+    assert.deepStrictEqual(run.loop_config, { plan: 'docs/plans/2026-11-20-viejo.md', instructions: 'Solo P0 y P1.\nNo grabes el caso BDD.', max_iterations: null, messages: [] });
+    const log = docker.stdinCalls.find((c) => c.command[3] === 'bond-loop-log')!;
+    assert.strictEqual(log.user, 'runner');
+    assert.deepStrictEqual(log.command.slice(4), ['/workspace/hub', `docs/loops/${runId}.md`, runId]);
+    assert.match(log.input, /- Plan: `docs\/plans\/2026-11-20-viejo\.md`/);
+    assert.match(log.input, /- Iteraciones: sin límite/);
+    assert.match(log.input, /### Instrucciones de la persona\n\nSolo P0 y P1\.\nNo grabes el caso BDD\./);
+    const msg = hc.sent.at(-1)!.text;
+    assert.match(msg, /sin límite de iteraciones/);
+    assert.match(msg, /ejecuta el plan docs\/plans\/2026-11-20-viejo\.md/);
+    assert.match(msg, /Instrucciones de la persona para este loop .*: Solo P0 y P1\. No grabes el caso BDD\.$/);
+    assert.ok(!msg.includes('\n'), 'one line');
+    // The run's limit wins over the ticket's (3): no limit, so no «finish» at round 3.
+    for (let i = 0; i < 3; i++) await o.handleLoopRequest(runId, { cmd: 'loop-next', agent: 'claude/gru', progress: true, summary: 'x' }, async () => {});
+    assert.strictEqual(o.runRepo.get(runId)!.loop_state, 'running');
+  });
+
+  it('without a plan file, the plan is the ticket’s story', async () => {
+    const { o, docker, hc, runId } = await setup();
+    await o.startLoop(runId);
+    assert.strictEqual(o.runRepo.get(runId)!.loop_config!.plan, '');
+    assert.match(hc.sent.at(-1)!.text, /ejecuta el plan de la historia del ticket \(si no está en docs\/plans\/, escríbelo ahí primero/);
+    assert.doesNotMatch(hc.sent.at(-1)!.text, /Instrucciones de la persona/);
+    assert.match(docker.stdinCalls.find((c) => c.command[3] === 'bond-loop-log')!.input, /- Plan: el de la historia del ticket/);
+    assert.ok(!docker.execCalls.some((c) => c[3] === 'bond-loop-plans'), 'no plan to look up');
+  });
+
+  it('«Mensaje a gru»: only with the loop on; it goes to the log, the run and gru', async () => {
+    const { o, docker, hc, runId, gru } = await setup();
+    await assert.rejects(() => o.messageLoop(runId, 'hola'), /No hay un loop en marcha/);
+    await o.startLoop(runId);
+    await assert.rejects(() => o.messageLoop(runId, '  '), /vacío/);
+    const run = await o.messageLoop(runId, 'Prioriza A7:\nningún USES a tests.');
+    assert.strictEqual(run.loop_config!.messages.length, 1);
+    assert.strictEqual(run.loop_config!.messages[0].text, 'Prioriza A7:\nningún USES a tests.');
+    const log = docker.stdinCalls.filter((c) => c.command[3] === 'bond-loop-log').at(-1)!;
+    assert.match(log.input, /## Instrucción de la persona \(.+\)\n\nPrioriza A7:\nningún USES a tests\./);
+    assert.strictEqual(hc.sent.at(-1)!.address, gru);
+    assert.match(hc.sent.at(-1)!.text, /^\[bond-app loop\] Nueva instrucción de la persona .*: Prioriza A7: ningún USES a tests\.$/);
+    assert.ok(events(o, runId).some((e) => e.payload.event === 'loop.message'));
+    await o.stopLoop(runId);
+    await assert.rejects(() => o.messageLoop(runId, 'otra'), /No hay un loop en marcha/);
+  });
+
+  it('gru’s needs-human keeps the run waiting while gru works on; «Reanudar» or «Parar» end it', async () => {
+    const { o, runId } = await setup();
+    await o.startLoop(runId);
+    await o.handleLoopRequest(runId, { cmd: 'loop-needs-human', agent: 'claude/gru', why: '¿abro las PRs?' }, async () => {});
+    assert.strictEqual(o.runRepo.get(runId)!.state, 'waiting');
+    // The agents' screens say nobody waits (gru goes on writing its log): the wait stays.
+    await o.checkAgentWaiting();
+    let run = o.runRepo.get(runId)!;
+    assert.strictEqual(run.state, 'waiting');
+    assert.strictEqual(run.failure_reason, 'gru necesita a una persona: ¿abro las PRs?');
+    await o.resumeLoop(runId);
+    assert.strictEqual(o.runRepo.get(runId)!.state, 'running');
+    await o.handleLoopRequest(runId, { cmd: 'loop-needs-human', agent: 'claude/gru', why: 'otra' }, async () => {});
+    await o.stopLoop(runId);
+    run = o.runRepo.get(runId)!;
+    assert.deepStrictEqual([run.state, run.loop_state], ['running', 'stopped'], 'the person stopped it: no wait left');
   });
 
   it('refuses without the ticket’s loop, without gru, or with a bond that lacks the skills', async () => {

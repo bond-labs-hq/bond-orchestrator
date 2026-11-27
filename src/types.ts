@@ -252,6 +252,8 @@ export interface Run {
   loop_state?: 'running' | 'paused' | 'finishing' | 'finished' | 'stopped' | null;
   loop_iteration?: number;
   loop_stalls?: number;
+  /** The person's set-up of the loop at «Iniciar loop» (plan, instructions, iterations) and their later messages to gru. */
+  loop_config?: LoopConfig | null;
   cost_usd: number;
   cleanup_pending?: boolean;
   /** P4: consecutive verification failures; at the limit the run goes to `blocked`. */
@@ -548,4 +550,16 @@ export interface RunTerminal {
   cwd: string;
   labels?: Record<string, string>;
   exit_code?: number | null;
+}
+
+/** LOOP (issue #2): what the person chose when starting the loop, and what they told gru later. */
+export interface LoopConfig {
+  /** The plan gru carries out, relative to the hub (docs/plans/<file>.md). */
+  plan: string;
+  /** The person's instructions for this loop (may be empty). */
+  instructions: string;
+  /** Maximum review rounds for this loop; null = no limit. */
+  max_iterations: number | null;
+  /** Messages the person sent gru while the loop ran. */
+  messages: Array<{ at: string; text: string }>;
 }

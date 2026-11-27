@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, analysisWarnings, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -29,6 +29,10 @@ export default class BondAgents extends View {
     if (this.view === "agent-menu" || this.view === "analysis") return;
     if (this.view === "relaunch") {
       this.initRelaunch(p, cx);
+      return;
+    }
+    if (this.view === "loop-start" || this.view === "loop-message") {
+      this.initLoopDialog(p, cx);
       return;
     }
     this.closedByRun = {};
@@ -395,7 +399,7 @@ export default class BondAgents extends View {
         .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).font_semibold().text_color(t.foreground)).child(loop.label))
         .children(loop.actions.map((a) => mono(div().id(`agents-loop-${a}`).flex_none().text_size(UI.text.tiny).font_semibold()
           .text_color(a === "stop" ? t.blocked : t.accent).cursor_pointer().hover((st) => st.text_color(t.foreground))
-          .on_click((_e, cx) => this.loopAction(s.run.id, a, cx))).child(LOOP_ACTIONS[a])))))
+          .on_click((_e, cx) => this.loopAction(s.run.id, a, cx, { max: loop.max, title }))).child(LOOP_ACTIONS[a])))))
       // One attention notice
       .when(Boolean(att), (el) => el.child(v_flex().w_full().p(8).gap(4).rounded(UI.radius).bg(t.popover).border_1().border_color(waitColor)
         .child(h_flex().items_center().gap(6)
@@ -468,8 +472,13 @@ export default class BondAgents extends View {
     openOverlay({ mod: "bond-agents", kind: "popup", width: 250, props: { view: "agent-menu", runId, name } });
   }
 
-  /** LOOP P3: start, pause, resume or stop the run's loop. */
-  loopAction(runId, action, cx) {
+  /** LOOP P3: start, pause, resume or stop the run's loop. Start and «Mensaje a gru» open a dialog. */
+  loopAction(runId, action, cx, ctx = {}) {
+    if (action === "start" || action === "message") {
+      openOverlay({ mod: "bond-agents", kind: "dialog", modal: true, width: 680,
+        props: { view: action === "start" ? "loop-start" : "loop-message", runId, max: ctx.max ?? null, title: ctx.title ?? "" } });
+      return;
+    }
     cx.spawn(async (cx) => {
       try {
         await api(loopActionPath(runId, action), { method: "POST", body: {} });
@@ -673,9 +682,120 @@ export default class BondAgents extends View {
         .child(button("rl-go", rl.busy ? "Relanzando…" : "Relanzar", true, !rl.busy && !rl.loading && Boolean(rl.agent), (cx) => this.submitRelaunch(cx))));
   }
 
+  /** «Iniciar loop» (plan, instructions, iterations) and «Mensaje a gru». */
+  initLoopDialog(p, cx) {
+    const start = p.view === "loop-start";
+    // plan "": the ticket's story (the default: the hub's newest plan may be another ticket's).
+    this.ld = { runId: p.runId, start, plans: [], plan: "", loading: start, busy: false, error: null,
+      unlimited: start && (p.max === null || p.max === undefined) };
+    this.ldText = TextareaState.new({ placeholder: start
+      ? "Opcional. Qué esperas de este loop: fases a hacer o no, prioridades, límites («no grabes el caso BDD», «solo P0–P2»…)"
+      : "La instrucción para gru: se añade al registro del loop y le llega ahora" });
+    this.ldText.set_rows(start ? 8 : 6);
+    this.ldMax = InputState.new({ placeholder: "1–1000" });
+    if (start && p.max !== null && p.max !== undefined) this.ldMax.set_value(String(p.max));
+    if (!start) return;
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api(`/runs/${encodeURIComponent(p.runId)}/loop/plans`);
+        this.ld.plans = Array.isArray(res?.plans) ? res.plans : [];
+      } catch (e) {
+        this.ld.error = String(e?.message ?? e);
+      }
+      this.ld.loading = false;
+      cx.notify();
+    });
+  }
+
+  submitLoopDialog(cx) {
+    const ld = this.ld;
+    if (ld.busy) return;
+    const built = ld.start
+      ? loopStartBody({ plan: ld.plan, instructions: this.ldText.value(), maxText: this.ldMax.value(), unlimited: ld.unlimited })
+      : loopMessageBody(this.ldText.value());
+    if (built.error) {
+      ld.error = built.error;
+      cx.notify();
+      return;
+    }
+    ld.busy = true;
+    ld.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await api(loopActionPath(ld.runId, ld.start ? "start" : "message"), { method: "POST", body: built.body });
+        notify(ld.start
+          ? { title: "Loop iniciado", body: `gru ejecuta ${ld.plan ? ld.plan.replace(/^docs\/plans\//, "") : "el plan de la historia"} con el equipo.`, level: "success" }
+          : { title: "Instrucción enviada a gru", body: "Queda también en el registro del loop.", level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(props().overlay);
+      } catch (e) {
+        ld.error = String(e?.message ?? e);
+        ld.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  renderLoopDialog() {
+    const t = theme();
+    const ld = this.ld;
+    const mono = (el) => el.font_family("JetBrains Mono");
+    const label = (text) => div().text_size(UI.text.small).font_medium().text_color(t.muted).child(text);
+    const choice = (id, text, on, action) => h_flex().id(id).flex_none().h(24).px(9).items_center().rounded(UI.radius).border_1()
+      .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface)
+      .text_size(12).text_color(on ? t.foreground : t.muted)
+      .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => action(cx))
+      .child(text);
+    const button = (id, text, primary, enabled, action) => h_flex().id(id).h(28).px(14).items_center().rounded(UI.radius)
+      .text_size(12.5).font_semibold().border_1()
+      .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.surface).text_color(primary ? t.background : t.foreground)
+      .when(!enabled, (el) => el.opacity(0.5))
+      .when(enabled, (el) => el.cursor_pointer().on_click((_e, cx) => action(cx)))
+      .child(text);
+    const length = String(this.ldText.value() ?? "").trim().length;
+    const ready = !ld.busy && !ld.loading;
+    const title = props()?.title;
+
+    return v_flex().id("bond-loop-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().p(18).gap(10).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child(ld.start ? "Iniciar loop" : "Mensaje a gru"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
+      .when(Boolean(title), (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).truncate().child(String(title))))
+      .child(div().text_size(UI.text.small).text_color(t.dim).child(ld.start
+        ? "gru dirige al equipo solo con la skill loop-lead. Lo que elijas aquí queda al principio del registro del loop (docs/loops/) y gru lo relee en cada vuelta."
+        : "La instrucción se añade al registro del loop y le llega a gru ahora; la tiene en cuenta en esta vuelta y en las siguientes."))
+      .when(ld.start, (el) => el
+        .child(v_flex().gap(4).child(label("Plan"))
+          .child(ld.loading
+            ? div().text_size(UI.text.small).text_color(t.dim).child("Buscando planes en docs/plans/ del hub…")
+            : h_flex().flex_wrap().gap(6)
+              .child(choice("ld-plan-story", "Historia del ticket", ld.plan === "", (cx) => { ld.plan = ""; cx.notify(); }))
+              .children(ld.plans.map((pl, i) =>
+                choice(`ld-plan-${i}`, pl.replace(/^docs\/plans\//, ""), ld.plan === pl, (cx) => { ld.plan = pl; cx.notify(); }))))
+          .child(div().text_size(UI.text.tiny).text_color(t.dim).child(ld.plan === ""
+            ? "Sin fichero: gru sigue el plan que trae la historia y, si no está en docs/plans/, lo escribe ahí primero."
+            : `gru ejecuta ${ld.plan}.`)))
+        .child(v_flex().gap(4).child(label("Iteraciones"))
+          .child(h_flex().gap(8).items_center()
+            .when(!ld.unlimited, (row) => row.child(div().w(90).child(Input.new(this.ldMax))))
+            .child(choice("ld-unlimited", "sin límite", ld.unlimited, (cx) => { ld.unlimited = !ld.unlimited; cx.notify(); })))))
+      .child(v_flex().gap(4)
+        .child(h_flex().items_center()
+          .child(div().flex_1().child(label(ld.start ? "Instrucciones para gru" : "Instrucción")))
+          .child(mono(div().text_size(UI.text.tiny).text_color(length > LOOP_TEXT_MAX ? t.blocked : t.dim)).child(`${length}/${LOOP_TEXT_MAX}`)))
+        .child(Textarea.new(this.ldText).p(8).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+      .when(Boolean(ld.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(String(ld.error))))
+      .child(h_flex().pt(6).gap(8).justify_end()
+        .child(button("ld-cancel", "Cancelar", false, !ld.busy, () => closeOverlay(props().overlay)))
+        .child(button("ld-go", ld.busy ? (ld.start ? "Iniciando…" : "Enviando…") : (ld.start ? "Iniciar loop" : "Enviar"), true, ready, (cx) => this.submitLoopDialog(cx))));
+  }
+
   render() {
     if (this.view === "agent-menu") return this.renderAgentMenu(props() ?? {});
     if (this.view === "relaunch") return this.renderRelaunch();
+    if (this.view === "loop-start" || this.view === "loop-message") return this.renderLoopDialog();
     if (this.view === "analysis") return this.renderAnalysis();
     const t = theme();
     const hasSelected = Boolean(this.selectedRunId || this.selectedTicketId);

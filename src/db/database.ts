@@ -80,6 +80,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       loop_state TEXT,
       loop_iteration INTEGER NOT NULL DEFAULT 0,
       loop_stalls INTEGER NOT NULL DEFAULT 0,
+      loop_config TEXT,
       cost_usd REAL NOT NULL DEFAULT 0.0,
       cleanup_pending INTEGER NOT NULL DEFAULT 0,
       verify_failures INTEGER NOT NULL DEFAULT 0,
@@ -176,7 +177,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       db.exec(`ALTER TABLE runs DROP COLUMN ${col};`);
     }
   }
-  for (const col of ['hc_machine', 'hc_terminal', 'agent_override', 'model_override', 'resume_at', 'resume_agent', 'loop_state']) {
+  for (const col of ['hc_machine', 'hc_terminal', 'agent_override', 'model_override', 'resume_at', 'resume_agent', 'loop_state', 'loop_config']) {
     if (!colNames.has(col)) {
       db.exec(`ALTER TABLE runs ADD COLUMN ${col} TEXT;`);
     }

@@ -3,7 +3,7 @@ import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
 import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
-import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, askMessage, loopEnv, loopStartMessage, nextRound, type LoopState } from './loop.ts';
+import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_LOG_APPEND_SCRIPT, LOOP_PLANS_SCRIPT, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, PLAN_PATH_RE, askMessage, loopEnv, loopLogMessage, loopLogPath, loopLogStart, loopMessageText, loopStartMessage, nextRound, sortPlans, type LoopState } from './loop.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,6 +58,7 @@ import {
   type RepoDelivery,
   type Run,
   type Ticket,
+  type LoopConfig,
   type CreateTicketInput,
   type RunState,
   type FailureReason,
@@ -70,6 +71,11 @@ import type { AppConfig } from '../config.ts';
 
 /** Gaps that are the hub agent's opinion, which a person may overrule («Seguir sin ellos»). */
 const HUB_OPINION_GAPS = new Set(['missing_repo', 'agent_not_ready']);
+
+/** The waits the loop puts the run in (loopWait): only the person ends them. */
+export function isLoopWaitReason(reason: string | null | undefined): boolean {
+  return /^(gru necesita a una persona|Loop parado|Loop terminado con evaluación negativa)/.test(String(reason ?? ''));
+}
 
 export class NotFoundError extends Error {
   constructor(message: string) {
@@ -1731,6 +1737,10 @@ export class Orchestrator {
         }
       }
 
+      // The loop is waiting for the person (gru's needs-human, a stall, a negative evaluation):
+      // that wait is the person's to end («Reanudar», «Iniciar loop»), not the agents' screens.
+      if (latest.state === 'waiting' && isLoopWaitReason(latest.failure_reason)) continue;
+
       if (isBlocked) {
         // A stuck agent (issue #3 P3) has a more precise reason than «waiting for an answer».
         const reason = latest.resume_at && latest.failure_reason
@@ -1959,15 +1969,30 @@ export class Orchestrator {
    * agent (loop.env through agent-env.sh: running agents see it from their next command), and
    * tells gru to start with loop-lead.
    */
-  async startLoop(runId: string): Promise<Run> {
+  async startLoop(runId: string, opts: { plan?: unknown; instructions?: unknown; max_iterations?: unknown } = {}): Promise<Run> {
     const { run, ticket } = this.loopRun(runId);
     if (!ticket.loop?.enabled) throw new ValidationError('Este ticket no tiene el modo loop activado');
     if (ticket.mode !== 'hub') throw new ValidationError('El modo loop solo está disponible en tickets de hub');
     if (run.state !== 'running' && run.state !== 'waiting') throw new ValidationError(`El loop arranca con el run en marcha o en espera (este está '${run.state}')`);
     if (run.loop_state === 'running' || run.loop_state === 'paused' || run.loop_state === 'finishing') throw new ValidationError('El loop ya está en marcha');
     if (!run.container_name || !run.hc_machine) throw new ValidationError('El run no tiene contenedor o sesión de hc');
+    const instructions = opts.instructions === undefined || opts.instructions === null ? '' : String(opts.instructions).trim();
+    if (instructions.length > LOOP_TEXT_MAX) throw new ValidationError(`Las instrucciones pasan de ${LOOP_TEXT_MAX} caracteres`);
+    let max: number | null = ticket.loop.max_iterations;
+    if (opts.max_iterations !== undefined) {
+      const m = opts.max_iterations;
+      if (m !== null && !(Number.isInteger(m) && (m as number) >= 1 && (m as number) <= 1000)) throw new ValidationError('Iteraciones: un entero de 1 a 1000, o null (sin límite)');
+      max = m as number | null;
+    }
     const gru = await this.gruAddress(run);
     if (!gru) throw new ValidationError('gru no está en marcha: relánzalo antes de iniciar el loop');
+    // No plan file: the plan is the ticket's story (gru writes it in docs/plans/ first).
+    let plan = '';
+    if (opts.plan !== undefined && opts.plan !== null && opts.plan !== '') {
+      plan = String(opts.plan);
+      const plans = PLAN_PATH_RE.test(plan) ? await this.listLoopPlans(run.id) : [];
+      if (!plans.includes(plan)) throw new ValidationError(`El plan '${plan.slice(0, 120)}' no está en docs/plans/ del hub`);
+    }
 
     await this.installBondAppCli(run.container_name);
     await this.ensureRunPrWatcher(run.id, run.container_name);
@@ -1978,13 +2003,64 @@ export class Orchestrator {
     if (skills.exitCode !== 0) throw new Error(`No se pudieron instalar las skills del loop: ${skills.stderr.trim() || skills.stdout.trim()}`);
     const env = await this.dockerClient.injectStdin(run.container_name, LOOP_ENV_ON_COMMAND, loopEnv(run.id), 'runner');
     if (env.exitCode !== 0) throw new Error(`No se pudo activar el entorno del loop: ${env.stderr.trim()}`);
+    // The person's set-up at the top of the loop log: gru rereads it every round (it survives
+    // a compaction or a relaunch, unlike the first message).
+    await this.appendLoopLog(run, loopLogStart(new Date().toISOString(), plan, max, instructions));
 
-    this.runRepo.update(run.id, { loop_state: 'running', loop_iteration: 0, loop_stalls: 0 });
+    const loopConfig: LoopConfig = { plan, instructions, max_iterations: max, messages: [] };
+    this.runRepo.update(run.id, { loop_state: 'running', loop_iteration: 0, loop_stalls: 0, loop_config: loopConfig });
     this.loopAsks.set(run.id, { next: 1, pending: new Map() });
-    const max = ticket.loop.max_iterations;
-    await this.hcClient.sendText(gru, loopStartMessage(run.id, max));
-    this.agentEvent(run, 'loop.started', { max_iterations: max });
+    // A run left waiting by the previous loop (a stall, a negative evaluation) goes on.
+    const fresh = this.runRepo.get(run.id)!;
+    if (fresh.state === 'waiting' && isLoopWaitReason(fresh.failure_reason) && this.setState(run.id, 'waiting', 'running', null)) {
+      this.ticketRepo.updateStatus(fresh.ticket_id, 'running');
+    }
+    await this.hcClient.sendText(gru, loopStartMessage(run.id, max, plan, instructions));
+    this.agentEvent(run, 'loop.started', { max_iterations: max, plan, instructions: Boolean(instructions) });
     return this.runRepo.get(run.id)!;
+  }
+
+  /** The plans gru can carry out (docs/plans/*.md of the hub), newest first. */
+  async listLoopPlans(runId: string): Promise<string[]> {
+    const { run } = this.loopRun(runId);
+    if (!run.container_name) return [];
+    const res = await this.dockerClient.exec(run.container_name, ['sh', '-c', LOOP_PLANS_SCRIPT, 'bond-loop-plans', HUB_DIR], 'runner', 30_000);
+    return res.exitCode === 0 ? sortPlans(res.stdout) : [];
+  }
+
+  /**
+   * «Mensaje a gru»: the person's instruction while the loop runs. It goes to the loop log
+   * (so gru keeps it across rounds) and to gru's terminal.
+   */
+  async messageLoop(runId: string, textIn: unknown): Promise<Run> {
+    const { run } = this.loopRun(runId);
+    if (run.loop_state !== 'running' && run.loop_state !== 'paused' && run.loop_state !== 'finishing') {
+      throw new ValidationError('No hay un loop en marcha al que mandar instrucciones');
+    }
+    const text = typeof textIn === 'string' ? textIn.trim() : '';
+    if (!text) throw new ValidationError('El mensaje está vacío');
+    if (text.length > LOOP_TEXT_MAX) throw new ValidationError(`El mensaje pasa de ${LOOP_TEXT_MAX} caracteres`);
+    const gru = await this.gruAddress(run);
+    if (!gru) throw new ValidationError('gru no está en marcha: relánzalo antes de mandarle instrucciones');
+    const at = new Date().toISOString();
+    await this.appendLoopLog(run, loopLogMessage(at, text));
+    const cfg: LoopConfig = run.loop_config ?? { plan: '', instructions: '', max_iterations: null, messages: [] };
+    this.runRepo.update(run.id, { loop_config: { ...cfg, messages: [...(cfg.messages ?? []), { at, text }].slice(-50) } });
+    await this.hcClient.sendText(gru, loopMessageText(run.id, text));
+    this.agentEvent(run, 'loop.message', { text });
+    return this.runRepo.get(run.id)!;
+  }
+
+  /** Append to the loop log in the hub (as runner). */
+  private async appendLoopLog(run: Run, block: string): Promise<void> {
+    const res = await this.dockerClient.injectStdin(run.container_name!, ['sh', '-c', LOOP_LOG_APPEND_SCRIPT, 'bond-loop-log', HUB_DIR, loopLogPath(run.id), run.id], block, 'runner');
+    if (res.exitCode !== 0) throw new Error(`No se pudo escribir el registro del loop: ${res.stderr.trim()}`);
+  }
+
+  /** The loop's iteration limit: the one chosen at «Iniciar loop», else the ticket's. */
+  private loopMax(run: Run, ticket: Ticket): number | null {
+    if (run.loop_config && run.loop_config.max_iterations !== undefined) return run.loop_config.max_iterations;
+    return ticket.loop?.max_iterations ?? null;
   }
 
   async pauseLoop(runId: string): Promise<Run> {
@@ -2017,6 +2093,11 @@ export class Orchestrator {
     await this.dropLoopAsks(run.id, 'El loop se ha parado: sigue sin gru y cuéntalo en tu informe.');
     await this.tellGru(run, `[bond-app loop] El loop se ha parado (${reason}): no repartas más trabajo, deja el registro del loop al día y espera a la persona.`);
     this.agentEvent(run, 'loop.stopped', { reason });
+    // The person ended the loop: a wait the loop had put the run in is over (a stall sets its own after this).
+    const fresh = this.runRepo.get(run.id)!;
+    if (fresh.state === 'waiting' && isLoopWaitReason(fresh.failure_reason) && this.setState(run.id, 'waiting', 'running', null)) {
+      this.ticketRepo.updateStatus(fresh.ticket_id, 'running');
+    }
     return this.runRepo.get(run.id)!;
   }
 
@@ -2041,7 +2122,7 @@ export class Orchestrator {
     const active = state === 'running' || state === 'finishing';
     const agent = typeof req.agent === 'string' ? req.agent.slice(0, 64) : '';
     const text = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, LOOP_TEXT_MAX) : '');
-    const max = ticket.loop?.max_iterations ?? null;
+    const max = this.loopMax(run, ticket);
     // The leader's commands: from gru (BOND_AGENT <kind>/gru), or with no identity at all.
     const isLead = !agent || agent.endsWith('/gru');
     const lead = () => (isLead ? null : { ok: false, message: 'Solo gru, el líder del loop, puede usar este comando.' });

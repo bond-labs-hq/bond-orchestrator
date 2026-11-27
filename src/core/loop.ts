@@ -96,10 +96,71 @@ export function nextRound(cur: { iteration: number; stalls: number }, progress: 
   return { iteration, stalls, action: 'continue' };
 }
 
+/** A plan gru can carry out: a Markdown file right under the hub's docs/plans/. */
+export const PLAN_PATH_RE = /^docs\/plans\/[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.md$/;
+
+/** The person's free text in one line (it is typed into gru's terminal). */
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** Instructions inline in the start message, at most; the full text is in the loop log. */
+export const LOOP_INLINE_MAX = 1200;
+
 /** The first message to gru when the loop starts (one line: it is typed into its terminal). */
-export function loopStartMessage(runId: string, max: number | null): string {
+export function loopStartMessage(runId: string, max: number | null, plan = '', instructions = ''): string {
   const limit = max === null ? 'sin límite de iteraciones' : `máximo ${max} iteraciones`;
-  return `[bond-app loop] Arranca el modo loop (${limit}). Usa la skill loop-lead: ejecuta el plan aprobado de docs/plans/ con el equipo, una vuelta de revisión por iteración; registro del loop en ${loopLogPath(runId)}; cierra cada vuelta con bond-app loop next --progress yes|no "<resumen>" y termina con bond-app loop finish.`;
+  const log = loopLogPath(runId);
+  const what = plan ? `el plan ${plan}` : 'el plan de la historia del ticket (si no está en docs/plans/, escríbelo ahí primero con plan-create)';
+  const base = `[bond-app loop] Arranca el modo loop (${limit}). Usa la skill loop-lead: ejecuta ${what} con el equipo, una vuelta de revisión por iteración; registro del loop en ${log}; cierra cada vuelta con bond-app loop next --progress yes|no "<resumen>" y termina con bond-app loop finish.`;
+  const text = oneLine(instructions);
+  if (!text) return base;
+  const inline = text.length > LOOP_INLINE_MAX ? `${text.slice(0, LOOP_INLINE_MAX)}… (sigue en el registro)` : text;
+  return `${base} Instrucciones de la persona para este loop (están al principio de ${log}; reléelas en cada vuelta y cúmplelas): ${inline}`;
+}
+
+/** A message from the person while the loop runs, as it reaches gru (one line). */
+export function loopMessageText(runId: string, text: string): string {
+  return `[bond-app loop] Nueva instrucción de la persona (queda en ${loopLogPath(runId)}; tenla en cuenta desde ahora y en las vueltas siguientes): ${oneLine(text)}`;
+}
+
+/** The block bond-app writes at the top of the loop log when the loop starts. */
+export function loopLogStart(at: string, plan: string, max: number | null, instructions: string): string {
+  const text = instructions.trim();
+  return [
+    `## Inicio del loop (${at})`,
+    '',
+    plan ? `- Plan: \`${plan}\`` : '- Plan: el de la historia del ticket (sin fichero en docs/plans/ al empezar)',
+    `- Iteraciones: ${max === null ? 'sin límite' : `máximo ${max}`}`,
+    '',
+    '### Instrucciones de la persona',
+    '',
+    text || '(ninguna: sigue el plan tal cual)',
+    '',
+  ].join('\n');
+}
+
+/** A message of the person, appended to the loop log. */
+export function loopLogMessage(at: string, text: string): string {
+  return ['', `## Instrucción de la persona (${at})`, '', text.trim(), ''].join('\n');
+}
+
+/**
+ * As runner: append stdin to the loop log in the hub ($1 hub dir, $2 log path, $3 run id),
+ * with a title when the file is new.
+ */
+export const LOOP_LOG_APPEND_SCRIPT = [
+  'set -eu',
+  'cd "$1"',
+  'mkdir -p "$(dirname "$2")"',
+  'if [ -s "$2" ]; then printf \'\\n\' >> "$2"; else printf \'# Registro del loop %s\\n\\n\' "$3" > "$2"; fi',
+  'cat >> "$2"',
+].join('\n');
+
+/** As runner, in the hub ($1): the plans gru can carry out, one path per line. */
+export const LOOP_PLANS_SCRIPT = 'cd "$1" && for f in docs/plans/*.md; do [ -f "$f" ] && printf \'%s\\n\' "$f"; done; true';
+
+/** The plans, newest first (their names start with the date). */
+export function sortPlans(lines: string): string[] {
+  return [...new Set(lines.split('\n').map((l) => l.trim()).filter((l) => PLAN_PATH_RE.test(l)))].sort().reverse();
 }
 
 /** A member's question as it reaches gru (one line). */

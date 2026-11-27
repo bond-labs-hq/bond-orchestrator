@@ -667,11 +667,28 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       }
 
       // LOOP P3 (issue #2): «Iniciar loop» and the person's pause, resume and stop.
-      const loopMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/loop\/(start|pause|resume|stop)$/);
+      // «Iniciar loop» dialog: the plans gru can carry out (docs/plans/ of the hub).
+      const loopPlansMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/loop\/plans$/);
+      if (loopPlansMatch && method === 'GET') {
+        try {
+          sendJson(200, { plans: await orchestrator.listLoopPlans(loopPlansMatch[1]) });
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      const loopMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/loop\/(start|pause|resume|stop|message)$/);
       if (loopMatch && method === 'POST') {
         const [, runId, action] = loopMatch;
+        const body = action === 'start' || action === 'message' ? await readJson(16 * 1024) : {};
         try {
-          const run = action === 'start' ? await orchestrator.startLoop(runId)
+          const run = action === 'start' ? await orchestrator.startLoop(runId, { plan: body.plan, instructions: body.instructions, max_iterations: body.max_iterations })
+            : action === 'message' ? await orchestrator.messageLoop(runId, body.text)
             : action === 'pause' ? await orchestrator.pauseLoop(runId)
             : action === 'resume' ? await orchestrator.resumeLoop(runId)
             : await orchestrator.stopLoop(runId);

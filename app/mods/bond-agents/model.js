@@ -656,31 +656,61 @@ export function resumePath(runId, name) {
 export function loopStripOf(run, ticket) {
   const loop = ticket?.loop;
   if (!run || !loop?.enabled) return null;
-  const max = loop.max_iterations ?? null;
+  // The limit chosen at «Iniciar loop» (run.loop_config) wins over the ticket's.
+  const cfg = run.loop_config;
+  const max = cfg && cfg.max_iterations !== undefined ? cfg.max_iterations : (loop.max_iterations ?? null);
   const n = Number(run.loop_iteration ?? 0);
   const of = max === null ? " (sin límite)" : ` de ${max}`;
   const live = run.state === "running" || run.state === "waiting";
   switch (run.loop_state ?? null) {
     case null:
-      return { label: `Loop · sin iniciar${max === null ? " · sin límite" : ` · máx. ${max}`}`, tone: "dim", actions: live ? ["start"] : [] };
+      return { label: `Loop · sin iniciar${max === null ? " · sin límite" : ` · máx. ${max}`}`, tone: "dim", actions: live ? ["start"] : [], max };
     case "running":
-      return { label: `Loop · iteración ${n}${of}`, tone: "working", actions: ["pause", "stop"] };
+      return { label: `Loop · iteración ${n}${of}`, tone: "working", actions: ["message", "pause", "stop"], max };
     case "finishing":
-      return { label: `Loop · evaluando · iteración ${n}${of}`, tone: "working", actions: ["stop"] };
+      return { label: `Loop · evaluando · iteración ${n}${of}`, tone: "working", actions: ["message", "stop"], max };
     case "paused":
-      return { label: `Loop · en pausa · iteración ${n}${of}`, tone: "waiting", actions: ["resume", "stop"] };
+      return { label: `Loop · en pausa · iteración ${n}${of}`, tone: "waiting", actions: ["message", "resume", "stop"], max };
     case "finished":
       return { label: `Loop · terminado tras ${n} ${n === 1 ? "vuelta" : "vueltas"}`, tone: "dim", actions: [] };
     case "stopped":
-      return { label: `Loop · parado tras ${n} ${n === 1 ? "vuelta" : "vueltas"}`, tone: "blocked", actions: live ? ["start"] : [] };
+      return { label: `Loop · parado tras ${n} ${n === 1 ? "vuelta" : "vueltas"}`, tone: "blocked", actions: live ? ["start"] : [], max };
     default:
       return null;
   }
 }
 
 /** The label of each loop action, and its API path. */
-export const LOOP_ACTIONS = { start: "Iniciar loop", pause: "Pausar", resume: "Reanudar", stop: "Parar" };
+export const LOOP_ACTIONS = { start: "Iniciar loop", message: "Mensaje a gru", pause: "Pausar", resume: "Reanudar", stop: "Parar" };
 export const loopActionPath = (runId, action) => `/runs/${encodeURIComponent(String(runId))}/loop/${action}`;
+
+/** The longest instructions or message the orchestrator takes (LOOP_TEXT_MAX). */
+export const LOOP_TEXT_MAX = 2000;
+
+/**
+ * «Iniciar loop» dialog → the request body, or the error to show. `maxText` is the iterations
+ * field; `unlimited` the «sin límite» box.
+ */
+export function loopStartBody({ plan, instructions, maxText, unlimited }) {
+  // plan "" (or null): the plan is the ticket's story.
+  const text = String(instructions ?? "").trim();
+  if (text.length > LOOP_TEXT_MAX) return { error: `Las instrucciones pasan de ${LOOP_TEXT_MAX} caracteres (${text.length})` };
+  let max = null;
+  if (!unlimited) {
+    max = Number(String(maxText ?? "").trim());
+    if (!Number.isInteger(max) || max < 1 || max > 1000) return { error: "Iteraciones: un entero de 1 a 1000, o «sin límite»" };
+  }
+  return { body: { plan: plan || "", instructions: text, max_iterations: max } };
+}
+
+/** «Mensaje a gru» → the request body, or the error to show. */
+export function loopMessageBody(textIn) {
+  const text = String(textIn ?? "").trim();
+  if (!text) return { error: "Escribe la instrucción para gru" };
+  if (text.length > LOOP_TEXT_MAX) return { error: `El mensaje pasa de ${LOOP_TEXT_MAX} caracteres (${text.length})` };
+  return { body: { text } };
+}
+
 /**
  * The hub analysis of a run as warnings: null when there is nothing to say (ready, no
  * warnings). `blocking`: the run is stopped by the gaps; else they are notices (the person

@@ -578,6 +578,11 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       // The hub analysis dialog (gaps the run went on without, and warnings).
       ['bond-agents', { view: 'analysis', title: 'Hub', warn: { blocking: false, count: 3, label: 'x', gaps: [{ id: 'g1', repo: 'r', message: 'falta r', fixable: false }], warnings: ['w1', 'w2'], summary: 'resumen', checkedAt: 'ayer' } }, 'analysis', []],
+      // «Iniciar loop» with its plans loaded, and «Mensaje a gru».
+      ['bond-agents', { view: 'loop-start', runId: 'run-1', max: 10, title: 'Hub' }, 'loop-start', [
+        ['    if (!start) return;\n    cx.spawn', `    this.ld.plans = ['docs/plans/2026-11-25-caso.md', 'docs/plans/2026-11-20-viejo.md']; this.ld.loading = false;\n    return;\n    cx.spawn`]]],
+      ['bond-agents', { view: 'loop-start', runId: 'run-1', max: null }, 'loop-start-unlimited', []],
+      ['bond-agents', { view: 'loop-message', runId: 'run-1', title: 'Hub' }, 'loop-message', []],
       // Issue #3: the right-click menu and the «Relanzar con resumen» dialog (options loaded).
       ['bond-agents', { view: 'agent-menu', runId: 'run-1', name: 'gru' }, 'agent-menu', []],
       ['bond-agents', { view: 'relaunch', runId: 'run-1', name: 'gru' }, 'relaunch-loading', []],
