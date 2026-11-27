@@ -96,12 +96,12 @@ function useTheme(name) {
 }
 
 
-// ---- «Más temas»: terminal color schemes from terminalcolors.com --------------------------
+// ---- «Tema»: terminal color schemes from terminalcolors.com --------------------------
 
-/** The source of «Más temas». Its themes are downloaded when the person picks one, not shipped. */
+/** The source of the themes to download in «Tema». Its themes are downloaded when the person picks one, not shipped. */
 export const TERMINALCOLORS = "https://terminalcolors.com";
 
-/** The grid of «Más temas»: [slug, family, variant] (slug = <family>-<variant> on the site). */
+/** The terminalcolors.com grid of «Tema»: [slug, family, variant] (slug = <family>-<variant> on the site). */
 export const THEME_PICKS = [
   ["catppuccin-mocha", "Catppuccin", "Mocha"], ["catppuccin-latte", "Catppuccin", "Latte"],
   ["dracula-default", "Dracula", ""], ["gruvbox-dark", "Gruvbox", "Dark"],
@@ -260,10 +260,7 @@ export default class BondTitlebar extends View {
   renderMenu() {
     const t = theme();
     const p = props() ?? {};
-    const mode = currentMode(settings());
-    const list = (themes() ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
-    const active = activeTheme(list, t);
-    const bondActive = !active || active === "bond-light" || active === "bond-dark";
+    const active = activeTheme(themes() ?? [], t);
     const close = () => closeOverlay(p.overlay);
     const head = (text) => div().px(10).pt(8).pb(3).text_size(UI.text.tiny).font_semibold().text_color(t.dim).child(text);
     const item = (id, label, on, enabled, action, hint) => h_flex().id(id).h(26).px(10).gap(8).items_center().rounded(UI.radius)
@@ -273,26 +270,15 @@ export default class BondTitlebar extends View {
       .child(div().flex_1().truncate().child(label))
       .when(Boolean(hint), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child(hint)));
     return v_flex_menu(t, this.handle, (e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
-      .child(head("Crear"))
-      .child(item("menu-new-hub", "Nuevo hub…", false, false, () => {}, "pronto"))
-      .child(item("menu-new-catalog", "Nuevo catálogo…", false, false, () => {}, "pronto"))
-      .child(div().my(4).h(1).bg(t.border))
-      .child(head("Modo"))
-      .child(item("menu-mode-system", "Sistema", mode === "system", true, (cx) => { setAppearance(cx, "system"); close(); }))
-      .child(item("menu-mode-light", "Claro", mode === "light", true, (cx) => { setAppearance(cx, "light"); close(); }))
-      .child(item("menu-mode-dark", "Oscuro", mode === "dark", true, (cx) => { setAppearance(cx, "dark"); close(); }))
-      .child(div().my(4).h(1).bg(t.border))
-      .child(head("Tema"))
-      .child(item("menu-theme-bond", "bond (claro y oscuro)", bondActive, true, () => { useTheme("bond"); close(); }))
-      .children(list.filter((th) => th.name !== "bond-light" && th.name !== "bond-dark").map((th) =>
-        item(`menu-theme-${th.name}`, th.name, active === th.name, true, () => { useTheme(th.name); close(); }, th.light ? "claro" : "oscuro")))
-      .child(item("menu-more-themes", "Más temas…", false, true, () => {
+      .child(item("menu-hubs", "Hubs", false, false, () => {}, "pronto"))
+      .child(item("menu-catalogs", "Catálogos", false, false, () => {}, "pronto"))
+      .child(item("menu-theme", "Tema…", false, true, () => {
         close();
-        openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 760, height: 0.86, props: { view: "themes", before: active ?? "bond" } });
+        openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 780, height: 0.88, props: { view: "themes", before: active ?? "bond" } });
       }));
   }
 
-  // ---- «Más temas» -------------------------------------------------------------------
+  // ---- «Tema»: mode and themes -------------------------------------------------------------------
 
   initThemes(cx) {
     this.th = { previews: {}, failed: {}, filter: "all", picked: null, busy: false, error: null, offline: false };
@@ -365,7 +351,40 @@ export default class BondTitlebar extends View {
   renderThemes() {
     const t = theme();
     const th = this.th;
+    const mode = currentMode(settings());
+    const installed = (themes() ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
+    const activeName = activeTheme(installed, t);
+    const bondOn = !activeName || activeName === "bond-light" || activeName === "bond-dark";
+    const fromColors = (c) => ({ background: c?.background, foreground: c?.foreground, ansi: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => c?.[`ansi${i}`]).filter(Boolean) });
+    const bondDark = installed.find((x) => x.name === "bond-dark");
+    const localCards = [
+      { id: "bond", label: "bond", hint: "claro y oscuro", preview: bondDark ? fromColors(bondDark.colors) : null, on: bondOn, pick: () => { useTheme("bond"); th.picked = "bond"; } },
+      ...installed.filter((x) => x.name !== "bond-light" && x.name !== "bond-dark").map((x) => ({
+        id: x.name, label: x.name, hint: x.light ? "claro" : "oscuro", preview: fromColors(x.colors),
+        on: activeName === x.name, pick: () => { useTheme(x.name); th.picked = x.name; },
+      })),
+    ];
+    const swatchCard = (c) => h_flex().flex_col().id(`theme-local-${c.id}`).w(170).gap(6).p(6).rounded(UI.radius).border_1()
+      .border_color(c.on ? t.accent : t.border).bg(t.surface).cursor_pointer().hover((st) => st.border_color(t.accent))
+      .on_click((_e, cx) => { c.pick(); cx.notify(); })
+      .child(h_flex().flex_col().h(64).p(8).gap(6).rounded(UI.radius).bg(c.preview?.background ?? t.raised)
+        .child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(c.preview?.foreground ?? t.foreground).child("$ bond team"))
+        .child(h_flex().gap(2).children((c.preview?.ansi ?? []).map((col, i) => div().id(`sw-l-${c.id}-${i}`).w(14).h(10).rounded(2).bg(col)))))
+      .child(h_flex().gap(4).items_center()
+        .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.foreground).truncate().child(c.label))
+        .child(div().text_size(UI.text.tiny).text_color(t.dim).child(c.hint))
+        .when(c.on, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child("✓"))));
+    const seg = (id, label, value) => h_flex().id(id).flex_1().h(26).items_center().justify_center().rounded(UI.radius)
+      .text_size(UI.text.small).font_semibold().cursor_pointer()
+      .bg(mode === value ? t.surface : t.raised).text_color(mode === value ? t.foreground : t.dim)
+      .border_1().border_color(mode === value ? t.border : t.raised)
+      .hover((st) => st.text_color(t.foreground))
+      .on_click((_e, cx) => setAppearance(cx, value))
+      .child(label);
+    const heading = (text) => div().pt(6).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
     const picks = THEME_PICKS.filter(([slug]) => {
+      // Already imported: it shows in «Tus temas».
+      if ((themes() ?? []).some((x) => x.name === slug)) return false;
       if (th.filter === "all") return true;
       const pv = th.previews[slug];
       return pv ? (th.filter === "light") === isLightTheme(pv) : true;
@@ -398,10 +417,18 @@ export default class BondTitlebar extends View {
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeThemes(false); cx.stop_propagation(); } })
       .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans).overflow_y_scrollbar()
       .child(h_flex().items_center()
-        .child(div().flex_1().text_size(UI.text.title ?? 16).font_semibold().child("Más temas"))
+        .child(div().flex_1().text_size(UI.text.title ?? 16).font_semibold().child("Tema"))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
-      .child(div().text_size(UI.text.small).text_color(t.dim)
-        .child("De terminalcolors.com: se descargan cuando los eliges y quedan en tus temas de herdr-app. Al pulsar uno lo ves en la ventana; «Usar» lo deja puesto, «Cancelar» vuelve al de antes."))
+      .child(heading("Modo"))
+      .child(h_flex().id("theme-mode").w(360).p(2).gap(2).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+        .child(seg("mode-system", "Sistema", "system"))
+        .child(seg("mode-light", "Claro", "light"))
+        .child(seg("mode-dark", "Oscuro", "dark")))
+      .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Un tema claro se usa en modo claro y uno oscuro en modo oscuro. Al pulsar un tema lo ves en la ventana; «Usar» lo deja puesto, «Cancelar» vuelve al de antes."))
+      .child(heading("Tus temas"))
+      .child(h_flex().flex_wrap().gap(8).children(localCards.map(swatchCard)))
+      .child(heading("De terminalcolors.com"))
+      .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Se descargan cuando los eliges y pasan a «Tus temas»."))
       .when(th.offline, (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child("No se pudo conectar con terminalcolors.com: revisa la red.")))
       .child(h_flex().gap(6)
         .child(chip("themes-all", "Todos", th.filter === "all", () => { th.filter = "all"; }))
