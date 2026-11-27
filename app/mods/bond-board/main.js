@@ -27,7 +27,7 @@ import {
   deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
-  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError,
+  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, repoCheckQuery,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 
@@ -134,7 +134,7 @@ export default class BondBoard extends View {
         issue: InputState.new({ placeholder: "https://github.com/org/repo/issues/123 (o pulsa Buscar)" }),
         repo: InputState.new({ placeholder: "https://github.com/org/repo o https://dev.azure.com/org/proyecto/_git/repo" }),
         repos: TextareaState.new({ placeholder: "un repo por línea: https://github.com/org/repo [agente]" }),
-        hub: InputState.new({ placeholder: "https://github.com/org/hub" }),
+        hub: InputState.new({ placeholder: "https://github.com/org/hub o https://dev.azure.com/org/proyecto/_git/hub" }),
         base: InputState.new({ placeholder: "rama base (opcional: main)" }),
         budget: InputState.new({ value: "2" }),
         timeout: InputState.new({ value: "0", placeholder: "0 = sin timeout" }),
@@ -1396,6 +1396,20 @@ export default class BondBoard extends View {
     return this.createKind === "pr" ? Boolean(this.pickedPr?.is_hub || this.pickedPrHub) : this.mode === "hub" || this.mode === "list";
   }
 
+  /** LOOP: shown, but off, on a ticket that is not a hub (v1, D7), saying why. */
+  loopRowDisabled() {
+    const t = theme();
+    return v_flex().gap(2).opacity(0.6)
+      .child(h_flex().id("ticket-loop-off").gap(7).items_center().px(2).py(3)
+        .text_color(t.muted).font_family(UI.fontSans).text_size(UI.text.small)
+        .child(div().w(13).h(13).rounded(3).border_1().border_color(t.border).bg(t.input))
+        .child("Modo loop: gru supervisa al equipo y ejecuta el plan solo"))
+      .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+        .child(this.createKind === "pr"
+          ? "Solo en tickets de hub: elige la PR de un hub (o de un repo que esté en un hub)."
+          : "Solo en tickets de hub: en «Dónde», elige «Hub existente» o un repo con hub.toml."));
+  }
+
   /** LOOP P1 (issue #2): «Modo loop» with its iterations, or «sin límite». */
   loopRow(error) {
     const t = theme();
@@ -1421,18 +1435,19 @@ export default class BondBoard extends View {
 
   /** P4: asks the orchestrator whether the repo carries a devcontainer; pre-ticks Docker. */
   checkDevcontainer(cx) {
-    const m = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(this.fields.repo.value() ?? "").trim());
-    if (!m || this.mode === "list") return;
+    if (this.mode === "list") return;
+    // GitHub (owner/repo) or Azure Repos (the URL: the API resolves it): both can be a hub.
     const base = String(this.fields.base?.value?.() ?? "").trim();
-    const key = `${m[1]}/${m[2]}@${base}`;
+    const check = repoCheckQuery(this.repoSel?.url ?? String(this.fields.repo.value() ?? "").trim(), base);
+    if (!check) return;
+    const key = check.key;
     if (key === this.devcontainerChecked) return;
     this.devcontainerChecked = key;
     cx.spawn(async (cx) => {
       try {
-        const q = `owner=${encodeURIComponent(m[1])}&repo=${encodeURIComponent(m[2])}${base ? `&ref=${encodeURIComponent(base)}` : ""}`;
-        const res = await api(`/repos/devcontainer?${q}`);
+        const res = await api(`/repos/devcontainer?${check.query}`);
         if (key !== this.devcontainerChecked) return;
-        this.devcontainerRepo = res?.devcontainer ? `${m[1]}/${m[2]}` : null;
+        this.devcontainerRepo = res?.devcontainer ? check.label : null;
         if (res?.devcontainer && !this.dockerTouched) this.docker = true;
         this.hubDetected = res?.hub ? (this.repoSel?.url ?? String(this.fields.repo.value() ?? "").trim()) : null;
         this.applyHubMode();
@@ -2057,7 +2072,7 @@ export default class BondBoard extends View {
       .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
     if (this.optionsOpen) {
       const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow())
-        .when(this.loopAvailable(), (el) => el.child(this.loopRow(e.loop)))
+        .child(this.loopAvailable() ? this.loopRow(e.loop) : this.loopRowDisabled())
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))
           .when(CONFIG.costs, (el) => el.child(div().w(110).child(this.field("Tope USD", Input.new(this.fields.budget).h(30).px(9).rounded(UI.radius).border_1().border_color(e.budget ? t.blocked : t.input).bg(t.background).text_size(12.5), e.budget)))))

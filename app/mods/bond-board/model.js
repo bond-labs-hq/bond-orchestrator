@@ -553,7 +553,7 @@ export function validateNewTicket(form) {
     body.repos = repos;
   } else {
     const url = String(f.hub ?? "").trim();
-    if (!GITHUB_URL.test(url)) errors.hub = "URL de GitHub del hub: https://github.com/org/hub";
+    if (!GITHUB_URL.test(url) && !AZURE_URL.test(url)) errors.hub = "URL del hub: https://github.com/org/hub o https://dev.azure.com/org/proyecto/_git/hub";
     body.hub_url = url;
     if (base) body.hub_base = base;
   }
@@ -746,4 +746,22 @@ export async function resolvePullRequest(api, url, hubUrl) {
   const params = new URLSearchParams({ url: String(url ?? "").trim() });
   if (hubUrl) params.set("hub_url", String(hubUrl).trim());
   return api(`/prs/resolve?${params.toString()}`);
+}
+
+/**
+ * The query of GET /repos/devcontainer (devcontainer? hub?) for a repo URL, with the branch:
+ * `owner=&repo=` for GitHub, `url=` for Azure Repos (dev.azure.com or *.visualstudio.com), whose
+ * API reads hub.toml with the Azure credential. null for anything else. Before, only GitHub was
+ * checked, so an Azure hub stayed «Un repo» in «Nuevo ticket».
+ */
+export function repoCheckQuery(url, base = "") {
+  const u = String(url ?? "").trim();
+  const ref = base ? `&ref=${encodeURIComponent(base)}` : "";
+  const gh = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(u);
+  if (gh) return { key: `${gh[1]}/${gh[2]}@${base}`, label: `${gh[1]}/${gh[2]}`, query: `owner=${encodeURIComponent(gh[1])}&repo=${encodeURIComponent(gh[2])}${ref}` };
+  if (AZURE_URL.test(u)) {
+    const name = /\/_git\/([^/?#]+)/.exec(u)?.[1] ?? u;
+    return { key: `${u}@${base}`, label: decodeURIComponent(name), query: `url=${encodeURIComponent(u)}${ref}` };
+  }
+  return null;
 }

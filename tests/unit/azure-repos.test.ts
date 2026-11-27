@@ -295,5 +295,23 @@ describe('Azure Repos (plan bond-app-azure-jira P1)', () => {
     const form = { title: 't', agent: 'pi', base: 'main', budget: '1', timeout: '20', mode: 'repo' };
     assert.strictEqual(board.validateNewTicket({ ...form, repo: 'https://dev.azure.com/acme/Web%20App/_git/front' }).ok, true);
     assert.strictEqual(board.validateNewTicket({ ...form, repo: 'https://dev.azure.com/acme/front' }).ok, false);
+    const hub = { ...form, mode: 'hub', hub: 'https://dev.azure.com/veltechai/NAVIS/_git/ismHUB', loop: true, loop_max: '5' };
+    const ok = board.validateNewTicket(hub);
+    assert.strictEqual(ok.ok, true, JSON.stringify(ok.errors));
+    assert.strictEqual(ok.body.hub_url, hub.hub);
+    assert.deepStrictEqual(ok.body.loop, { enabled: true, max_iterations: 5 });
+    assert.ok(board.validateNewTicket({ ...hub, hub: 'https://dev.azure.com/acme/hub' }).errors.hub);
+  });
+});
+
+describe('«Nuevo ticket» checks Azure repos for a hub too (fix 2026-11-26)', () => {
+  it('builds the devcontainer/hub query for GitHub (owner/repo) and Azure Repos (url)', async () => {
+    const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
+    assert.deepStrictEqual(board.repoCheckQuery('https://github.com/o/hub.git', 'dev'), { key: 'o/hub@dev', label: 'o/hub', query: 'owner=o&repo=hub&ref=dev' });
+    const az = board.repoCheckQuery('https://dev.azure.com/veltechai/NAVIS/_git/ismHUB');
+    assert.deepStrictEqual(az, { key: 'https://dev.azure.com/veltechai/NAVIS/_git/ismHUB@', label: 'ismHUB', query: 'url=https%3A%2F%2Fdev.azure.com%2Fveltechai%2FNAVIS%2F_git%2FismHUB' });
+    assert.match(board.repoCheckQuery('https://org.visualstudio.com/Proj/_git/repo', 'main').query, /^url=.*&ref=main$/);
+    assert.strictEqual(board.repoCheckQuery('https://gitlab.com/o/r'), null);
+    assert.strictEqual(board.repoCheckQuery(''), null);
   });
 });
