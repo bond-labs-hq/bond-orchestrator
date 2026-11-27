@@ -531,6 +531,9 @@ export function initTabToClose(space, paneList, machine, agentAddrs = [], leader
 
 /** Is this row the run's orchestrator (gru / the hub leader)? */
 export function isLeaderRow(row) {
+  // A delegate (another agent's terminal in the run, e.g. gru's kevin) is never the leader,
+  // even working at the hub's root.
+  if (row?.isDelegate) return false;
   const pane = String(row?.pane ?? row?.agent?.pane ?? "");
   return row?.repo === "orquestador" || row?.repoLabel === "orquestador" || row?.agent?.name === "hub leader"
     || row?.path === "/workspace/hub" || pane.endsWith("/t1");

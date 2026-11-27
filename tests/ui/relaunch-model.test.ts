@@ -124,3 +124,16 @@ describe('a run without agents yet says what bond-app is doing (container, hub a
     assert.match(m.INIT_ARGV[2], /preparando el run[\s\S]*exec sh$/);
   });
 });
+
+describe('the leader row', () => {
+  it('a delegate at the hub’s root (gru’s kevin) is a delegate, not a second orchestrator', async () => {
+    const m: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
+    const run = { id: 'r', state: 'running', hc_machine: 'bond-r', hc_terminal: 'bond-r/t2' };
+    const sections = m.buildAgentsSections([run], [{ id: 't', mode: 'hub', hub_url: 'https://github.com/o/hub.git' }], 'r',
+      { r: [{ repo: 'orquestador', path: '/workspace/hub', agent: { name: 'hub leader', pane: 'bond-r/t2' } }] }, null,
+      { r: [{ address: 'bond-r/t2', name: 'gru', agent: 'pi', state: 'live' }, { address: 'bond-r/t3', name: 'kevin', agent: 'codex', state: 'live', where: '/workspace/hub', cwd: '/workspace/hub' }] });
+    const rows = sections[0].rows.map((r: any) => [m.rowName(r), m.rowRole(r)]);
+    assert.deepStrictEqual(rows.filter(([, role]: string[]) => role.endsWith('orquestador')).length, 1, JSON.stringify(rows));
+    assert.ok(rows.some(([name, role]: string[]) => name === 'kevin' && role === 'codex · delegado'), JSON.stringify(rows));
+  });
+});
