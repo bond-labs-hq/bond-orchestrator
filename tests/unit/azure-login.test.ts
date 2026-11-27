@@ -242,3 +242,25 @@ describe('logins without the runner image', () => {
     assert.strictEqual(exists, false, 'no container created');
   });
 });
+
+describe('the login trace (for bond-app diagnose)', () => {
+  it('a failed login leaves when, why and the end of the screen, without codes or tokens', async () => {
+    const { AgyLoginManager, COPILOT_LOGIN_SPEC } = await import('../../src/core/agy-login.ts');
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-login-trace-'));
+    const driver = new FakeDriver();
+    driver.pane = 'Starting…\nOpen https://example.com/cb?code=SECRETCODE123&state=x\nkey sk-abcdefghijklmnopqrstuv';
+    const m = new AgyLoginManager({ driver, runnerImage: 'bond-app-runner:p5', dataDir, spec: { ...COPILOT_LOGIN_SPEC, extract: () => null }, maxDurationMs: 200 });
+    await m.start();
+    const until = Date.now() + 3000;
+    while (m.getStatus().status !== 'error' && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(m.getStatus().status, 'error');
+    const log = fs.readFileSync(path.join(dataDir, 'login-copilot.log'), 'utf8');
+    assert.match(log, /copilot start: imagen bond-app-runner:p5/);
+    assert.match(log, /copilot error: Login copilot timed out/);
+    assert.match(log, /--- pantalla del agente \(final\) ---\nStarting…/);
+    assert.ok(!log.includes('SECRETCODE123') && !log.includes('sk-abcdefghijklmnopqrstuv'), log);
+    assert.strictEqual(fs.statSync(path.join(dataDir, 'login-copilot.log')).mode & 0o777, 0o600);
+    await m.cancel();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+});

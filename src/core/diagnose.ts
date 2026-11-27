@@ -224,6 +224,7 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
     `bond ${await cmd('bond', ['--version'])}`,
     `hc ${await cmd('hc', ['--version'])}`,
     `herdr-app ${await cmd('herdr-app', ['--version'])}`,
+    `tmux ${await cmd('tmux', ['-V'])}`,
     '',
     '## docker version',
     await cmd('docker', ['version']),
@@ -247,6 +248,10 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
     if (o.service.unitPath) add(`service/${path.basename(o.service.unitPath)}`, tailFile(o.service.unitPath, 64 * 1024));
   }
   add('runs.json', runsSummary(o.dataDir));
+  // The agents' logins (Ajustes): each attempt, and the end of the screen when one failed.
+  try {
+    for (const f of fs.readdirSync(o.dataDir).filter((n) => /^login-[a-z]+\.log$/.test(n))) add(`logins/${f}`, tailFile(path.join(o.dataDir, f), 256 * 1024));
+  } catch {}
   const installed = path.join(o.herdrAppHome, 'installed.json');
   add('herdr-app/installed.json', tailFile(installed, 64 * 1024));
 

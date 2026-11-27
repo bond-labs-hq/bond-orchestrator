@@ -104,6 +104,7 @@ describe('bond-app diagnose', () => {
       `pat ${pat} and refresh ${refresh}`,
       'Error: spawn docker ENOENT',
     ].join('\n'));
+    fs.writeFileSync(path.join(dataDir, 'login-codex.log'), `2026-11-27 codex error: Timeout waiting for codex OAuth URL with ${pat}\n`);
     const secrets = knownSecrets(dataDir);
     assert.ok(secrets.includes(apiToken) && secrets.includes(pat) && secrets.includes(refresh), 'reads the token file and the credentials');
     const doctorJson = JSON.stringify({ platform: 'macos', checks: [{ status: 'fail', name: 'Docker', detail: 'docker not found', fix: 'start OrbStack' }, { status: 'ok', name: 'Node.js', detail: '22' }] });
@@ -113,6 +114,8 @@ describe('bond-app diagnose', () => {
     const all = Object.values(files).join('\n') + d.summary;
     for (const s of [apiToken, pat, refresh, `ghs_${'b'.repeat(36)}`]) assert.ok(!all.includes(s), `leaked ${s.slice(0, 6)}…`);
     assert.match(files['orchestrator.log'], /spawn docker ENOENT/);
+    assert.match(files['logins/login-codex.log'], /Timeout waiting for codex OAuth URL with \*\*\*/, 'the logins, redacted');
+    assert.match(files['info.txt'], /^tmux /m);
     assert.match(d.summary, /✗ \*\*Docker\*\*: docker not found \(arreglo: start OrbStack\)/);
     assert.doesNotMatch(d.summary, /Node\.js/, 'only what is not ok');
     assert.match(d.summary, /spawn docker ENOENT/, 'the end of the orchestrator log');

@@ -399,6 +399,8 @@ export class AgyLoginManager {
   /** Port the callback listener uses (tests pick a free one). */
   private callbackPort?: number;
   public inMemoryToken: string | null = null;
+  /** The agent's last screen, for the trace of a failed login. */
+  private lastPane = '';
 
   constructor(options: AgyLoginManagerOptions) {
     this.driver = options.driver || new DefaultAgyLoginDriver();
@@ -463,6 +465,8 @@ export class AgyLoginManager {
     this.activeContainerName = containerName;
     this.activeSessionName = sessionName;
     this.state = { status: 'starting' };
+    this.lastPane = '';
+    this.trace('start', `imagen ${this.runnerImage}, contenedor ${containerName}, máquina ${process.platform}/${process.arch}`);
 
     this.timeoutTimer = setTimeout(async () => {
       if (this.state.status !== 'success' && this.state.status !== 'idle') {
@@ -505,6 +509,7 @@ export class AgyLoginManager {
 
       try {
         const pane = await this.driver.captureTmuxPane(sessionName);
+        if (pane) this.lastPane = pane;
         if (first) {
           first = false;
           await this.spec.onPane(pane, (keys, literal) => this.driver.sendTmuxKeys(sessionName, keys, literal), true);
@@ -526,6 +531,7 @@ export class AgyLoginManager {
             ...(found.user_code ? { user_code: found.user_code } : {}),
             ...(this.spec.device ? { device: true } : {}),
           };
+          this.trace('url', `${(/^https?:\/\/([^/?#]+)/.exec(found.url) ?? [])[1] ?? '?'}${found.user_code ? ' (código de dispositivo)' : ''}`);
           // Device flow: nothing to paste back; watch for the result right away.
           if (this.spec.device) await this.startTokenFileWatcher(containerName, sessionName);
           // Loopback return (codex): catch it here so nothing has to be pasted.
@@ -654,6 +660,7 @@ export class AgyLoginManager {
 
       try {
         const pane = this.spec.agent === 'agy' ? '' : await this.driver.captureTmuxPane(sessionName);
+        if (pane) this.lastPane = pane;
         let result: { content: string; email?: string } | null;
         try {
           result = await this.spec.collect(
@@ -692,6 +699,7 @@ export class AgyLoginManager {
           status: 'success',
           email: result.email,
         };
+        this.trace('success');
       } catch {}
     };
 
@@ -737,7 +745,32 @@ export class AgyLoginManager {
     return result;
   }
 
+  /**
+   * The login's trace for `bond-app diagnose` (issue: logins timing out on a Mac with no clue):
+   * <dataDir>/login-<agent>.log, 0600, appended. On a failure, the end of the agent's screen,
+   * without OAuth codes, tokens or keys. Never throws.
+   */
+  private trace(event: string, detail = '', withPane = false): void {
+    if (!this.dataDir || this.dataDir === ':memory:') return;
+    try {
+      const lines = [`${new Date().toISOString()} ${this.spec.agent} ${event}${detail ? `: ${detail}` : ''}`];
+      if (withPane && this.lastPane) {
+        const screen = this.lastPane
+          .replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g, '')
+          .split('\n').slice(-60).join('\n')
+          .replace(/([?&](?:code|token|access_token|id_token|refresh_token)=)[^&\s]+/gi, '$1***')
+          .replace(/\b(?:sk-|gh[pousr]_|github_pat_|ya29\.)[A-Za-z0-9._-]{12,}/g, '***')
+          .replace(/\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '***');
+        lines.push('--- pantalla del agente (final) ---', screen, '---');
+      }
+      const file = path.join(this.dataDir, `login-${this.spec.agent}.log`);
+      fs.appendFileSync(file, lines.join('\n') + '\n', { mode: 0o600 });
+      restrictPathSync(file, 0o600);
+    } catch {}
+  }
+
   private async handleError(message: string): Promise<void> {
+    this.trace('error', message, true);
     await this.cleanupResources();
     this.state = {
       status: 'error',
