@@ -208,6 +208,29 @@ export interface Diagnosis {
   summary: string;
 }
 
+/**
+ * The end of each agent login's trace, for the issue's text: a login that fails is told by its
+ * last attempt (start, URL, error and the end of the screen), and the zip may not get attached.
+ */
+export function loginTails(dataDir: string): string[] {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dataDir).filter((n) => /^login-[a-z]+\.log$/.test(n)).sort();
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const n of names) {
+    const text = tailFile(path.join(dataDir, n), 16 * 1024) ?? '';
+    // The last attempt: from its «start» line on.
+    const lines = text.split('\n');
+    let from = 0;
+    lines.forEach((l, i) => { if (/^\S+ [a-z]+ start/.test(l)) from = i; });
+    out.push(`## Login: ${n.replace(/^login-|\.log$/g, '')} (último intento)`, '', '```', lines.slice(from).join('\n').trim().split('\n').slice(-70).join('\n'), '```', '');
+  }
+  return out;
+}
+
 export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
   const secrets = knownSecrets(o.dataDir);
   const clean = (s: string) => redactSecrets(s, secrets);
@@ -272,6 +295,7 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
     '',
     failing.length ? failing.join('\n') : 'Todo en orden.',
     '',
+    ...loginTails(o.dataDir),
     '## Final del log del orquestador',
     '',
     '```',
