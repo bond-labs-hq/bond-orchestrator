@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.3 — 2026-11-27
+
+### Correcciones
+
+- **La imagen del runner se construye en arm64 (Mac con Apple Silicon)** ([#6](https://github.com/jmanuelcorral/bond-app/issues/6)). `setup.sh` descargaba las herramientas para developer en su versión amd64 y el build fallaba con «package architecture (amd64) does not match system (arm64)». Ahora cada descarga (hc, herdr, yq, delta, starship, uv, go, rustup, bun, kubectl y terraform) usa la arquitectura de la imagen, con su sha256 arm64 de la misma fuente oficial. La receta cambia, así que Ajustes marcará la imagen como desactualizada hasta reconstruirla.
+- **Los logins de los agentes sin la imagen construida** ya no fallan con «pull access denied». Nunca intentan descargarla de Docker Hub y dicen que la construyas primero; Ajustes y el asistente te llevan a Imagen.
+
 ## v0.3.2 — 2026-11-27
 
 ### Correcciones
