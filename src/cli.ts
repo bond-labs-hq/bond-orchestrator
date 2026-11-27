@@ -271,6 +271,27 @@ export function relaunchSelf(dataDir: string, spawnFn: typeof spawn = spawn): nu
   }
 }
 
+/** Append console.log/error/warn to <dataDir>/orchestrator.log as well (0600); never throws. */
+export function teeConsoleToLog(dataDir: string): void {
+  const logPath = path.join(dataDir, 'orchestrator.log');
+  try {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    fs.appendFileSync(logPath, `\n[bond-app] ${new Date().toISOString()} started by hand (bond-app start)\n`, { mode: 0o600 });
+  } catch {
+    return;
+  }
+  for (const level of ['log', 'error', 'warn'] as const) {
+    const original = console[level].bind(console);
+    console[level] = (...args: unknown[]) => {
+      original(...args);
+      try {
+        const text = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.stack ?? a.message : JSON.stringify(a))).join(' ');
+        fs.appendFileSync(logPath, `${text}\n`);
+      } catch {}
+    };
+  }
+}
+
 export async function handleStart(
   args: string[],
   bootstrapFn: (overrides?: any, hooks?: ServerHooks) => Promise<{ server: any; orchestrator: any; port: number }> = bootstrap,
@@ -349,6 +370,11 @@ export async function handleStart(
       return 1;
     }
   }
+
+  // Started by hand (not the service, whose output launchd/systemd already send to the log):
+  // copy what the orchestrator says to <data dir>/orchestrator.log too, so bond-app diagnose
+  // sees it (issue #8: the errors were only on the terminal that ran `bond-app start`).
+  if (!asService && bootstrapFn === bootstrap) teeConsoleToLog(startDataDir);
 
   return new Promise<number>((resolve, reject) => {
     let shuttingDown = false;

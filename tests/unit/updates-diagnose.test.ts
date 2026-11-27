@@ -136,3 +136,27 @@ describe('the service PATH (launchd starts it with a minimal one)', () => {
     assert.strictEqual(servicePathFor('C:\\x', 'C:\\node.exe', 'C:\\Users\\a', 'win32'), undefined);
   });
 });
+
+describe('an orchestrator started by hand logs to orchestrator.log too (issue #8)', () => {
+  it('copies console output to the data dir’s log, and still prints it', async () => {
+    const { teeConsoleToLog } = await import('../../src/cli.ts');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-tee-'));
+    const saved = { log: console.log, error: console.error, warn: console.warn };
+    const printed: string[] = [];
+    console.log = (...a: unknown[]) => { printed.push(a.join(' ')); };
+    console.error = (...a: unknown[]) => { printed.push(a.join(' ')); };
+    try {
+      teeConsoleToLog(dir);
+      console.log('[bond-app] Orchestrator listening');
+      console.error(new Error('team launch failed'));
+    } finally {
+      Object.assign(console, saved);
+    }
+    const log = fs.readFileSync(path.join(dir, 'orchestrator.log'), 'utf8');
+    assert.match(log, /started by hand \(bond-app start\)/);
+    assert.match(log, /\[bond-app\] Orchestrator listening/);
+    assert.match(log, /Error: team launch failed/);
+    assert.strictEqual(printed.length, 2, 'the terminal still shows it');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
