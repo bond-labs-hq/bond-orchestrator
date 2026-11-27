@@ -8,7 +8,7 @@
 // - Center: Global metrics banner: Tablero: N tickets, per-state dot counters, Gasto: $x / $y
 // - Right: Search input ("Buscar ticket o rama..."), + Nuevo Ticket (primary), the «⋯» menu (new hub, new catalog, mode and theme), Settings (layout.toggle)
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, Input, InputState } from "gpui-base";
+import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { run, theme, themes, layout, window as win, shared, setShared, openOverlay, closeOverlay, props, appHome, readTextFile, writeTextFile, settings, notify } from "herdr";
 import { logo, UI, stateColor, isDark, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { VERSION } from "./version.js";
@@ -282,7 +282,6 @@ export default class BondTitlebar extends View {
 
   initThemes(cx) {
     this.th = { previews: {}, failed: {}, filter: "all", picked: null, busy: false, error: null, offline: false };
-    this.themeUrl = InputState.new({ placeholder: "https://terminalcolors.com/themes/everforest/dark/" });
     // The cards show each theme's real colors: its file (~2 KB) is fetched when the dialog opens.
     for (const [slug] of THEME_PICKS) {
       cx.spawn(async (cx) => {
@@ -331,16 +330,6 @@ export default class BondTitlebar extends View {
     });
   }
 
-  importThemeUrl(cx) {
-    const slug = themeSlugFromUrl(this.themeUrl.value());
-    if (!slug) {
-      this.th.error = "Pega el enlace de un tema de terminalcolors.com: https://terminalcolors.com/themes/<tema>/<variante>/";
-      cx.notify();
-      return;
-    }
-    this.pickTheme(slug, cx);
-  }
-
   /** «Cancelar»: the theme from before the dialog; «Usar» keeps the picked one. */
   closeThemes(keep) {
     const p = props() ?? {};
@@ -351,96 +340,76 @@ export default class BondTitlebar extends View {
   renderThemes() {
     const t = theme();
     const th = this.th;
-    const mode = currentMode(settings());
+    const mode = th.mode ?? currentMode(settings());
     const installed = (themes() ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
     const activeName = activeTheme(installed, t);
-    const bondOn = !activeName || activeName === "bond-light" || activeName === "bond-dark";
+    const pretty = new Map(THEME_PICKS.map(([slug, family, variant]) => [slug, variant ? `${family} ${variant}` : family]));
     const fromColors = (c) => ({ background: c?.background, foreground: c?.foreground, ansi: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => c?.[`ansi${i}`]).filter(Boolean) });
     const bondDark = installed.find((x) => x.name === "bond-dark");
-    const localCards = [
-      { id: "bond", label: "bond", hint: "claro y oscuro", preview: bondDark ? fromColors(bondDark.colors) : null, on: bondOn, pick: () => { useTheme("bond"); th.picked = "bond"; } },
+    // One grid: bond's pair, the installed themes, and the known ones still to download.
+    const cards = [
+      { id: "bond", label: "bond", light: false, both: true, preview: bondDark ? fromColors(bondDark.colors) : null,
+        on: !activeName || activeName === "bond-light" || activeName === "bond-dark", pick: (cx) => { useTheme("bond"); th.picked = "bond"; cx.notify(); } },
       ...installed.filter((x) => x.name !== "bond-light" && x.name !== "bond-dark").map((x) => ({
-        id: x.name, label: x.name, hint: x.light ? "claro" : "oscuro", preview: fromColors(x.colors),
-        on: activeName === x.name, pick: () => { useTheme(x.name); th.picked = x.name; },
+        id: x.name, label: pretty.get(x.name) ?? x.name, light: Boolean(x.light), preview: fromColors(x.colors),
+        on: activeName === x.name, pick: (cx) => { useTheme(x.name); th.picked = x.name; cx.notify(); },
       })),
-    ];
-    const swatchCard = (c) => h_flex().flex_col().id(`theme-local-${c.id}`).w(170).gap(6).p(6).rounded(UI.radius).border_1()
+      ...THEME_PICKS.filter(([slug]) => !installed.some((x) => x.name === slug)).map(([slug]) => ({
+        id: slug, label: pretty.get(slug), light: th.previews[slug] ? isLightTheme(th.previews[slug]) : false, preview: th.previews[slug] ?? null,
+        loading: !th.previews[slug] && !th.failed[slug], offline: Boolean(th.failed[slug]),
+        on: th.picked === slug, pick: (cx) => this.pickTheme(slug, cx),
+      })),
+    ].filter((c) => th.filter === "all" || c.both || (th.filter === "light") === c.light);
+    const card = (c) => v_flex().id(`theme-${c.id}`).w(168).gap(6).p(6).rounded(UI.radius).border_1()
       .border_color(c.on ? t.accent : t.border).bg(t.surface).cursor_pointer().hover((st) => st.border_color(t.accent))
-      .on_click((_e, cx) => { c.pick(); cx.notify(); })
-      .child(h_flex().flex_col().h(64).p(8).gap(6).rounded(UI.radius).bg(c.preview?.background ?? t.raised)
-        .child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(c.preview?.foreground ?? t.foreground).child("$ bond team"))
-        .child(h_flex().gap(2).children((c.preview?.ansi ?? []).map((col, i) => div().id(`sw-l-${c.id}-${i}`).w(14).h(10).rounded(2).bg(col)))))
+      .on_click((_e, cx) => c.pick(cx))
+      .child(v_flex().h(60).p(8).gap(6).rounded(UI.radius).bg(c.preview?.background ?? t.raised)
+        .child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(c.preview?.foreground ?? t.dim)
+          .child(c.preview ? "$ bond team" : c.offline ? "sin conexión" : "cargando…"))
+        .child(h_flex().gap(2).children((c.preview?.ansi ?? []).slice(0, 8).map((col, i) => div().id(`sw-${c.id}-${i}`).w(14).h(10).rounded(2).bg(col)))))
       .child(h_flex().gap(4).items_center()
-        .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.foreground).truncate().child(c.label))
-        .child(div().text_size(UI.text.tiny).text_color(t.dim).child(c.hint))
-        .when(c.on, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child("✓"))));
+        .child(div().flex_1().min_w(0).text_size(UI.text.small).font_semibold().text_color(t.foreground).truncate().child(c.label))
+        .child(div().flex_none().text_size(UI.text.tiny).text_color(t.dim).child(c.both ? "claro y oscuro" : c.light ? "claro" : "oscuro"))
+        .when(c.on, (el) => el.child(div().flex_none().text_size(UI.text.tiny).text_color(t.accent).child("✓"))));
     const seg = (id, label, value) => h_flex().id(id).flex_1().h(26).items_center().justify_center().rounded(UI.radius)
       .text_size(UI.text.small).font_semibold().cursor_pointer()
-      .bg(mode === value ? t.surface : t.raised).text_color(mode === value ? t.foreground : t.dim)
-      .border_1().border_color(mode === value ? t.border : t.raised)
+      .bg(mode === value ? t.selected : t.raised).text_color(mode === value ? t.foreground : t.dim)
+      .border_1().border_color(mode === value ? t.accent : t.raised)
       .hover((st) => st.text_color(t.foreground))
-      .on_click((_e, cx) => setAppearance(cx, value))
+      .on_click((_e, cx) => { th.mode = value; setAppearance(cx, value); cx.notify(); })
       .child(label);
-    const heading = (text) => div().pt(6).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
-    const picks = THEME_PICKS.filter(([slug]) => {
-      // Already imported: it shows in «Tus temas».
-      if ((themes() ?? []).some((x) => x.name === slug)) return false;
-      if (th.filter === "all") return true;
-      const pv = th.previews[slug];
-      return pv ? (th.filter === "light") === isLightTheme(pv) : true;
-    });
-    const chip = (id, label, on, action) => h_flex().id(id).h(24).px(10).items_center().rounded(UI.radius).border_1()
-      .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface).text_size(UI.text.small)
-      .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
-      .on_click((_e, cx) => { action(); cx.notify(); }).child(label);
-    const card = ([slug, family, variant]) => {
-      const pv = th.previews[slug];
-      const on = th.picked === slug;
-      return h_flex().flex_col().id(`theme-${slug}`).w(170).gap(6).p(6).rounded(UI.radius).border_1()
-        .border_color(on ? t.accent : t.border).bg(t.surface).cursor_pointer().hover((st) => st.border_color(t.accent))
-        .on_click((_e, cx) => this.pickTheme(slug, cx))
-        .child(h_flex().flex_col().h(64).p(8).gap(6).rounded(UI.radius).bg(pv?.background ?? t.raised)
-          .child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(pv?.foreground ?? t.dim)
-            .child(pv ? "$ bond team" : th.failed[slug] ? "sin conexión" : "cargando…"))
-          .when(Boolean(pv), (el) => el.child(h_flex().gap(2).children(pv.ansi.slice(0, 8).map((c, i) => div().id(`sw-${slug}-${i}`).w(14).h(10).rounded(2).bg(c))))))
-        .child(h_flex().gap(4).items_center()
-          .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.foreground).truncate()
-            .child(variant ? `${family} ${variant}` : family))
-          .when(Boolean(pv) && isLightTheme(pv), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child("☀")))
-          .when(on, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child("✓"))));
-    };
+    const chip = (id, label, value) => h_flex().id(id).h(24).px(10).items_center().rounded(UI.radius).border_1()
+      .border_color(th.filter === value ? t.accent : t.input).bg(th.filter === value ? t.selected : t.surface).text_size(UI.text.small)
+      .text_color(th.filter === value ? t.foreground : t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
+      .on_click((_e, cx) => { th.filter = value; cx.notify(); }).child(label);
     const button = (id, text, primary, action) => h_flex().id(id).h(28).px(14).items_center().rounded(UI.radius)
       .text_size(UI.text.small).font_semibold().border_1()
       .border_color(primary ? t.solid : t.border).bg(primary ? t.solid : t.surface).text_color(primary ? t.solid_foreground : t.foreground)
       .cursor_pointer().hover((st) => st.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
-    return h_flex().flex_col().id("bond-themes").track_focus(this.handle)
+    const heading = (text) => div().text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
+    return v_flex().id("bond-themes").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeThemes(false); cx.stop_propagation(); } })
-      .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans).overflow_y_scrollbar()
-      .child(h_flex().items_center()
-        .child(div().flex_1().text_size(UI.text.title ?? 16).font_semibold().child("Tema"))
-        .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
+      .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans)
+      .child(h_flex().w_full().items_center()
+        .child(div().flex_1().text_size(16).font_semibold().child("Tema"))
+        .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .child(heading("Modo"))
       .child(h_flex().id("theme-mode").w(360).p(2).gap(2).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
         .child(seg("mode-system", "Sistema", "system"))
         .child(seg("mode-light", "Claro", "light"))
         .child(seg("mode-dark", "Oscuro", "dark")))
-      .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Un tema claro se usa en modo claro y uno oscuro en modo oscuro. Al pulsar un tema lo ves en la ventana; «Usar» lo deja puesto, «Cancelar» vuelve al de antes."))
-      .child(heading("Tus temas"))
-      .child(h_flex().flex_wrap().gap(8).children(localCards.map(swatchCard)))
-      .child(heading("De terminalcolors.com"))
-      .child(div().text_size(UI.text.tiny).text_color(t.dim).child("Se descargan cuando los eliges y pasan a «Tus temas»."))
-      .when(th.offline, (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child("No se pudo conectar con terminalcolors.com: revisa la red.")))
-      .child(h_flex().gap(6)
-        .child(chip("themes-all", "Todos", th.filter === "all", () => { th.filter = "all"; }))
-        .child(chip("themes-dark", "Oscuros", th.filter === "dark", () => { th.filter = "dark"; }))
-        .child(chip("themes-light", "Claros", th.filter === "light", () => { th.filter = "light"; })))
-      .child(h_flex().flex_wrap().gap(8).children(picks.map(card)))
-      .child(div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child("¿Otro? Pega su enlace de terminalcolors.com"))
-      .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().child(Input.new(this.themeUrl).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
-        .child(button("themes-import", th.busy ? "Importando…" : "Importar", false, (cx) => this.importThemeUrl(cx))))
+      .child(h_flex().w_full().items_center().pt(6)
+        .child(div().flex_1().child(heading("Temas")))
+        .child(h_flex().flex_none().gap(6)
+          .child(chip("themes-all", "Todos", "all"))
+          .child(chip("themes-dark", "Oscuros", "dark"))
+          .child(chip("themes-light", "Claros", "light"))))
+      .child(div().text_size(UI.text.tiny).text_color(t.dim)
+        .child("Un tema claro se usa en modo claro y uno oscuro en modo oscuro. Al pulsar uno lo ves en la ventana; «Usar» lo deja puesto y «Cancelar» vuelve al de antes."))
+      .child(div().id("themes-scroll").flex_1().min_h(0).overflow_y_scrollbar()
+        .child(h_flex().flex_wrap().gap(8).children(cards.map(card))))
       .when(Boolean(th.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(th.error)))
-      .child(h_flex().pt(6).gap(8).justify_end()
+      .child(h_flex().w_full().gap(8).justify_end()
         .child(button("themes-cancel", "Cancelar", false, () => this.closeThemes(false)))
         .child(button("themes-use", "Usar", true, () => this.closeThemes(true))));
   }
