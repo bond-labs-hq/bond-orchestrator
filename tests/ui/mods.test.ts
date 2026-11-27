@@ -352,6 +352,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub', [['this.mode = "repo";', 'this.mode = "hub";']]],
       // LOOP P1: «Modo loop» in the options of a hub ticket, ticked, and «sin límite».
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo-loop-off', [['this.optionsOpen = false;', 'this.optionsOpen = true;']]],
+      // Issue #4 (P2): «Login de Azure» ticked, with two subscriptions to pick from.
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-azure-login', [['this.optionsOpen = false;', 'this.optionsOpen = true;'],
+        ['this.azureLoginOn = false;', 'this.azureLoginOn = true;'],
+        ['this.azureSession = null;', 'this.azureSession = { configured: true, user: "ana@contoso.com", subscription: { id: "s1", name: "Dev" }, subscriptions: [{ id: "s1", name: "Dev" }, { id: "s2", name: "Prod" }] };']]],
+      ['bond-board', { view: 'create', overlay: 'o1' }, 'create-azure-no-session', [['this.optionsOpen = false;', 'this.optionsOpen = true;'],
+        ['this.azureSession = null;', 'this.azureSession = { configured: false };']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub-loop', [['this.mode = "repo";', 'this.mode = "hub";'], ['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.loop = false;', 'this.loop = true;']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub-loop-unlimited', [['this.mode = "repo";', 'this.mode = "hub";'], ['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.loop = false;', 'this.loop = true;'], ['this.loopUnlimited = false;', 'this.loopUnlimited = true;']]],
       ['bond-board', { view: 'pick', overlay: 'o1', field: 'repo', options: ['org/api', 'org/app'], current: 'org/api' }, 'pick', []],

@@ -1072,7 +1072,7 @@ export default class BondSettings extends View {
       .when(on && subs.length > 0, (el) => el.child(v_flex().gap(4)
         .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child("Suscripción por defecto"))
         .child(h_flex().flex_wrap().gap(6).children(subs.map(chip)))))
-      .child(this.note("Solo la reciben los tickets con «Login de Azure» (desactivado por defecto). Con tu cuenta, el agente tiene en Azure tus mismos permisos, producción incluida: para el día a día, mejor un service principal con permisos acotados (fase siguiente)."))
+      .child(this.note("Solo la reciben los tickets con «Login de Azure», que viene marcado mientras haya sesión (desmárcalo en el ticket que no la necesite). Con tu cuenta, el agente tiene en Azure tus mismos permisos, producción incluida: para el día a día, mejor un service principal con permisos acotados (fase siguiente)."))
       .child(h_flex().gap(6)
         .child(this.button("azure-login", on ? "Volver a iniciar sesión…" : "Iniciar sesión en Azure…", !on, () => this.openAzureLogin()))
         .when(on, (el) => el.child(this.button("azure-logout", "Cerrar sesión de Azure", false, (cx) => this.logoutAzure(cx)))));

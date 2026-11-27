@@ -1,13 +1,13 @@
 ---
 id: "2026-11-26-login-de-azure-d2-casilla-por-ticket-desactivada-por-defecto"
 title: "Login de Azure D2: casilla por ticket, desactivada por defecto"
-status: "accepted"
+status: "superseded"
 date: "2026-11-26"
 decided_by: "agent:claude"
-accepted_by: "acepto D1-D5 (Azure, como se recomendaba en jmanuelcorral/bond-app#4)"
+accepted_by: "si hay sesion de azure guardada en bond-app, deberia marcarla por defecto."
 accepted_via: "user"
 supersedes: ""
-superseded_by: ""
+superseded_by: "2026-11-27-login-de-azure-la-casilla-del-ticket-viene-marcada-si-bond-app-tiene-sesion-de-azure"
 links:
   - "issue: jmanuelcorral/bond-app#4"
   - "branch: main"

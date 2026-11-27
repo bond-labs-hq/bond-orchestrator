@@ -129,6 +129,10 @@ export interface Ticket {
   bondify: boolean;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
   docker?: boolean;
+  /** Issue #4 (P2): the person's Azure session in the run (az without az login); false unless sent (the form ticks it while there is a session). */
+  azure_login?: boolean;
+  /** Issue #4 (P2, D4): the subscription for this ticket; null = the default of Ajustes. */
+  azure_subscription?: string | null;
   /** LOOP P1: the autonomous mode (hub tickets only, v1); disabled by default. */
   loop?: TicketLoop;
   /** P9: engine for bond team inside run container: 'hc' (default, native panes) or 'herdr' (TUI mode). */
@@ -169,6 +173,10 @@ export interface CreateTicketInput {
   bondify?: boolean;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
   docker?: boolean;
+  /** Issue #4 (P2): «Login de Azure»; default false. */
+  azure_login?: boolean;
+  /** Issue #4 (P2): a subscription id (GUID) of the session, or null for the default. */
+  azure_subscription?: string | null;
   /**
    * LOOP P1: `{ enabled, max_iterations? }`; without max_iterations the default from Ajustes,
    * null = no limit. Hub tickets only (v1, decision D7).

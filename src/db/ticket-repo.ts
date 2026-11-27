@@ -253,6 +253,7 @@ export class TicketRepository {
     if (input.docker !== undefined && typeof input.docker !== 'boolean') {
       throw new Error("Field 'docker' must be a boolean");
     }
+    validateAzureFields(input);
     const loop = this.normalizeLoop(input.loop, Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
     if (layoutBases(layout).includes(targetBranch)) {
       throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
@@ -265,8 +266,8 @@ export class TicketRepository {
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
         hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, docker,
-        loop_enabled, loop_max_iterations, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        azure_login, azure_subscription, loop_enabled, loop_max_iterations, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -294,6 +295,8 @@ export class TicketRepository {
       teamEngine,
       bondify ? 1 : 0,
       input.docker === true ? 1 : 0,
+      input.azure_login === true ? 1 : 0,
+      input.azure_login === true && input.azure_subscription ? input.azure_subscription : null,
       loop.enabled ? 1 : 0,
       loop.max_iterations,
       status,
@@ -435,6 +438,7 @@ export class TicketRepository {
     if (updates.docker !== undefined && typeof updates.docker !== 'boolean') {
       throw new Error("Field 'docker' must be a boolean");
     }
+    validateAzureFields(updates);
     const isHub = Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2;
     // A ticket that stops being a hub loses its loop (v1: hub only); otherwise it keeps it.
     const loop = updates.loop !== undefined
@@ -449,7 +453,7 @@ export class TicketRepository {
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
         verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
-        issue_url = ?, story = ?, team_engine = ?, bondify = ?, docker = ?,
+        issue_url = ?, story = ?, team_engine = ?, bondify = ?, docker = ?, azure_login = ?, azure_subscription = ?,
         loop_enabled = ?, loop_max_iterations = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -475,6 +479,8 @@ export class TicketRepository {
       merged.team_engine === 'herdr' ? 'herdr' : 'hc',
       merged.bondify ? 1 : 0,
       merged.docker ? 1 : 0,
+      merged.azure_login ? 1 : 0,
+      merged.azure_login && merged.azure_subscription ? merged.azure_subscription : null,
       loop.enabled ? 1 : 0,
       loop.max_iterations,
       merged.status,
@@ -522,6 +528,8 @@ export class TicketRepository {
       team_engine: (row.team_engine === 'hc' ? 'hc' : 'herdr') as 'hc' | 'herdr',
       bondify: row.bondify !== null && row.bondify !== undefined ? Number(row.bondify) !== 0 : true,
       docker: Number(row.docker ?? 0) !== 0,
+      azure_login: Number(row.azure_login ?? 0) !== 0,
+      azure_subscription: row.azure_subscription ? String(row.azure_subscription) : null,
       loop: {
         enabled: Number(row.loop_enabled ?? 0) !== 0,
         max_iterations: row.loop_max_iterations === null || row.loop_max_iterations === undefined ? null : Number(row.loop_max_iterations),
@@ -560,5 +568,16 @@ function parseRepoAgents(raw: unknown): Record<string, string> {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
   } catch {
     return {};
+  }
+}
+
+/** Issue #4 (P2): «Login de Azure» is a boolean; its subscription a GUID or null. */
+function validateAzureFields(input: { azure_login?: unknown; azure_subscription?: unknown }): void {
+  if (input.azure_login !== undefined && typeof input.azure_login !== 'boolean') {
+    throw new Error("Field 'azure_login' must be a boolean");
+  }
+  const sub = input.azure_subscription;
+  if (sub !== undefined && sub !== null && sub !== '' && !(typeof sub === 'string' && /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(sub))) {
+    throw new Error("Field 'azure_subscription' must be a subscription id (GUID) or null");
   }
 }

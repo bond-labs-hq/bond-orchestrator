@@ -159,6 +159,21 @@ export default class BondBoard extends View {
       // con devcontainers); la persona lo desmarca para un ticket concreto.
       this.docker = true;
       this.dockerTouched = false;
+      // Issue #4 (P2): «Login de Azure», ticked by default when bond-app has a usable Azure session
+      // (decision 2026-11-27, replaces D2); the person unticks it for a ticket.
+      this.azureLoginOn = false;
+      this.azureTouched = false;
+      this.azureSub = null; // null = the default subscription of Ajustes (D4)
+      this.azureSession = null;
+      cx.spawn(async (cx) => {
+        try {
+          this.azureSession = (await api("/settings/azure-login")) ?? { configured: false };
+          if (!this.azureTouched) this.azureLoginOn = Boolean(this.azureSession.configured) && !this.azureSession.expired;
+        } catch {
+          this.azureSession = { configured: false };
+        }
+        cx.notify();
+      });
       this.devcontainerRepo = null; // "owner/repo" con devcontainer detectado
       this.devcontainerChecked = null; // último "owner/repo@base" consultado
       // Dónde: el repo elegido es un hub (hub.toml) → el ticket va en modo hub, salvo que
@@ -486,6 +501,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedPr ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
+          azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: this.azureSub,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         })
       : validateNewTicket({
@@ -498,6 +514,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
+          azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: this.azureSub,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         });
     this.errors = check.errors;
@@ -1419,6 +1436,42 @@ export default class BondBoard extends View {
         .child("El contenedor del run va privilegiado: un agente podría tomar este equipo (en Windows y Mac, la VM de Docker Desktop). La imagen necesita el grupo «Docker en el run».")));
   }
 
+  /**
+   * Issue #4 (P2): «Login de Azure»: the person's Azure session in the run. Ticked while there is a session;
+   * with the risk said in the row; without a session (or expired) it cannot be ticked and says why.
+   */
+  azureLoginRow() {
+    const t = theme();
+    const az = this.azureSession;
+    const usable = Boolean(az?.configured) && !az?.expired;
+    const on = usable && this.azureLoginOn;
+    const subs = az?.subscriptions ?? [];
+    const chosen = this.azureSub ?? az?.subscription?.id ?? null;
+    const why = !az ? "comprobando la sesión de Azure…"
+      : !az.configured ? "sin sesión de Azure: inicia sesión en Ajustes → Azure"
+      : az.expired ? "la sesión de Azure ha caducado: vuelve a iniciarla en Ajustes → Azure" : null;
+    return v_flex().gap(2)
+      .child(h_flex()
+        .id("ticket-azure")
+        .gap(7).items_center().px(2).py(3)
+        .text_color(usable ? t.foreground : t.dim).font_family(UI.fontSans).text_size(UI.text.small)
+        .when(usable, (el) => el.cursor_pointer().on_click((_e, cx) => { this.azureLoginOn = !this.azureLoginOn; this.azureTouched = true; cx.notify(); }))
+        .child(div().w(13).h(13).rounded(3).border_1()
+          .border_color(on ? t.accent : t.border)
+          .bg(on ? t.accent : t.input)
+          .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
+        .child(`Login de Azure${usable && az.user ? ` (${az.user})` : ""}`))
+      .when(Boolean(why), (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(why)))
+      .when(on, (el) => el
+        .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+          .child("Los agentes del run usan az con tu cuenta: tienen en Azure tus mismos permisos, producción incluida. La sesión va al run por stdin y se va con el contenedor."))
+        .when(subs.length > 1, (el2) => el2.child(h_flex().pl(22).gap(6).flex_wrap().items_center()
+          .child(div().text_size(UI.text.tiny).text_color(t.muted).child("Suscripción:"))
+          .children(subs.map((sub) => this.choice(`azure-sub-${sub.id}`, sub.name, chosen === sub.id,
+            () => { this.azureSub = sub.id === az.subscription?.id ? null : sub.id; })))))
+        .when(subs.length === 1, (el2) => el2.child(div().pl(22).text_size(UI.text.tiny).text_color(t.muted).child(`Suscripción: ${subs[0].name}`))));
+  }
+
   /** LOOP P1: the loop is for hub tickets only (v1, decision D7). */
   loopAvailable() {
     return this.createKind === "pr" ? Boolean(this.pickedPr?.is_hub || this.pickedPrHub) : this.mode === "hub" || this.mode === "list";
@@ -2094,12 +2147,13 @@ export default class BondBoard extends View {
         : Input.new(this.fields.model).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12.5), e.model));
     }
     const summary = [`bondificar ${this.bondify ? "sí" : "no"}`, `Docker ${this.docker ? "sí" : "no"}`, timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
+    if (this.azureLoginOn && this.azureSession?.configured) summary.push("Azure sí");
     if (this.loop && this.loopAvailable()) summary.push(`loop ${this.loopUnlimited ? "sin límite" : `${String(this.fields.loopMax.value() ?? "").trim()} it.`}`);
     rows.push(h_flex().id("opts-toggle").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.optionsOpen = !this.optionsOpen; cx.notify(); })
       .child(div().text_size(12).text_color(t.muted).child(this.optionsOpen ? "▾ Opciones" : "▸ Opciones"))
       .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
     if (this.optionsOpen) {
-      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow())
+      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow()).child(this.azureLoginRow())
         .child(this.loopAvailable() ? this.loopRow(e.loop) : this.loopRowDisabled())
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))

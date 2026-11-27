@@ -230,6 +230,13 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!ticketCols.some((c) => c.name === 'docker')) {
     db.exec('ALTER TABLE tickets ADD COLUMN docker INTEGER NOT NULL DEFAULT 0;');
   }
+  // Issue #4 (P2): «Login de Azure» (the person's Azure session in the run; off) and its subscription.
+  if (!ticketCols.some((c) => c.name === 'azure_login')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN azure_login INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!ticketCols.some((c) => c.name === 'azure_subscription')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN azure_subscription TEXT;');
+  }
   // LOOP P1 (issue #2): the ticket's autonomous mode; off. NULL iterations = no limit.
   if (!ticketCols.some((c) => c.name === 'loop_enabled')) {
     db.exec('ALTER TABLE tickets ADD COLUMN loop_enabled INTEGER NOT NULL DEFAULT 0;');

@@ -514,6 +514,11 @@ export function validateNewTicket(form) {
   body.bondify = f.bondify !== undefined ? Boolean(f.bondify) : true;
   // «Docker en el run»: on unless unticked (decision 2026-11-25); always sent explicitly.
   body.docker = f.docker !== false;
+  // Issue #4 (P2): «Login de Azure» only when ticked (the form ticks it while there is a session); its subscription when it differs (D4).
+  if (f.azure_login) {
+    body.azure_login = true;
+    if (f.azure_subscription) body.azure_subscription = String(f.azure_subscription);
+  }
   if (model) body.model = model;
   if ((mode !== "repo" || f.is_hub || Boolean(f.hub_url)) && f.team_engine) {
     body.team_engine = f.team_engine === "herdr" ? "herdr" : "hc";

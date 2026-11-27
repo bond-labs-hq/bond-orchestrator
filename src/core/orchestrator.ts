@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { TicketRepository } from '../db/ticket-repo.ts';
 import { RunRepository } from '../db/run-repo.ts';
-import { SettingsRepository } from '../db/settings-repo.ts';
+import { SettingsRepository, azureSubscriptions } from '../db/settings-repo.ts';
 import { EventBus } from '../sse/event-bus.ts';
 import { DockerClient, type DockerContainerSummary } from '../runner/docker-client.ts';
 import { Watchdog } from './watchdog.ts';
@@ -71,6 +71,16 @@ import type { AppConfig } from '../config.ts';
 
 /** Gaps that are the hub agent's opinion, which a person may overrule («Seguir sin ellos»). */
 const HUB_OPINION_GAPS = new Set(['missing_repo', 'agent_not_ready']);
+
+/** az's config in a run: no prompts about subscriptions, no telemetry. */
+const AZURE_RUN_CONFIG = '[core]\nlogin_experience_v2 = off\ncollect_telemetry = false\n';
+
+/** azureProfile.json with `subscriptionId` as the default subscription (the others stay). */
+export function azureProfileWithDefault(profileText: string, subscriptionId: string): string {
+  const doc = JSON.parse(profileText.replace(/^\uFEFF/, '')) as { subscriptions?: Array<Record<string, unknown>> };
+  for (const sub of doc.subscriptions ?? []) sub.isDefault = sub.id === subscriptionId;
+  return JSON.stringify(doc);
+}
 
 /** The waits the loop puts the run in (loopWait): only the person ends them. */
 export function isLoopWaitReason(reason: string | null | undefined): boolean {
@@ -1015,6 +1025,48 @@ export class Orchestrator {
       const detail = creds.reduce((s, c) => s.split(c.token).join('***'), String(res.stderr || res.stdout));
       throw new Error(`git setup in the run failed (exit ${res.exitCode}): ${detail.slice(0, 300)}`);
     }
+  }
+
+  /**
+   * Issue #4 (P2): why a ticket with «Login de Azure» cannot start (no session, expired, a
+   * subscription the session does not have), or null when it can (or does not ask).
+   */
+  azureLoginProblem(ticket: Ticket): string | null {
+    if (!ticket.azure_login) return null;
+    const doc = this.settingsRepo.getAzureLogin();
+    if (!doc) return 'el ticket pide «Login de Azure» y no hay sesión: inicia sesión en Ajustes → Azure';
+    const summary = this.settingsRepo.getAzureLoginSummary();
+    if (summary.expired) return 'la sesión de Azure ha caducado: vuelve a iniciar sesión en Ajustes → Azure';
+    const sub = ticket.azure_subscription || doc.subscription_id;
+    if (!sub || !azureSubscriptions(doc.profile).some((x) => x.id === sub)) {
+      return `la suscripción de Azure del ticket (${sub ?? 'ninguna'}) no es de la sesión: elige otra en el ticket o en Ajustes → Azure`;
+    }
+    return null;
+  }
+
+  /**
+   * Issue #4 (P2): the person's Azure session in the run, when the ticket asks: az's two files
+   * in /home/runner/.azure (0600, as runner, by stdin; never in -e, arguments or the image),
+   * with the ticket's subscription (or the default) as the default one. D5: what az renews in
+   * the run stays there and goes with the container.
+   */
+  async injectAzureLogin(containerName: string, ticket: Ticket): Promise<boolean> {
+    if (!ticket.azure_login) return false;
+    const problem = this.azureLoginProblem(ticket);
+    if (problem) throw new Error(problem);
+    const doc = this.settingsRepo.getAzureLogin()!;
+    const sub = (ticket.azure_subscription || doc.subscription_id)!;
+    const write = (file: string, content: string) => this.dockerClient.injectStdin(containerName, ['sh', '-c',
+      `set -eu; umask 077; mkdir -p /home/runner/.azure; cat > /home/runner/.azure/${file}; chmod 600 /home/runner/.azure/${file}`], content, 'runner');
+    for (const [file, content] of [
+      ['msal_token_cache.json', doc.msal],
+      ['azureProfile.json', azureProfileWithDefault(doc.profile, sub)],
+      ['config', AZURE_RUN_CONFIG],
+    ] as const) {
+      const res = await write(file, content);
+      if (res.exitCode !== 0) throw new Error(`No se pudo dejar la sesión de Azure en el run (${file}): ${res.stderr.trim()}`);
+    }
+    return true;
   }
 
   async prepareAgentEnv(containerName: string, home = '/home/runner', withSources = true): Promise<string[]> {
@@ -3822,6 +3874,8 @@ export class Orchestrator {
       // P0 (plan bond-app-azure-jira): the agent credentials arrive with the team too; every
       // bash of the run re-reads them through BASH_ENV.
       await this.prepareAgentEnv(run.container_name!);
+      // Issue #4 (P2): the person's Azure session, with the team (M-1), when the ticket asks.
+      await this.injectAzureLogin(run.container_name!, ticket);
       // Git with the person's identity and credentials for gru (the analysis is over, M-1).
       await this.prepareGit(run.container_name!, ticket, {
         repos: [{ dir: HUB_DIR, base: ticket.hub_base || 'main' }, ...analysis.repos.map((r) => ({ dir: `${HUB_DIR}/${r.path}`, base: r.base }))],
@@ -4413,6 +4467,14 @@ export class Orchestrator {
       }
     }
 
+    // Issue #4 (P2): «Login de Azure» without a usable session: BLOCKED before launch.
+    const azureProblem = this.azureLoginProblem(ticket);
+    if (azureProblem) {
+      this.setState(run.id, 'queued', 'blocked', azureProblem);
+      this.startingRuns.delete(runId);
+      return this.runRepo.get(run.id)!;
+    }
+
     // P2: an agent that needs its own login (agy, claude) without a stored one: BLOCKED before launch
     if (LOGIN_REQUIRED[ticket.agent] && !this.settingsRepo.getCredential(ticket.agent)) {
       this.setState(run.id, 'queued', 'blocked', LOGIN_REQUIRED[ticket.agent]);
@@ -4563,6 +4625,8 @@ export class Orchestrator {
       // another one inside the container (bond team panes), and they all belong to the user.
       if (ticket.mode !== 'hub') {
         await this.injectCredentials(containerInfo.containerName, this.allConfiguredAgents());
+        // Issue #4 (P2): the person's Azure session, when the ticket asks («Login de Azure»).
+        await this.injectAzureLogin(containerInfo.containerName, ticket);
       }
       // P0 (plan bond-app-azure-jira): the BASH_ENV script always (the hc core starts with
       // it); the agent credentials too, except in a hub before its team starts (M-1).
