@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AgyLoginSessionState, AgyLoginStatus } from '../types.ts';
-import { credentialAccount } from '../db/settings-repo.ts';
+import { azureSubscriptions, credentialAccount, type AzureLoginDoc } from '../db/settings-repo.ts';
 import { restrictPathSync } from './permissions.ts';
 
 const execFileAsync = promisify(execFile);
@@ -134,13 +134,13 @@ export interface LoginContext {
 }
 
 export interface AgentLoginSpec {
-  agent: 'agy' | 'claude' | 'codex' | 'copilot';
+  agent: 'agy' | 'claude' | 'codex' | 'copilot' | 'azure';
   /** What runs in the login container's tmux session. */
   command: string;
   /** Before the URL shows: answer the CLI's menus (agy picks «Google OAuth»); throws to fail. */
   onPane(pane: string, send: (keys: string, literal?: boolean) => Promise<void>, first: boolean): Promise<void>;
   /** After the code: the result once ready ({content, email}), null while waiting; throws on failure. */
-  collect(pane: string, readTokenFile: () => Promise<string | null>): Promise<{ content: string; email?: string } | null>;
+  collect(pane: string, readTokenFile: () => Promise<string | null>, readFile?: (path: string) => Promise<string | null>): Promise<{ content: string; email?: string } | null>;
   /** Ms between typing the code and Enter (claude's TUI takes a paste, then the key). */
   enterDelayMs?: number;
   /** The file `collect`'s readTokenFile reads in the container (default: agy's token). */
@@ -307,6 +307,54 @@ export const COPILOT_LOGIN_SPEC: AgentLoginSpec = {
     const content = await readTokenFile();
     if (!content || !/"authTokens"/.test(content)) return null;
     return { content, email: credentialAccount('copilot', content) ?? 'GitHub' };
+  },
+};
+
+/**
+ * Issue #4 (P1, D1): the person's Azure session with `az login --use-device-code`. The person
+ * opens microsoft.com/devicelogin and types the code; az then writes ~/.azure (the profile
+ * with the subscriptions, and the MSAL token cache). Both files are the result (D3), with the
+ * default subscription. login_experience_v2 off: az never asks which subscription.
+ */
+export const AZURE_PROFILE_PATH = '/home/runner/.azure/azureProfile.json';
+export const AZURE_MSAL_PATH = '/home/runner/.azure/msal_token_cache.json';
+
+export const AZURE_LOGIN_SPEC: AgentLoginSpec = {
+  agent: 'azure',
+  command: 'az login --use-device-code --output none',
+  tokenPath: AZURE_PROFILE_PATH,
+  device: true,
+  async prepare(ctx) {
+    await ctx.exec(['az', 'config', 'set', 'core.login_experience_v2=off', 'core.collect_telemetry=false', 'core.only_show_errors=true']);
+  },
+  async onPane(pane) {
+    if (/az: (command )?not found|executable file not found/i.test(pane)) {
+      throw new Error('az (Azure CLI) no está en la imagen del runner: reconstrúyela en Ajustes → Imagen');
+    }
+  },
+  extract(pane) {
+    const text = pane.replace(ANSI, '').replace(/\s+/g, ' ');
+    const m = /(https:\/\/(?:microsoft\.com\/devicelogin|login\.microsoft(?:online)?\.com\/[\w/.-]*device[\w/.-]*))\S*\s+and enter the code ([A-Z0-9]{6,12})/i.exec(text);
+    return m ? { url: m[1], user_code: m[2] } : null;
+  },
+  async collect(pane, readProfile, readFile) {
+    const text = pane.replace(ANSI, '');
+    if (/No subscriptions found/i.test(text)) {
+      throw new Error('La cuenta no tiene suscripciones de Azure en ese tenant: bond-app necesita al menos una');
+    }
+    if (/AADSTS\d+|code (has )?expired|authorization_declined|access_denied/i.test(text)) {
+      throw new Error('Azure no autorizó el login (código caducado o denegado): vuelve a empezar');
+    }
+    // The files are the proof: az exits once signed in and its tmux pane goes with it.
+    const profile = (await readProfile())?.replace(/^\uFEFF/, '') ?? null;
+    if (!profile || !readFile) return null;
+    const subs = azureSubscriptions(profile);
+    if (subs.length === 0) return null;
+    const msal = await readFile(AZURE_MSAL_PATH);
+    if (!msal || !/"RefreshToken"/.test(msal)) return null;
+    const chosen = subs.find((x) => x.default) ?? subs[0];
+    const doc: AzureLoginDoc = { version: 1, profile, msal, subscription_id: chosen.id };
+    return { content: JSON.stringify(doc), email: chosen.user || 'Azure' };
   },
 };
 
@@ -596,7 +644,11 @@ export class AgyLoginManager {
         const pane = this.spec.agent === 'agy' ? '' : await this.driver.captureTmuxPane(sessionName);
         let result: { content: string; email?: string } | null;
         try {
-          result = await this.spec.collect(pane, () => this.driver.readContainerTokenFile(containerName, this.spec.tokenPath));
+          result = await this.spec.collect(
+            pane,
+            () => this.driver.readContainerTokenFile(containerName, this.spec.tokenPath),
+            (file) => this.driver.readContainerTokenFile(containerName, file),
+          );
         } catch (err: unknown) {
           await this.handleError((err as Error).message);
           return;

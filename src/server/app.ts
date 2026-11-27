@@ -973,14 +973,15 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       // bond-app-claude-agente P2), codex (ChatGPT, browser callback replayed in the
       // container) and copilot (device code), plan bond-app-codex-copilot P2. The API never
       // returns a token, only the session state.
-      const loginMatch = pathname.match(/^\/api\/v1\/settings\/(agy|claude|codex|copilot)\/login(\/.*)?$/);
+      const loginMatch = pathname.match(/^\/api\/v1\/settings\/(agy|claude|codex|copilot|azure)\/login(\/.*)?$/);
       if (loginMatch) {
         const loginManager = {
           agy: orchestrator.agyLoginManager,
           claude: orchestrator.claudeLoginManager,
           codex: orchestrator.codexLoginManager,
           copilot: orchestrator.copilotLoginManager,
-        }[loginMatch[1] as 'agy' | 'claude' | 'codex' | 'copilot'];
+          azure: orchestrator.azureLoginManager,
+        }[loginMatch[1] as 'agy' | 'claude' | 'codex' | 'copilot' | 'azure'];
         const sub = loginMatch[2] ?? '';
         if (sub === '' || sub === '/status') {
           if (method === 'GET') {
@@ -1025,6 +1026,33 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if ((sub === '/cancel' && method === 'POST') || (sub === '' && method === 'DELETE')) {
           const status = await loginManager.cancel();
           sendJson(200, status);
+          return;
+        }
+      }
+
+      // Issue #4 (P1): the Azure session (who, tenant, subscriptions; never a token), the
+      // default subscription, and «Cerrar sesión de Azure».
+      if (pathname === '/api/v1/settings/azure-login') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.settingsRepo.getAzureLoginSummary());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson();
+          if (typeof body.subscription_id !== 'string' || !/^[0-9a-fA-F-]{36}$/.test(body.subscription_id)) {
+            sendJson(400, { error: "'subscription_id' must be a subscription id (GUID)" });
+            return;
+          }
+          try {
+            sendJson(200, orchestrator.settingsRepo.setAzureSubscription(body.subscription_id));
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          orchestrator.settingsRepo.deleteAzureLogin();
+          sendJson(200, orchestrator.settingsRepo.getAzureLoginSummary());
           return;
         }
       }

@@ -40,7 +40,7 @@ import { HubMountError, HubSession, proposeUrls } from './hub-session.ts';
 import { AzureDevOpsApiError, AzureDevOpsClient } from '../runner/azure-devops-client.ts';
 import { azureRepoUrl, parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl } from './repo-host.ts';
 import { parseSourceUrl, type PullRequestHit, type SourceHubInfo, type SourceHubRef, type SourceHubRepoStatus, type SourceInfo, type SourceRef } from './pr-source.ts';
-import { AgyLoginManager, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
+import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import {
@@ -320,6 +320,7 @@ export class Orchestrator {
   public claudeLoginManager: AgyLoginManager;
   public codexLoginManager: AgyLoginManager;
   public copilotLoginManager: AgyLoginManager;
+  public azureLoginManager: AgyLoginManager;
   public jira: JiraClient;
 
   constructor(
@@ -380,6 +381,15 @@ export class Orchestrator {
       maxDurationMs: 15 * 60 * 1000,
       onToken: (content) => this.settingsRepo.setCredential('copilot', content, 'copilot-login'),
     });
+    // Issue #4 (P1): the person's Azure session (device code), kept in the credential store (D3).
+    this.azureLoginManager = new AgyLoginManager({
+      runnerImage: config.runnerImage,
+      dataDir: config.dataDir,
+      driver: agyLoginDriver,
+      spec: AZURE_LOGIN_SPEC,
+      maxDurationMs: 15 * 60 * 1000,
+      onToken: (content) => this.settingsRepo.setAzureLogin(JSON.parse(content)),
+    });
     if (this.config.dataDir) {
       this.settingsRepo.setDataDir(this.config.dataDir);
     }
@@ -417,6 +427,7 @@ export class Orchestrator {
     await this.claudeLoginManager.cancel();
     await this.codexLoginManager.cancel();
     await this.copilotLoginManager.cancel();
+    await this.azureLoginManager.cancel();
     for (const [, w] of this.runPrWatchers.entries()) {
       try { w.stop(); } catch {}
     }

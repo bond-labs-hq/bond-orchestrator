@@ -388,6 +388,23 @@ export interface AgentCredentialSummary {
   expires_at?: string;
 }
 
+/**
+ * Issue #4: the person's Azure session (`az login --use-device-code` in Ajustes), as Ajustes
+ * and doctor see it: who, which tenant, the subscriptions and the default one; never a token.
+ */
+export interface AzureLoginSummary {
+  configured: boolean;
+  user?: string;
+  tenant_id?: string;
+  /** The default subscription for the runs (Ajustes; a ticket may pick another, P2). */
+  subscription?: { id: string; name: string } | null;
+  subscriptions?: Array<{ id: string; name: string; tenant_id: string }>;
+  updated_at?: string;
+  /** The refresh token lapses about 90 days after the login (D5: runs never refresh the store). */
+  expires_at?: string;
+  expired?: boolean;
+}
+
 export type AgyLoginStatus =
   | 'idle'
   | 'starting'

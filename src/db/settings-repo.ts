@@ -14,6 +14,7 @@ import {
   type AgentCredentialSummary,
   type GitHubCredentialSummary,
   type AzureDevOpsCredentialSummary,
+  type AzureLoginSummary,
   type JiraCredential,
   type JiraCredentialSummary,
   LOOP_DEFAULT_MAX_ITERATIONS,
@@ -57,6 +58,70 @@ export function credentialAccount(agent: string, config: string | null | undefin
     return undefined;
   }
   return undefined;
+}
+
+/** Issue #4 (D3): the Azure session lives in agent_credentials under this key (not an agent). */
+export const AZURE_LOGIN_KEY = 'azure-login';
+/** About how long the refresh token of a device-code login lasts (Entra ID: 90 days). */
+export const AZURE_LOGIN_DAYS = 90;
+
+/** What bond-app keeps of an `az login`: the two files of ~/.azure, and the default subscription. */
+export interface AzureLoginDoc {
+  version: 1;
+  /** ~/.azure/azureProfile.json, as az wrote it (without the BOM). */
+  profile: string;
+  /** ~/.azure/msal_token_cache.json (the tokens: never shown, never logged). */
+  msal: string;
+  subscription_id: string | null;
+}
+
+type AzureProfile = { subscriptions?: Array<{ id?: unknown; name?: unknown; tenantId?: unknown; isDefault?: unknown; user?: { name?: unknown } }> };
+
+/** The subscriptions of an azureProfile.json ({id, name, tenant_id, default}); [] when unreadable. */
+export function azureSubscriptions(profileText: string): Array<{ id: string; name: string; tenant_id: string; default: boolean; user: string }> {
+  try {
+    const doc = JSON.parse(profileText.replace(/^\uFEFF/, '')) as AzureProfile;
+    return (doc.subscriptions ?? [])
+      .filter((s) => typeof s?.id === 'string' && s.id)
+      .map((s) => ({
+        id: String(s.id),
+        name: typeof s.name === 'string' ? s.name : String(s.id),
+        tenant_id: typeof s.tenantId === 'string' ? s.tenantId : '',
+        default: s.isDefault === true,
+        user: typeof s.user?.name === 'string' ? s.user.name : '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/** The stored Azure session as Ajustes shows it (no tokens). */
+export function azureLoginSummary(configJson: string | null | undefined, updatedAt?: string, now = Date.now()): AzureLoginSummary {
+  if (!configJson) return { configured: false };
+  let doc: AzureLoginDoc;
+  try {
+    doc = JSON.parse(configJson) as AzureLoginDoc;
+  } catch {
+    return { configured: false };
+  }
+  const subs = azureSubscriptions(doc.profile ?? '');
+  const chosen = subs.find((s) => s.id === doc.subscription_id) ?? subs.find((s) => s.default) ?? subs[0] ?? null;
+  const out: AzureLoginSummary = {
+    configured: true,
+    user: chosen?.user || subs[0]?.user || undefined,
+    tenant_id: chosen?.tenant_id || undefined,
+    subscription: chosen ? { id: chosen.id, name: chosen.name } : null,
+    subscriptions: subs.map((s) => ({ id: s.id, name: s.name, tenant_id: s.tenant_id })),
+  };
+  if (updatedAt) {
+    out.updated_at = updatedAt;
+    const ends = Date.parse(updatedAt) + AZURE_LOGIN_DAYS * 24 * 3600 * 1000;
+    if (Number.isFinite(ends)) {
+      out.expires_at = new Date(ends).toISOString();
+      out.expired = ends <= now;
+    }
+  }
+  return out;
 }
 
 /**
@@ -244,6 +309,49 @@ export class SettingsRepository {
     }
     const res = this.db.prepare('DELETE FROM agent_credentials WHERE agent = ?').run(agent);
     return res.changes > 0;
+  }
+
+  /** Issue #4: keep the Azure session of a device-code login (replaces the previous one). */
+  setAzureLogin(doc: AzureLoginDoc): AzureLoginSummary {
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO agent_credentials (agent, provider, config_json, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(agent) DO UPDATE SET provider = excluded.provider, config_json = excluded.config_json, updated_at = excluded.updated_at
+    `).run(AZURE_LOGIN_KEY, 'device-code', JSON.stringify(doc), now);
+    return azureLoginSummary(JSON.stringify(doc), now);
+  }
+
+  /** The stored Azure session (files and subscription), or null. Only for injecting it in a run. */
+  getAzureLogin(): AzureLoginDoc | null {
+    const row = this.db.prepare('SELECT config_json FROM agent_credentials WHERE agent = ?').get(AZURE_LOGIN_KEY) as { config_json?: string } | undefined;
+    if (!row?.config_json) return null;
+    try {
+      return JSON.parse(String(row.config_json)) as AzureLoginDoc;
+    } catch {
+      return null;
+    }
+  }
+
+  getAzureLoginSummary(now = Date.now()): AzureLoginSummary {
+    const row = this.db.prepare('SELECT config_json, updated_at FROM agent_credentials WHERE agent = ?').get(AZURE_LOGIN_KEY) as { config_json?: string; updated_at?: string } | undefined;
+    return azureLoginSummary(row?.config_json ?? null, row?.updated_at ? String(row.updated_at) : undefined, now);
+  }
+
+  /** The default subscription for the runs: one of the session's. Keeps the login's date. */
+  setAzureSubscription(subscriptionId: string): AzureLoginSummary {
+    const doc = this.getAzureLogin();
+    if (!doc) throw new Error('No hay sesión de Azure: inicia sesión en Ajustes → Azure');
+    if (!azureSubscriptions(doc.profile).some((s) => s.id === subscriptionId)) {
+      throw new Error(`La suscripción '${subscriptionId}' no es de esta sesión de Azure`);
+    }
+    this.db.prepare('UPDATE agent_credentials SET config_json = ? WHERE agent = ?').run(JSON.stringify({ ...doc, subscription_id: subscriptionId }), AZURE_LOGIN_KEY);
+    return this.getAzureLoginSummary();
+  }
+
+  /** «Cerrar sesión de Azure»: forget the session. */
+  deleteAzureLogin(): boolean {
+    return this.db.prepare('DELETE FROM agent_credentials WHERE agent = ?').run(AZURE_LOGIN_KEY).changes > 0;
   }
 
   /** D20: store (or replace) the GitHub credential taken from the user's gh session. */

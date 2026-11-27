@@ -95,6 +95,19 @@ const LOGIN_TEXT = {
     success: (email) => `✓ Sesión de copilot guardada${email ? `: ${email}` : ""}`,
     successSub: "El token no sale del orquestador ni se muestra aquí. El contenedor efímero se ha destruido. Para revocarlo: github.com/settings/applications (GitHub Copilot CLI).",
   },
+  // Issue #4 (P1): the person's Azure session with az's device code.
+  azure: {
+    button: "Iniciar sesión en Azure…",
+    title: "Iniciar sesión en Azure",
+    intro: "az inicia sesión con tu cuenta de Microsoft (código de dispositivo). Ojo: los runs con «Login de Azure» actúan en Azure con tus permisos, producción incluida. La sesión se guarda en el orquestador (0600) y llega a cada run por stdin.",
+    starting: "Iniciando contenedor y az…",
+    startingSub: "Pidiendo un código de dispositivo a Microsoft…",
+    placeholder: "",
+    step2: "2. Escribe este código en esa página e inicia sesión:",
+    authenticating: "Esperando a que inicies sesión en Microsoft…",
+    success: (email) => `✓ Sesión de Azure guardada${email ? `: ${email}` : ""}`,
+    successSub: "Los tokens no salen del orquestador ni se muestran aquí. El contenedor efímero se ha destruido. Elige la suscripción por defecto en Ajustes → Azure.",
+  },
 };
 
 /** « · caduca el AAAA-MM-DD» for credentials with a known expiry (claude's setup-token). */
@@ -105,7 +118,7 @@ export const SECTIONS = [
   { id: "orchestrator", label: "Orquestador" },
   { id: "agents", label: "Agentes" },
   { id: "github", label: "GitHub" },
-  { id: "azure", label: "Azure DevOps" },
+  { id: "azure", label: "Azure" },
   { id: "jira", label: "Jira" },
   { id: "image", label: "Imagen" },
   { id: "advanced", label: "Avanzado" },
@@ -342,6 +355,7 @@ export default class BondSettings extends View {
         this.creds = (await api("/settings/credentials")) ?? [];
         this.github = (await api("/settings/github")) ?? { configured: false };
         this.azureDevOps = (await api("/settings/azure-devops")) ?? { configured: false };
+        this.azureLogin = (await api("/settings/azure-login")) ?? { configured: false };
         this.jira = (await api("/settings/jira")) ?? { configured: false };
         if (!this.favBusy) this.favorites = (await api("/repos/favorites"))?.favorites ?? [];
         if (this.jira?.configured) {
@@ -1006,6 +1020,64 @@ export default class BondSettings extends View {
     });
   }
 
+  // ---- Issue #4 (P1): the Azure session for the runs ---------------------------------------
+
+  openAzureLogin() {
+    openOverlay({ mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92, props: { view: "agy-login", agent: "azure" } });
+  }
+
+  setAzureSubscription(id, cx) {
+    if (this.azureLoginBusy) return;
+    this.azureLoginBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.azureLogin = await api("/settings/azure-login", { method: "PUT", body: { subscription_id: id } });
+      } catch (e) {
+        this.error = `Azure: ${String(e?.message ?? e)}`;
+      }
+      this.azureLoginBusy = false;
+      cx.notify();
+    });
+  }
+
+  logoutAzure(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        this.azureLogin = await api("/settings/azure-login", { method: "DELETE" });
+        notify({ title: "Sesión de Azure cerrada", body: "bond-app la ha olvidado; para revocarla del todo: myaccount.microsoft.com → Dispositivos / Sesiones.", level: "info" });
+      } catch (e) {
+        this.error = `Azure: ${String(e?.message ?? e)}`;
+      }
+      cx.notify();
+    });
+  }
+
+  azureLoginBlock() {
+    const t = theme();
+    const az = this.azureLogin ?? { configured: false };
+    const on = Boolean(az.configured);
+    const days = az.expires_at ? Math.floor((Date.parse(az.expires_at) - Date.now()) / 86_400_000) : null;
+    const expiry = az.expired ? "caducada: vuelve a iniciar sesión" : days === null ? "" : `caduca en ~${days} días`;
+    const subs = az.subscriptions ?? [];
+    const chip = (sub) => h_flex().id(`azure-sub-${sub.id}`).flex_none().h(24).px(9).items_center().rounded(UI.radius).border_1()
+      .border_color(az.subscription?.id === sub.id ? t.accent : t.input).bg(az.subscription?.id === sub.id ? t.selected : t.surface)
+      .text_size(12).text_color(az.subscription?.id === sub.id ? t.foreground : t.muted).tooltip(sub.id)
+      .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.setAzureSubscription(sub.id, cx))
+      .child(sub.name);
+    return v_flex().gap(10)
+      .child(this.sectionTitle("Sesión de Azure", "Para que los agentes de un run usen az (recursos, Key Vault, AKS…) sin hacer az login dentro."))
+      .child(this.status("azure-login-status", on ? `Sesión de ${az.user ?? "Azure"}${expiry ? ` · ${expiry}` : ""}` : "Sin sesión",
+        on ? (az.expired ? t.blocked : this.tone(t, "ok")) : t.dim))
+      .when(on && subs.length > 0, (el) => el.child(v_flex().gap(4)
+        .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child("Suscripción por defecto"))
+        .child(h_flex().flex_wrap().gap(6).children(subs.map(chip)))))
+      .child(this.note("Solo la reciben los tickets con «Login de Azure» (desactivado por defecto). Con tu cuenta, el agente tiene en Azure tus mismos permisos, producción incluida: para el día a día, mejor un service principal con permisos acotados (fase siguiente)."))
+      .child(h_flex().gap(6)
+        .child(this.button("azure-login", on ? "Volver a iniciar sesión…" : "Iniciar sesión en Azure…", !on, () => this.openAzureLogin()))
+        .when(on, (el) => el.child(this.button("azure-logout", "Cerrar sesión de Azure", false, (cx) => this.logoutAzure(cx)))));
+  }
+
   azureSection() {
     const t = theme();
     const az = this.azureDevOps;
@@ -1036,7 +1108,9 @@ export default class BondSettings extends View {
       .child(h_flex().gap(6)
         .child(this.button("azure-save", this.azureBusy ? "Comprobando…" : "Guardar", true, (cx) => this.saveAzure(cx)))
         .when(stored, (el) => el.child(this.button("azure-remove", "Quitar", false, (cx) => this.removeAzure(cx)))))
-      .child(this.note("Se comprueba contra la organización al guardar; el PAT se guarda en el orquestador y llega a cada run por stdin, nunca a la imagen."));
+      .child(this.note("Se comprueba contra la organización al guardar; el PAT se guarda en el orquestador y llega a cada run por stdin, nunca a la imagen."))
+      .child(div().w_full().h(1).bg(t.border))
+      .child(this.azureLoginBlock());
   }
 
   jiraSection() {

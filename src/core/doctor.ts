@@ -13,6 +13,7 @@ import { checkHttpHealth } from '../cli.ts';
 import { getServiceStatus, type ServiceDeps } from './service.ts';
 import { defaultDataDir, defaultHerdrAppHome } from './paths.ts';
 import { checkIcaclsOutput, currentWindowsUsername } from './permissions.ts';
+import type { AzureLoginSummary } from '../types.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -57,6 +58,8 @@ export interface DoctorDeps {
   runCommand?: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
   checkHealth?: (host: string, port: number, timeoutMs?: number) => Promise<{ ok: boolean; statusCode?: number; data?: unknown }>;
   fetchSetupState?: (host: string, port: number, token: string, timeoutMs?: number) => Promise<SetupStateSummary | null>;
+  /** Issue #4: the Azure session as the orchestrator sees it (GET /api/v1/settings/azure-login). */
+  fetchAzureLogin?: (host: string, port: number, token: string, timeoutMs?: number) => Promise<AzureLoginSummary | null>;
   checkApp?: (home: string) => AppIntegrationCheckResult;
   getFreeSpaceBytes?: (targetPath: string) => number | null;
   nodeVersion?: string;
@@ -126,18 +129,27 @@ async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 10_000
   }
 }
 
-function defaultFetchSetupState(
+function defaultFetchSetupState(host: string, port: number, token: string, timeoutMs = 1500): Promise<SetupStateSummary | null> {
+  return fetchApiJson<SetupStateSummary>(host, port, token, '/api/v1/setup', timeoutMs);
+}
+
+function defaultFetchAzureLogin(host: string, port: number, token: string, timeoutMs = 1500): Promise<AzureLoginSummary | null> {
+  return fetchApiJson<AzureLoginSummary>(host, port, token, '/api/v1/settings/azure-login', timeoutMs);
+}
+
+function fetchApiJson<T>(
   host: string,
   port: number,
   token: string,
+  apiPath: string,
   timeoutMs = 1500
-): Promise<SetupStateSummary | null> {
+): Promise<T | null> {
   return new Promise((resolve) => {
     const req = http.get(
       {
         host,
         port,
-        path: '/api/v1/setup',
+        path: apiPath,
         headers: {
           Host: `${host}:${port}`,
           Authorization: `Bearer ${token}`,
@@ -153,7 +165,7 @@ function defaultFetchSetupState(
         res.on('end', () => {
           if (res.statusCode === 200) {
             try {
-              resolve(JSON.parse(body) as SetupStateSummary);
+              resolve(JSON.parse(body) as T);
             } catch {
               resolve(null);
             }
@@ -206,6 +218,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const runCommand = deps.runCommand ?? defaultRunCommand;
   const checkHealth = deps.checkHealth ?? checkHttpHealth;
   const fetchSetupState = deps.fetchSetupState ?? defaultFetchSetupState;
+  const fetchAzureLogin = deps.fetchAzureLogin ?? defaultFetchAzureLogin;
   const checkApp = deps.checkApp ?? checkAppInstalled;
   const getFreeSpaceBytes = deps.getFreeSpaceBytes ?? defaultGetFreeSpaceBytes;
   const platform = normalizePlatform(deps.platform ?? process.platform);
@@ -633,15 +646,15 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
   // 10. Runner image
   let liveSetup: SetupStateSummary | null = null;
-  if (!explicitImage && healthOk) {
-    let apiToken = process.env.BOND_APP_AUTH_TOKEN || '';
-    if (!apiToken && fs.existsSync(tokenPath)) {
-      try {
-        apiToken = fs.readFileSync(tokenPath, 'utf8').trim();
-      } catch {
-        apiToken = '';
-      }
+  let apiToken = process.env.BOND_APP_AUTH_TOKEN || '';
+  if (!apiToken && healthOk && fs.existsSync(tokenPath)) {
+    try {
+      apiToken = fs.readFileSync(tokenPath, 'utf8').trim();
+    } catch {
+      apiToken = '';
     }
+  }
+  if (!explicitImage && healthOk) {
     if (apiToken) {
       try {
         liveSetup = await fetchSetupState(host, port, apiToken, 1500);
@@ -742,6 +755,17 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     }
   }
 
+  // Issue #4: the Azure session for the runs (optional: only tickets with «Login de Azure» use it).
+  if (healthOk && apiToken) {
+    let az: AzureLoginSummary | null = null;
+    try {
+      az = await fetchAzureLogin(host, port, apiToken, 1500);
+    } catch {
+      az = null;
+    }
+    if (az) checks.push(azureLoginCheck(az));
+  }
+
   const summary = {
     ok: checks.filter((c) => c.status === 'ok').length,
     warn: checks.filter((c) => c.status === 'warn').length,
@@ -753,5 +777,27 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     platform,
     checks,
     summary,
+  };
+}
+
+/** Issue #4: the Azure session line of doctor: who, which subscription, and until when. */
+export function azureLoginCheck(az: AzureLoginSummary, now = Date.now()): DoctorCheck {
+  const fix = 'Inicia sesión en Ajustes → Azure → «Iniciar sesión en Azure»';
+  if (!az.configured) {
+    return { id: 'azure-login', name: 'Azure login', status: 'ok', essential: false, detail: 'sin sesión (opcional: solo la usan los tickets con «Login de Azure»)', meta: { configured: false } };
+  }
+  const sub = az.subscription ? `${az.subscription.name} (${az.subscription.id})` : 'sin suscripción';
+  const ends = az.expires_at ? Date.parse(az.expires_at) : NaN;
+  const days = Number.isFinite(ends) ? Math.floor((ends - now) / 86_400_000) : null;
+  const expired = az.expired || (days !== null && days < 0);
+  const soon = !expired && days !== null && days < 14;
+  return {
+    id: 'azure-login',
+    name: 'Azure login',
+    status: expired || soon || !az.subscription ? 'warn' : 'ok',
+    essential: false,
+    detail: `${az.user || 'cuenta desconocida'} · ${sub} · ${expired ? 'caducada' : days === null ? 'caducidad desconocida' : `caduca en ~${days} días`}`,
+    fix: expired || soon || !az.subscription ? fix : undefined,
+    meta: { configured: true, user: az.user, subscription: az.subscription ?? null, expires_at: az.expires_at ?? null },
   };
 }
