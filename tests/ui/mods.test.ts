@@ -1844,6 +1844,22 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
     assert.strictEqual(m.initTabToClose(space, [{ tab: 'tbI', terminal: `${M}/t5` }, { tab: 'tbA', terminal: `${M}/t1` }], M, [`${M}/t1`, `${M}/t5`]), null, 'nunca cierra una pestaña con un agente dentro');
   });
 
+  it('runSpaceOf / strayInitSpaces: con dos espacios en la máquina (bond-init abierto pronto y el de gru), manda el de gru y el otro sobra', () => {
+    const init = { id: 'spI', machine: M, active: true, tabs: [{ id: 'tbI', name: m.INIT_TAB }] };
+    const hub = { id: 'spH', machine: M, active: false, tabs: [{ id: 'tbG', name: '1' }] };
+    const other = { id: 'spO', machine: 'otra', active: false, tabs: [{ id: 'tbO', name: m.INIT_TAB }] };
+    const panes = [{ tab: 'tbI', terminal: `${M}/t1` }, { tab: 'tbG', terminal: `${M}/t2` }];
+    const agents = [`${M}/t2`];
+    assert.strictEqual(m.runSpaceOf([init, hub, other], panes, M, agents), hub, 'el que enseña a gru');
+    assert.strictEqual(m.runSpaceOf([init, hub], panes, M, []), init, 'sin agentes: el que se ve');
+    assert.strictEqual(m.runSpaceOf([init], panes, M, agents), init, 'uno solo');
+    assert.strictEqual(m.runSpaceOf([other], panes, M, agents), null);
+    assert.deepStrictEqual(m.strayInitSpaces([init, hub, other], panes, M, hub, agents), ['spI']);
+    assert.deepStrictEqual(m.strayInitSpaces([init, hub], [{ tab: 'tbI', terminal: `${M}/t1` }], M, hub, agents), [], 'gru aún sin panel: nada sobra');
+    const busy = { ...init, tabs: [{ id: 'tbI', name: m.INIT_TAB }, { id: 'tbX', name: 'mía' }] };
+    assert.deepStrictEqual(m.strayInitSpaces([busy, hub], panes, M, hub, agents), [], 'un espacio con otra pestaña no se cierra');
+  });
+
   it('bond-board abre el espacio del run vivo (space.new con su máquina y bond-init), sin terminal.show encima de otra pestaña', () => {
     const board = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
     assert.match(board, /run\("space\.new", \{ machine: card\.run\.hc_machine, name: card\.title \|\| card\.id, tab: "bond-init" \}\)/);

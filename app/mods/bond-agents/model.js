@@ -460,6 +460,42 @@ export function panelBuildSteps(build, baseShown = false) {
 }
 
 /**
+ * The run's space when its machine has more than one. The board may open the run's space
+ * (a bond-init shell) while the hub is still being analysed, and bond then starts gru in a
+ * space of its own (labels herdr.space/herdr.tab from the container): the run's space is the
+ * one showing its agents, the leader's first; else the shown one, else the first.
+ */
+export function runSpaceOf(spaceList, paneList, machine, agentAddrs = []) {
+  const mine = (spaceList ?? []).filter((s) => s && s.machine === machine);
+  if (mine.length <= 1) return mine[0] ?? null;
+  const spaceOfTab = new Map();
+  for (const sp of mine) for (const t of sp.tabs ?? []) spaceOfTab.set(t.id, sp);
+  for (const addr of agentAddrs ?? []) {
+    const pane = (paneList ?? []).find((p) => p && p.terminal === addr && spaceOfTab.has(p.tab));
+    if (pane) return spaceOfTab.get(pane.tab);
+  }
+  return mine.find((sp) => sp.active) ?? mine[0];
+}
+
+/**
+ * Other spaces of the run's machine holding only the bond-init shell, once the run's space
+ * shows an agent: they are left over from opening the run early, and can be closed.
+ */
+export function strayInitSpaces(spaceList, paneList, machine, runSpace, agentAddrs = []) {
+  if (!runSpace) return [];
+  const agents = new Set(agentAddrs ?? []);
+  const showsAgent = (sp) => {
+    const tabs = new Set((sp.tabs ?? []).map((t) => t.id));
+    return (paneList ?? []).some((p) => p && agents.has(p.terminal) && tabs.has(p.tab));
+  };
+  if (!showsAgent(runSpace)) return [];
+  return (spaceList ?? [])
+    .filter((sp) => sp && sp.machine === machine && sp.id !== runSpace.id)
+    .filter((sp) => (sp.tabs ?? []).length > 0 && sp.tabs.every((t) => t.name === INIT_TAB) && !showsAgent(sp))
+    .map((sp) => sp.id);
+}
+
+/**
  * The INIT_TAB of the run's space to close once the orchestrator shows in another tab of
  * that space (its shell was made by space.new, not by the person), else null. Never a tab
  * that holds an agent: tab.close ends every terminal in it.

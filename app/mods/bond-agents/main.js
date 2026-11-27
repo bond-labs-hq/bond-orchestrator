@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, analysisWarnings, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, analysisWarnings, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -154,7 +154,7 @@ export default class BondAgents extends View {
    *  shell in an INIT_TAB tab that the reconciler closes once the orchestrator has its own. */
   showRunSpace(machine, title) {
     if (!machine) return;
-    const sp = (spaces() ?? []).find((s) => s.machine === machine);
+    const sp = runSpaceOf(spaces() ?? [], panes() ?? [], machine);
     if (sp) {
       if (!sp.active) run("space.select", { id: sp.id });
     } else {
@@ -183,13 +183,24 @@ export default class BondAgents extends View {
       // C7: only coding agents are shown as tabs or blocks; dev servers/shells are not.
       const agentAddrs = runAgentAddrs(liveTerms);
       const machine = runMachine(targetRun);
-      const space = (spaces() ?? []).find((s) => s.machine === machine) ?? null;
+      const paneList = (panes() ?? []).filter((p) => p?.terminal && machineOf(p.terminal) === machine);
+      const allSpaces = spaces() ?? [];
+      const space = runSpaceOf(allSpaces, paneList, machine, agentAddrs);
       if (!space) {
         // The run is selected but its space is gone (closed, or emptied): make it again.
         this.showRunSpace(machine, this.runTitle(targetRun));
         return;
       }
-      const paneList = (panes() ?? []).filter((p) => p?.terminal && machineOf(p.terminal) === machine);
+      // Opened early, the run got a bond-init space and bond put gru in another: show gru's
+      // space and close the leftover one (its only terminal is the bond-init shell).
+      const stray = strayInitSpaces(allSpaces, paneList, machine, space, agentAddrs);
+      if (stray.length > 0) {
+        try {
+          if (!space.active) run("space.select", { id: space.id });
+          for (const id of stray) run("space.close", { id, confirmed: true });
+        } catch {}
+        return;
+      }
       const hidden = this.syncHidden(machine, liveTerms.map((t) => t.address));
 
       const canKeep = Boolean(space?.active);

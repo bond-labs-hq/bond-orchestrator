@@ -341,8 +341,8 @@ export default class BondBoard extends View {
         if (p.machine) {
           try {
             const list = spaces() ?? [];
-            const sp = list.find((s) => s.machine === p.machine);
-            if (sp) run("space.close", { id: sp.id, confirmed: true });
+            // Every space of the run's machine (an early bond-init one and gru's).
+            for (const sp of list.filter((s) => s.machine === p.machine)) run("space.close", { id: sp.id, confirmed: true });
           } catch {}
         }
         await cancelRun(api, p.runId);
@@ -661,8 +661,8 @@ export default class BondBoard extends View {
         if (p.machine) {
           try {
             const list = spaces() ?? [];
-            const sp = list.find((s) => s.machine === p.machine);
-            if (sp) run("space.close", { id: sp.id, confirmed: true });
+            // Every space of the run's machine (an early bond-init one and gru's).
+            for (const sp of list.filter((s) => s.machine === p.machine)) run("space.close", { id: sp.id, confirmed: true });
           } catch {}
         }
         await deleteTicket(api, p.ticketId, force);
