@@ -116,6 +116,7 @@ describe('bond-app diagnose', () => {
     assert.match(files['orchestrator.log'], /spawn docker ENOENT/);
     assert.match(files['logins/login-codex.log'], /Timeout waiting for codex OAuth URL with \*\*\*/, 'the logins, redacted');
     assert.match(files['info.txt'], /^tmux /m);
+    assert.doesNotMatch(d.summary, /## Últimos runs/, 'no runs: no section');
     assert.match(d.summary, /## Login: codex \(último intento\)[\s\S]*Timeout waiting for codex OAuth URL with \*\*\*/, 'the issue text carries the logins too');
     assert.match(d.summary, /✗ \*\*Docker\*\*: docker not found \(arreglo: start OrbStack\)/);
     assert.doesNotMatch(d.summary, /Node\.js/, 'only what is not ok');

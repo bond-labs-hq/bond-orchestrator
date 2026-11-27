@@ -209,6 +209,35 @@ export interface Diagnosis {
 }
 
 /**
+ * The last runs and the events of the newest one, for the issue's text (issue #9: the text
+ * said nothing about the run that failed, and the zip attached was an older one).
+ */
+export function runsTail(dataDir: string): string[] {
+  let doc: { runs?: Array<Record<string, unknown>>; events?: Array<Record<string, unknown>> };
+  try {
+    doc = JSON.parse(runsSummary(dataDir));
+  } catch {
+    return [];
+  }
+  const runs = (doc.runs ?? []).slice(0, 5);
+  if (!runs.length) return [];
+  const newest = String(runs[0].id);
+  const events = (doc.events ?? []).filter((e) => e.run_id === newest).slice(0, 25).reverse();
+  return [
+    '## Últimos runs',
+    '',
+    ...runs.map((r) => `- \`${r.id}\` · ${r.state}${r.failure_reason ? ` · ${String(r.failure_reason).slice(0, 200)}` : ''} · ${r.agent ?? '?'}${r.hub ? ' · hub' : ''} · ${String(r.created_at ?? '').slice(0, 16)}`),
+    '',
+    `### Eventos de ${newest}`,
+    '',
+    '```',
+    ...events.map((e) => `${String(e.created_at ?? '').slice(11, 19)} ${e.type} ${String(e.payload ?? '').slice(0, 260)}`),
+    '```',
+    '',
+  ];
+}
+
+/**
  * The end of each agent login's trace, for the issue's text: a login that fails is told by its
  * last attempt (start, URL, error and the end of the screen), and the zip may not get attached.
  */
@@ -295,6 +324,7 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
     '',
     failing.length ? failing.join('\n') : 'Todo en orden.',
     '',
+    ...runsTail(o.dataDir),
     ...loginTails(o.dataDir),
     '## Final del log del orquestador',
     '',
