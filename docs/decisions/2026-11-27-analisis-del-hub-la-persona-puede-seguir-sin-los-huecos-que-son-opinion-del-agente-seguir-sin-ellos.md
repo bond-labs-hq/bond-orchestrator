@@ -1,11 +1,11 @@
 ---
 id: "2026-11-27-analisis-del-hub-la-persona-puede-seguir-sin-los-huecos-que-son-opinion-del-agente-seguir-sin-ellos"
 title: "Análisis del hub: la persona puede seguir sin los huecos que son opinión del agente («Seguir sin ellos»)"
-status: "proposed"
+status: "accepted"
 date: "2026-11-27"
 decided_by: "agent:claude/dev-claude-2"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "la de iniciar loop y la de seguir sin ellos"
+accepted_via: "user"
 supersedes: ""
 superseded_by: ""
 links:
