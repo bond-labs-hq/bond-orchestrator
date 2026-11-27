@@ -139,3 +139,26 @@ describe('«Login de Azure» on a ticket (issue #4 P2)', () => {
     assert.strictEqual(board.validateNewTicket({ ...form, azure_login: false, azure_subscription: SUB_B }).body.azure_subscription, undefined);
   });
 });
+
+describe('hub teams take the agents the image really carries (not a pi-only default)', () => {
+  it('codex is refused until the image says it carries it; BOND_APP_IMAGE_AGENTS still wins', () => {
+    const prev = process.env.BOND_APP_IMAGE_AGENTS;
+    delete process.env.BOND_APP_IMAGE_AGENTS;
+    try {
+      const tickets = new TicketRepository(initDatabase(':memory:'));
+      const hub = { title: 'h', hub_url: 'https://github.com/o/hub.git', agent: 'codex' };
+      assert.throws(() => tickets.create(hub), /The runner image has no codex \(it carries pi\)/);
+      tickets.setImageAgents(['pi', 'claude', 'codex', 'bogus']);
+      assert.strictEqual(tickets.create(hub).agent, 'codex');
+      tickets.setImageAgents([]);
+      assert.strictEqual(tickets.create({ ...hub, title: 'h2' }).agent, 'codex', 'an unreadable manifest keeps the last list');
+      process.env.BOND_APP_IMAGE_AGENTS = 'pi';
+      const pinned = new TicketRepository(initDatabase(':memory:'));
+      pinned.setImageAgents(['pi', 'codex']);
+      assert.throws(() => pinned.create(hub), /has no codex/, 'the variable wins when set');
+    } finally {
+      if (prev === undefined) delete process.env.BOND_APP_IMAGE_AGENTS;
+      else process.env.BOND_APP_IMAGE_AGENTS = prev;
+    }
+  });
+});

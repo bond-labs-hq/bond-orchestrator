@@ -175,6 +175,18 @@ export class TicketRepository {
   }
 
   /**
+   * The agents the runner image really carries (its /opt/runner-agents manifest), as the
+   * orchestrator reads it: the hub-team check used BOND_APP_IMAGE_AGENTS, which defaults to
+   * pi only, and refused codex or claude in an image that carries them. That variable still
+   * wins when it is set (tests, a pinned setup).
+   */
+  setImageAgents(list: string[]): void {
+    if (process.env.BOND_APP_IMAGE_AGENTS) return;
+    const valid = list.filter((a) => isValidAgent(a));
+    if (valid.length > 0) this.available = valid;
+  }
+
+  /**
    * P5 (user, 2026-11-11): a hub team only starts agents the image carries; refuse the
    * others when the ticket is written, not when the run fails.
    */

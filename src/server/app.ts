@@ -172,6 +172,8 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             sendJson(400, { error: "Field 'title' and one of 'repo_url', 'repos' or 'hub_url' are required" });
             return;
           }
+          // The hub-team check needs the agents the image really carries.
+          await orchestrator.refreshImageAgents();
           try {
             // Plan bond-app-ticket-desde-pr P1: from a PR or branch, bond-app resolves it and
             // takes repo, branches, id (and title/story if missing) from it.
@@ -467,6 +469,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             throw new ConflictError(`Cannot change ${pinned.join(', ')} while run '${active.id}' is active`);
           }
           try {
+            await orchestrator.refreshImageAgents();
             const updated = orchestrator.ticketRepo.update(ticketId, body);
             if (!updated) {
               sendJson(404, { error: 'Ticket not found' });

@@ -420,6 +420,7 @@ export class Orchestrator {
 
   async start(): Promise<void> {
     await this.reconcile({ boot: true });
+    void this.refreshImageAgents();
     this.watchdog.start();
     // Periodic reconcile for retry of cleanup_pending and orphan collection (H-A, N3, M3)
     if (this.config.reconcileIntervalMs > 0) {
@@ -5521,6 +5522,7 @@ export class Orchestrator {
         },
       });
       this.rebuildStatus = { ...this.rebuildStatus, running: false, finished_at: new Date().toISOString(), ok: true, detail: 'Imagen lista' };
+      await this.refreshImageAgents();
       return {
         image: this.config.runnerImage,
         rebuilt_at: new Date().toISOString(),
@@ -5543,6 +5545,17 @@ export class Orchestrator {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Tell the ticket checks which agents the runner image carries (its manifest; cached by
+   * image id, so cheap). Before writing a ticket, at start and after a rebuild.
+   */
+  async refreshImageAgents(): Promise<void> {
+    try {
+      const info = await this.dockerClient.inspectRunnerImage(this.config.runnerImage);
+      if (info.agents?.length) this.ticketRepo.setImageAgents(info.agents);
+    } catch {}
   }
 
   /** Where the image build is (or how the last one ended), for Ajustes' progress bar. */
@@ -5572,6 +5585,7 @@ export class Orchestrator {
     } catch {
       image = { present: false };
     }
+    if (image.agents?.length) this.ticketRepo.setImageAgents(image.agents);
     const selection = this.settingsRepo.getSetupSelection();
     return buildSetupState({
       setup_done: selection.setup_done,
