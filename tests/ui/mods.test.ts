@@ -379,6 +379,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       ['bond-status', {}, 'status-up',
         [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs })}; return;`]]],
       // «Hay versión nueva»: bond-app and bond newer on npm, in the status bar.
+      // The title bar's «⋯» menu (P1 of «hub, catálogo y tema desde la UI»).
+      ['bond-titlebar', { view: 'menu', overlay: 'o1' }, 'titlebar-menu', []],
       ['bond-status', {}, 'status-update',
         [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs, updates: { available: true, bond_app: { installed: '0.3.0', latest: '0.3.1', update: true }, bond: { installed: '1.17.0', latest: '1.17.1', update: true } } })}; return;`]]],
       ['bond-settings', { section: 'advanced' }, 'advanced-versions',
@@ -1439,17 +1441,24 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     // P6: bond's themes follow the system's appearance; fonts are the ones herdr-app ships.
     assert.deepStrictEqual(layout.theme, { light: 'bond-light', dark: 'bond-dark' });
     for (const name of ['bond-light', 'bond-dark']) assert.ok(fs.existsSync(path.join(repoRoot, 'app', 'themes', `${name}.json`)), name);
-    // The sun button flips the window's appearance (settings.json, live): with a {light, dark}
-    // pair, app.theme would only swap one half of it and nothing would change.
+    // The «⋯» menu (was the sun): the mode goes to settings.json's appearance (live; absent =
+    // the system's), the theme through app.theme («bond» puts its light/dark pair back).
     const barSrc = fs.readFileSync(path.join(modsDir, 'bond-titlebar', 'main.js'), 'utf8');
-    assert.ok(!barSrc.includes('run("app.theme"'), 'no app.theme');
     assert.match(barSrc, /writeTextFile\(path, next, text\)/, 'writes only over the settings.json it read');
-    const fnSrc = /export function nextAppearance\(text, dark\) \{[\s\S]*?\n\}/.exec(barSrc)![0].replace('export ', '');
-    const nextAppearance = new Function(`${fnSrc}; return nextAppearance;`)() as (text: string | null, dark: boolean) => string | null;
-    assert.deepStrictEqual(JSON.parse(nextAppearance('{"zoom":1,"appearance":"dark","font_size":14}', true)!), { zoom: 1, appearance: 'light', font_size: 14 });
-    assert.deepStrictEqual(JSON.parse(nextAppearance('{"zoom":1}', false)!), { zoom: 1, appearance: 'dark' });
-    assert.deepStrictEqual(JSON.parse(nextAppearance(null, true)!), { appearance: 'light' });
-    assert.strictEqual(nextAppearance('{broken', true), null, 'never rewrites a settings.json it cannot read');
+    const fn = (name: string) => /export function NAME\([^)]*\) \{[\s\S]*?\n\}/.source.replace('NAME', name);
+    const load = (name: string) => new Function(`${new RegExp(fn(name)).exec(barSrc)![0].replace('export ', '')}; return ${name};`)();
+    const withAppearance = load('withAppearance') as (text: string | null, mode: string) => string | null;
+    assert.deepStrictEqual(JSON.parse(withAppearance('{"zoom":1,"appearance":"dark","font_size":14}', 'light')!), { zoom: 1, appearance: 'light', font_size: 14 });
+    assert.deepStrictEqual(JSON.parse(withAppearance('{"zoom":1,"appearance":"dark"}', 'system')!), { zoom: 1 }, 'Sistema: no appearance');
+    assert.deepStrictEqual(JSON.parse(withAppearance(null, 'dark')!), { appearance: 'dark' });
+    assert.strictEqual(withAppearance('{broken', 'dark'), null, 'never rewrites a settings.json it cannot read');
+    const currentMode = load('currentMode') as (c: unknown) => string;
+    assert.deepStrictEqual([currentMode({ appearance: 'dark' }), currentMode({}), currentMode(null)], ['dark', 'system', 'system']);
+    const activeTheme = load('activeTheme') as (list: unknown[], colors: Record<string, string>) => string | null;
+    const list = [{ name: 'bond-dark', colors: { background: '#111', foreground: '#eee', accent: '#09f' } }, { name: 'win98', colors: { background: '#008080', foreground: '#000', accent: '#000080' } }];
+    assert.strictEqual(activeTheme(list, { background: '#008080', foreground: '#000', accent: '#000080' }), 'win98');
+    assert.strictEqual(activeTheme(list, { background: '#fff', foreground: '#000', accent: '#f00' }), null);
+    assert.match(barSrc, /run\("app\.theme", \{ name: "bond-light" \}\);\s*run\("app\.theme", \{ name: "bond-dark" \}\)/, '«bond» restores both halves');
     // The board and the session get the room (Ajustes is a modal dialog, plan bond-app-ajustes-imagen P1).
     const find = (n: Record<string, unknown>, id: string): Record<string, unknown> | null => {
       if (n.id === id) return n;

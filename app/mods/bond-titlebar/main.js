@@ -6,10 +6,10 @@
 // Top Navigation Bar matching opendesign:
 // - Left: Bond logo (isotype + wordmark) and version chip (version.js, from package.json)
 // - Center: Global metrics banner: Tablero: N tickets, per-state dot counters, Gasto: $x / $y
-// - Right: Search input ("Buscar ticket o rama..."), + Nuevo Ticket (primary), Theme switcher (sun icon), Settings (layout.toggle)
+// - Right: Search input ("Buscar ticket o rama..."), + Nuevo Ticket (primary), the «⋯» menu (new hub, new catalog, mode and theme), Settings (layout.toggle)
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
-import { run, theme, layout, window as win, shared, setShared, openOverlay, appHome, readTextFile, writeTextFile, settings, notify } from "herdr";
+import { run, theme, themes, layout, window as win, shared, setShared, openOverlay, closeOverlay, props, appHome, readTextFile, writeTextFile, settings, notify } from "herdr";
 import { logo, UI, stateColor, isDark, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { VERSION } from "./version.js";
 
@@ -30,11 +30,11 @@ const LOGO_H = 16; // isotype height
 
 // A control inside the draggable bar: its presses are its own, not the window's.
 /**
- * Light/dark: the bond layout pairs bond-light and bond-dark ({light, dark}), so the theme
- * follows the window's appearance; `app.theme` would only swap one half of the pair. The
- * button flips `appearance` in herdr-app's settings.json (live), keeping the rest of it.
+ * Mode (Sistema / Claro / Oscuro): herdr-app's `appearance` in settings.json — "light",
+ * "dark", or absent for the system's — written live, keeping the rest of the file. The bond
+ * layout pairs bond-light and bond-dark ({light, dark}), so the mode picks the half.
  */
-export function nextAppearance(text, dark) {
+export function withAppearance(text, mode) {
   let conf = {};
   try {
     conf = text ? JSON.parse(text) : {};
@@ -42,22 +42,57 @@ export function nextAppearance(text, dark) {
     return null; // a settings.json we can't read is not ours to rewrite
   }
   if (!conf || typeof conf !== "object" || Array.isArray(conf)) return null;
-  return JSON.stringify({ ...conf, appearance: dark ? "light" : "dark" }, null, 2) + "\n";
+  const next = { ...conf };
+  if (mode === "light" || mode === "dark") next.appearance = mode;
+  else delete next.appearance;
+  return JSON.stringify(next, null, 2) + "\n";
 }
 
-function toggleAppearance(cx, darkNow) {
-  const dark = typeof settings().dark === "boolean" ? settings().dark : darkNow;
+/** The mode in effect: "light", "dark" or "system" (no appearance set). */
+export function currentMode(conf) {
+  const a = conf?.appearance;
+  return a === "light" || a === "dark" ? a : "system";
+}
+
+/**
+ * The installed theme that is showing (herdr-app does not name it): the one whose background,
+ * foreground and accent are the window's. Null when none matches (colors overridden).
+ */
+export function activeTheme(list, colors) {
+  const keys = ["background", "foreground", "accent"];
+  const hit = (list ?? []).find((th) => keys.every((k) => String(th?.colors?.[k] ?? "").toLowerCase() === String(colors?.[k] ?? "").toLowerCase()));
+  return hit ? hit.name : null;
+}
+
+function setAppearance(cx, mode) {
   const path = `${appHome()}/settings.json`;
   cx.spawn(async () => {
     try {
       const text = await readTextFile(path);
-      const next = nextAppearance(text, dark);
+      const next = withAppearance(text, mode);
       if (next === null) throw new Error("settings.json no es JSON válido");
       await writeTextFile(path, next, text);
     } catch (e) {
       notify({ title: "No se pudo cambiar el modo", body: String(e?.message ?? e), level: "error" });
     }
   });
+}
+
+/**
+ * A theme for this layout: app.theme sets the half of its lightness (a dark theme, the dark
+ * half). «bond» puts bond's pair back. herdr-app keeps the choice on the layout.
+ */
+function useTheme(name) {
+  try {
+    if (name === "bond") {
+      run("app.theme", { name: "bond-light" });
+      run("app.theme", { name: "bond-dark" });
+    } else {
+      run("app.theme", { name });
+    }
+  } catch (e) {
+    notify({ title: "No se pudo cambiar el tema", body: String(e?.message ?? e), level: "error" });
+  }
 }
 
 function own(el) {
@@ -80,6 +115,10 @@ const FILTER_KEY = "bond.board.filter";
 
 export default class BondTitlebar extends View {
   init(_props, cx) {
+    // The «⋯» menu opens this mod again as a popup (props.view = "menu").
+    this.view = props()?.view ?? "bar";
+    this.handle = cx.focus_handle();
+    if (this.view === "menu") return;
     const filter = shared(FILTER_KEY) ?? {};
     const initialSearch = String(filter.text ?? shared("bond.search") ?? "");
     this.search = InputState.new({ value: initialSearch, placeholder: "Buscar ticket o rama…" });
@@ -148,7 +187,40 @@ export default class BondTitlebar extends View {
     );
   }
 
+  /** The «⋯» menu: what hangs from the title bar besides tickets (hub, catalog, look). */
+  renderMenu() {
+    const t = theme();
+    const p = props() ?? {};
+    const mode = currentMode(settings());
+    const list = (themes() ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
+    const active = activeTheme(list, t);
+    const bondActive = !active || active === "bond-light" || active === "bond-dark";
+    const close = () => closeOverlay(p.overlay);
+    const head = (text) => div().px(10).pt(8).pb(3).text_size(UI.text.tiny).font_semibold().text_color(t.dim).child(text);
+    const item = (id, label, on, enabled, action, hint) => h_flex().id(id).h(26).px(10).gap(8).items_center().rounded(UI.radius)
+      .text_size(UI.text.small).text_color(enabled ? t.foreground : t.dim)
+      .when(enabled, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); action(cx); }))
+      .child(div().w(14).text_center().text_color(t.accent).child(on ? "✓" : ""))
+      .child(div().flex_1().truncate().child(label))
+      .when(Boolean(hint), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child(hint)));
+    return v_flex_menu(t, this.handle, (e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
+      .child(head("Crear"))
+      .child(item("menu-new-hub", "Nuevo hub…", false, false, () => {}, "pronto"))
+      .child(item("menu-new-catalog", "Nuevo catálogo…", false, false, () => {}, "pronto"))
+      .child(div().my(4).h(1).bg(t.border))
+      .child(head("Modo"))
+      .child(item("menu-mode-system", "Sistema", mode === "system", true, (cx) => { setAppearance(cx, "system"); close(); }))
+      .child(item("menu-mode-light", "Claro", mode === "light", true, (cx) => { setAppearance(cx, "light"); close(); }))
+      .child(item("menu-mode-dark", "Oscuro", mode === "dark", true, (cx) => { setAppearance(cx, "dark"); close(); }))
+      .child(div().my(4).h(1).bg(t.border))
+      .child(head("Tema"))
+      .child(item("menu-theme-bond", "bond (claro y oscuro)", bondActive, true, () => { useTheme("bond"); close(); }))
+      .children(list.filter((th) => th.name !== "bond-light" && th.name !== "bond-dark").map((th) =>
+        item(`menu-theme-${th.name}`, th.name, active === th.name, true, () => { useTheme(th.name); close(); }, th.light ? "claro" : "oscuro")));
+  }
+
   render() {
+    if (this.view === "menu") return this.renderMenu();
     const t = theme();
     const w = win() ?? { platform: null, buttons: false, maximized: false, active: true };
     const mac = w.platform === "macos";
@@ -250,15 +322,15 @@ export default class BondTitlebar extends View {
                 .child("+ Nuevo ticket")
             )
           )
-          // Theme Switcher button (sun icon; switches bond-light / bond-dark)
+          // The «⋯» menu (was the sun): new hub, new catalog, mode and theme.
           .child(
             own(
-              div().id("btn-theme-toggle").size(26).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
+              div().id("btn-menu").size(26).rounded(UI.radius).bg(t.raised).border_1().border_color(t.border)
                 .flex().items_center().justify_center().cursor_pointer()
                 .hover((s) => s.bg(t.hover))
-                .tooltip(isDark(t) ? "Modo claro" : "Modo oscuro")
-                .on_click((_e, cx) => toggleAppearance(cx, isDark(t)))
-                .child(svg(`${ICONS}/sun.svg`).size(14).text_color(markColor(t, "sun")))
+                .tooltip("Más: nuevo hub, nuevo catálogo, modo y tema")
+                .on_click(() => openOverlay({ mod: "bond-titlebar", kind: "popup", width: 240, height: 0.7, props: { view: "menu" } }))
+                .child(svg(`${ICONS}/menu.svg`).size(14).text_color(t.muted))
             )
           )
           // Settings button
@@ -274,4 +346,10 @@ export default class BondTitlebar extends View {
           .child(this.windowButton("bt-close", "close", "window.close", true)),
       ));
   }
+}
+
+/** The menu's frame: a focusable column (Esc closes it). */
+function v_flex_menu(t, handle, onKey) {
+  return h_flex().flex_col().id("bond-menu").track_focus(handle).on_key_down(onKey)
+    .w_full().p(4).gap(1).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans).overflow_y_scrollbar();
 }
