@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.6 — 2026-11-27
+
+### Novedades
+
+- **Tenant y suscripción de Azure en «Nuevo ticket».** Con «Login de Azure» marcado, eliges el tenant y la suscripción entre los que ve tu sesión de Azure. Los tenants aparecen por su nombre, que bond-app pide a `az` al iniciar sesión. Por defecto se usan la suscripción por defecto de la sesión y su tenant. Si tu sesión ya existía, vuelve a iniciar sesión una vez para que se guarden los nombres.
+- **Ajustes → Azure → «Tenant» (opcional):** indica en qué tenant inicia sesión `az` (`az login --tenant`). Úsalo si tus suscripciones están en otro tenant que tu cuenta. Azure DevOps va aparte, con su PAT.
+- **Sin restricciones de bond-app a `git push` dentro del run.** Ya no se instala el hook `pre-push` que solo dejaba subir la rama del run. En los runs existentes se quita, así que los hooks propios de los repos vuelven a funcionar. La entrega que hace bond-app (su push y la PR) mantiene sus comprobaciones.
+
+### Correcciones
+
+- El orquestador arrancado a mano (`bond-app start`) también escribe en `orchestrator.log`, así que `bond-app diagnose` recoge sus errores.
+
 ## v0.3.5 — 2026-11-27
 
 ### Correcciones
