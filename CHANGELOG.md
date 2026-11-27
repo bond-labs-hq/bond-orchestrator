@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.4 — 2026-11-27
+
+### Novedades
+
+- **Rastro de los logins de los agentes.** Cada intento (Claude, codex, copilot, agy, Azure) queda en `login-<agente>.log`, en la carpeta de datos. Se guarda cuándo empezó, si apareció la URL y cómo terminó. Si falla, también el final de la pantalla del agente, sin códigos OAuth, tokens ni claves. `bond-app diagnose` los incluye, junto con la versión de `tmux`.
+
 ## v0.3.3 — 2026-11-27
 
 ### Correcciones
