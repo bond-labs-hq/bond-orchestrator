@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.3.1 — 2026-11-27
+
+### Novedades
+
+- **Aviso de versión nueva.** El orquestador consulta en npm la última versión de bond-app y de bond al arrancar y después una vez al día. Si hay una nueva, la barra de estado lo dice («bond-app 0.3.2 disponible: actualizar») y al pulsarlo se ejecuta `bond-app update` en un espacio propio. En Ajustes → Avanzado, el bloque **Versiones** muestra la versión instalada y la última, con «Comprobar ahora» y «Actualizar». Se desactiva con `BOND_APP_UPDATE_CHECK=0`.
+- **Informar de un problema.** `bond-app diagnose` reúne en un zip:
+  - los logs del orquestador y de herdr-app;
+  - `doctor` y las versiones (bond, hc, herdr-app, docker);
+  - el servicio y los últimos runs, sin títulos ni historias.
+
+  Los tokens y las credenciales se sustituyen por `***`, y funciona aunque el orquestador no arranque. Con `--issue` enseña lo que va a enviar y, si lo confirmas, abre una issue en GitHub con `gh`; el zip lo arrastras tú a la issue. Los dos están también en Ajustes → Avanzado.
+- **Relanzado automático cuando falla la compactación.** Si la compactación de pi no cabe en el máximo de salida del modelo, pi avisa con «Auto-compaction failed» y el agente sigue hasta llenar el contexto. Ahora bond-app lo relanza solo con un traspaso, con el mismo tipo y nombre. Si al mismo agente le vuelve a pasar en menos de 30 minutos, el run espera a la persona. El presupuesto agotado nunca se relanza solo. Se desactiva con `BOND_APP_AUTO_RELAUNCH=0`.
+
+### Correcciones
+
+- **macOS:** el orquestador no arrancaba como servicio. launchd lo lanza con un PATH mínimo, sin `docker` (OrbStack, Docker Desktop), `hc` ni `bond`, y ahora el servicio guarda el PATH con el que se instaló. Al pasar de 0.3.0 a 0.3.1, ejecuta una vez `bond-app service install` después de `bond-app update`: el `update` de la 0.3.0 solo reinicia el servicio. Desde la 0.3.1, `bond-app update` reescribe el servicio antes de reiniciarlo, así que los arreglos del servicio llegan solos.
+- El panel Agentes ya no muestra como segundo orquestador a un delegado que trabaja en la raíz del hub.
+- En Ajustes → Avanzado, el botón del estado de la instalación se llama «Volver a comprobar»: «Actualizar» parecía actualizar bond-app.
+
 ## v0.3.0 — 2026-11-27
 
 ### Novedades
