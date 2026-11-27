@@ -475,7 +475,7 @@ describe('P5 Windows platform support', () => {
         dataDir,
       });
       assert.ok(cmdStr.includes('"C:\\Program Files\\nodejs\\node.exe"'));
-      assert.ok(cmdStr.includes(`"${path.resolve(binPath)}" start --port 3123 --host "127.0.0.1" --data-dir "${path.resolve(dataDir)}"`));
+      assert.ok(cmdStr.includes(`"${path.resolve(binPath)}" start --as-service --port 3123 --host "127.0.0.1" --data-dir "${path.resolve(dataDir)}"`));
 
       const createArgs = buildCreateArgs({ nodePath: 'node.exe', binPath });
       assert.deepStrictEqual(createArgs.slice(0, 6), ['/Create', '/SC', 'ONLOGON', '/TN', 'bond-app', '/TR']);

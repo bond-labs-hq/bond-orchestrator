@@ -102,7 +102,7 @@ describe('bond-app service (P3)', () => {
     });
     assert.strictEqual(unitContent, expectedContent);
     assert.ok(unitContent.includes('Environment=PATH=/home/me/.local/bin:/usr/bin:/usr/local/bin:'), 'the installer\'s PATH first, node and the usual folders after');
-    assert.ok(unitContent.includes(`ExecStart=/usr/local/bin/node /opt/bond-app/bin/bond-app.js start --port 3456 --data-dir ${dataDir}`));
+    assert.ok(unitContent.includes(`ExecStart=/usr/local/bin/node /opt/bond-app/bin/bond-app.js start --as-service --port 3456 --data-dir ${dataDir}`));
     assert.ok(unitContent.includes('Restart=on-failure'));
     assert.ok(unitContent.includes('WantedBy=default.target'));
     assert.ok(unitContent.includes(`Environment=BOND_APP_DATA_DIR=${dataDir}`));
@@ -297,6 +297,39 @@ describe('bond-app service (P3)', () => {
       assert.match(out, /bond-app service stop/);
     } finally {
       console.error = origErr;
+    }
+  });
+
+  it('the service starting itself (--as-service, or launchd naming the job) is not «port in use by the service» (issue #5)', async () => {
+    for (const [args, env] of [[['--as-service'], undefined], [[], 'dev.bond-app.orchestrator']] as const) {
+      const prev = process.env.XPC_SERVICE_NAME;
+      if (env) process.env.XPC_SERVICE_NAME = env;
+      else delete process.env.XPC_SERVICE_NAME;
+      let bootstrapCalled = false;
+      const startPromise = handleStart(
+        [...args, '--port', '3000', '--data-dir', dataDir],
+        async () => {
+          bootstrapCalled = true;
+          return { server: { close: (cb?: () => void) => cb?.() }, orchestrator: { stop: async () => {} }, port: 3000 };
+        },
+        () => undefined,
+        {
+          isTTY: false,
+          checkHealth: async () => ({ ok: false }),
+          serviceDeps: {
+            platform: 'darwin',
+            homeDir,
+            uid: 501,
+            runCommand: async (cmd, a) => (cmd === 'launchctl' && a[0] === 'print' ? okCmd('state = running') : failCmd()),
+          },
+        }
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      assert.strictEqual(bootstrapCalled, true, `starts with ${args.join(' ') || `XPC_SERVICE_NAME=${env}`}`);
+      process.emit('SIGINT');
+      assert.strictEqual(await startPromise, 0);
+      if (prev === undefined) delete process.env.XPC_SERVICE_NAME;
+      else process.env.XPC_SERVICE_NAME = prev;
     }
   });
 

@@ -59,7 +59,7 @@ function winQuote(arg: string): string {
 export function buildTaskCommand(opts: WindowsServiceOptions = {}): string {
   const nodePath = opts.nodePath ?? process.execPath;
   const binPath = path.resolve(opts.binPath ?? path.join(repoRoot, 'bin', 'bond-app.js'));
-  const parts = [winQuote(nodePath), winQuote(binPath), 'start'];
+  const parts = [winQuote(nodePath), winQuote(binPath), 'start', '--as-service'];
   if (opts.port !== undefined) {
     parts.push('--port', String(opts.port));
   }

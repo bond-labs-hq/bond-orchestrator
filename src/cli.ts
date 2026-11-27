@@ -278,9 +278,15 @@ export async function handleStart(
   setupDeps?: SetupDeps
 ): Promise<number> {
   const overrides: Record<string, any> = {};
+  // Started by the user service itself (its unit/plist/task passes --as-service; launchd also
+  // names the job in XPC_SERVICE_NAME, for plists from before the flag): the service being
+  // «active» is this very process, not another one on the port (issue #5).
+  let asService = /(^|\.)bond-app\./.test(process.env.XPC_SERVICE_NAME ?? '');
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--port') {
+    if (arg === '--as-service') {
+      asService = true;
+    } else if (arg === '--port') {
       const v = args[++i];
       if (!v || v.startsWith('--')) throw new Error('--port requires a value');
       overrides.port = parseInt(v, 10);
@@ -326,7 +332,7 @@ export async function handleStart(
       dataDir: startDataDir,
       deps: setupDeps?.serviceDeps,
     });
-    if (svcStatus.active) {
+    if (svcStatus.active && !asService) {
       console.error(
         `bond-app: port ${startPort} is already in use by the bond-app user service (${svcStatus.serviceName}).`
       );
@@ -974,6 +980,7 @@ Options:
   --port <port>      HTTP port to listen on (default: 3000 or $BOND_APP_PORT)
   --host <host>      Loopback interface to bind to (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory for database and token (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --as-service       Started by the user service itself (its unit, plist or task passes it)
   -h, --help         Show this help
 `);
 }
