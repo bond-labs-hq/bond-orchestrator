@@ -76,6 +76,9 @@ const HUB_OPINION_GAPS = new Set(['missing_repo', 'agent_not_ready']);
 /** A full context is relaunched on its own once in this window per agent; a second time waits for the person. */
 export const AUTO_RELAUNCH_WINDOW_MS = 30 * 60 * 1000;
 
+/** Setting: azure-cli is wanted in the runner image (its login was tried without it). */
+export const AZURE_CLI_WANTED = 'image_azure_cli';
+
 /** az's config in a run: no prompts about subscriptions, no telemetry. */
 const AZURE_RUN_CONFIG = '[core]\nlogin_experience_v2 = off\ncollect_telemetry = false\n';
 
@@ -406,6 +409,8 @@ export class Orchestrator {
       driver: agyLoginDriver,
       spec: AZURE_LOGIN_SPEC,
       maxDurationMs: 15 * 60 * 1000,
+      // az missing from the image: the next rebuild puts azure-cli in.
+      onMissingBinary: () => this.settingsRepo.setSetting(AZURE_CLI_WANTED, '1'),
       onToken: (content) => this.settingsRepo.setAzureLogin(JSON.parse(content)),
     });
     if (this.config.dataDir) {
@@ -5496,6 +5501,9 @@ export class Orchestrator {
       // Without an explicit list, the image keeps the agents chosen in the wizard: a bare
       // «Rebuild…» from Ajustes used to drop to the minimal image (pi), losing agy/claude.
       const agents = extras.agents ?? this.selectedImageAgents();
+      // azure-cli is heavy and left out by default (SKIP_AZ=1), but Azure DevOps, the Azure
+      // session in runs and its login need it: in when any of them is set up or was tried.
+      if (extras.skip_az === undefined && this.wantsAzureCli()) extras = { ...extras, skip_az: false };
       // Same for the developer tools (plan bond-app-ajustes-imagen P2): the chosen groups
       // and extra packages unless the request names its own.
       const sel = this.settingsRepo?.getSetupSelection?.();
@@ -5523,6 +5531,17 @@ export class Orchestrator {
       throw err;
     } finally {
       this.rebuildInFlight = false;
+    }
+  }
+
+  /** azure-cli goes in the image: Azure DevOps or an Azure session configured, or its login tried (issue: Azure login timing out). */
+  wantsAzureCli(): boolean {
+    try {
+      return Boolean(this.settingsRepo.getAzureDevOpsSummary()?.configured)
+        || Boolean(this.settingsRepo.getAzureLogin())
+        || this.settingsRepo.getSetting(AZURE_CLI_WANTED) === '1';
+    } catch {
+      return false;
     }
   }
 

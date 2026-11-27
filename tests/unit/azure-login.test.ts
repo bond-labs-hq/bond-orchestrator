@@ -172,6 +172,22 @@ describe('Azure login (issue #4 P1)', () => {
     assert.ok(driver.removed.length > removed, 'cancel removes the container');
   });
 
+  it('without azure-cli in the image: says so at once, and the next rebuild puts it in', async () => {
+    const built: Array<Record<string, unknown>> = [];
+    (orchestrator as any).rebuildImpl = async (_image: string, o: Record<string, unknown>) => { built.push(o); };
+    await orchestrator.rebuildRunnerImage();
+    assert.strictEqual(built[0].skip_az, undefined, 'nothing Azure set up: the image stays without azure-cli');
+    driver.missing = ['az'];
+    await request('/api/v1/settings/azure/login/start', 'POST');
+    const st = await status();
+    assert.strictEqual(st.status, 'error');
+    assert.match(st.error, /^azure-cli no está en la imagen del runner: la próxima reconstrucción lo incluye/);
+    await orchestrator.rebuildRunnerImage();
+    assert.strictEqual(built[1].skip_az, false, 'after the failed login, azure-cli goes in');
+    await orchestrator.rebuildRunnerImage({}, { skip_az: true });
+    assert.strictEqual(built[2].skip_az, true, 'an explicit choice wins');
+  });
+
   it('API: the session summary (no tokens), the default subscription and «Cerrar sesión»', async () => {
     assert.deepStrictEqual((await request('/api/v1/settings/azure-login')).body, { configured: false });
     settingsRepo.setAzureLogin({ version: 1, profile: PROFILE.slice(1), msal: MSAL, subscription_id: SUB_A });

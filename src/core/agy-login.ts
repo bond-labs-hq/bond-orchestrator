@@ -396,6 +396,8 @@ export interface AgyLoginManagerOptions {
   onToken?: (content: string) => void;
   /** Overrides spec.callback.port (tests). */
   callbackPort?: number;
+  /** The login's program is not in the image (az: the next rebuild should add azure-cli). */
+  onMissingBinary?: (bin: string) => void;
 }
 
 export class AgyLoginManager {
@@ -410,6 +412,7 @@ export class AgyLoginManager {
   private maxDurationMs: number;
   private spec: AgentLoginSpec;
   private onToken?: (content: string) => void;
+  private onMissingBinary?: (bin: string) => void;
   private callbackServer: http.Server | null = null;
   /** Port the callback listener uses (tests pick a free one). */
   private callbackPort?: number;
@@ -425,6 +428,7 @@ export class AgyLoginManager {
     this.spec = options.spec ?? AGY_LOGIN_SPEC;
     this.onToken = options.onToken;
     this.callbackPort = options.callbackPort;
+    this.onMissingBinary = options.onMissingBinary;
   }
 
   getStatus(): AgyLoginSessionState {
@@ -496,7 +500,12 @@ export class AgyLoginManager {
       const bin = loginBinary(this.spec.command);
       if (bin && this.driver.execInContainer) {
         const has = await this.driver.execInContainer(containerName, ['sh', '-c', 'command -v "$1" >/dev/null 2>&1 || [ -x "$HOME/.local/bin/$1" ]', 'sh', bin]);
-        if (has.code !== 0) throw new Error(`${bin} no está en la imagen del runner: márcalo en Ajustes → Agentes y reconstruye la imagen (Ajustes → Imagen)`);
+        if (has.code !== 0) {
+          this.onMissingBinary?.(bin);
+          throw new Error(bin === 'az'
+            ? 'azure-cli no está en la imagen del runner: la próxima reconstrucción lo incluye. Reconstruye la imagen en Ajustes → Imagen y vuelve a iniciar sesión'
+            : `${bin} no está en la imagen del runner: márcalo en Ajustes → Agentes y reconstruye la imagen (Ajustes → Imagen)`);
+        }
       }
       if (this.spec.prepare) await this.spec.prepare(this.context(containerName));
       await this.driver.startTmuxSession(sessionName, containerName, this.spec.command);
