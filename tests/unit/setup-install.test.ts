@@ -526,6 +526,10 @@ describe('bond-app setup (P2)', () => {
         ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
       ]);
       assert.ok(systemctlCalls.some((a) => a.includes('restart') && a.includes('bond-app.service')));
+      // The unit is rewritten with this version's (the macOS PATH fix reaches existing installs).
+      const unit = fs.readFileSync(path.join(unitDir, 'bond-app.service'), 'utf8');
+      assert.match(unit, /^ExecStart=.* start --port \d+ --data-dir /m, 'rewritten, not the old stub');
+      assert.ok(systemctlCalls.findIndex((a) => a.includes('daemon-reload')) < systemctlCalls.findIndex((a) => a.includes('restart')), 'rewrite before restart');
       assert.ok(logs.some((l) => l.includes('Runner image') && l.includes('not rebuilt automatically')));
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });

@@ -1178,7 +1178,8 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     }
   }
 
-  // 4. Restart user service if installed
+  // 4. Rewrite the user service (if installed) with this version's unit/plist, then restart it:
+  //    fixes to the service itself (macOS PATH, 0.3.1) reach existing installs this way.
   const serviceDeps: ServiceDeps = {
     runCommand,
     platform,
@@ -1188,10 +1189,12 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
   const svcStatus = await getServiceStatus({ port, host, dataDir, deps: serviceDeps });
   if (svcStatus.supported && svcStatus.installed) {
     if (dryRun) {
-      const detail = `would restart user service (${svcStatus.serviceName})`;
+      const detail = `would rewrite and restart user service (${svcStatus.serviceName})`;
       logStep('✓', 'User service', detail);
       steps.push({ id: 'service', ok: true, skipped: true, detail });
     } else {
+      const reinstall = await (deps.installService ?? installService)({ port, host, dataDir, runnerImage: options.runnerImage, deps: serviceDeps });
+      if (!reinstall.ok) logStep('!', 'User service', `could not rewrite it: ${reinstall.detail}`);
       const svcRes = await restartSvcFn({
         port,
         host,
