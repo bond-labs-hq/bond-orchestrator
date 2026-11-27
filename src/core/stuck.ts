@@ -42,6 +42,18 @@ const RESET_PATTERNS: RegExp[] = [
   /try again (?:in|at)\s+([^.\n]{1,30})/i,
 ];
 
+/**
+ * pi says on its screen that compaction failed (the summary did not fit the model's output
+ * cap, NAV-5109): it goes on with a context it can no longer free, and stops when it is full.
+ * Only the bottom of the screen counts, like the budget notice.
+ */
+export function compactionFailedIn(screen: string): StuckFinding | null {
+  const tail = screen.split('\n').slice(-25).join('\n');
+  return /Auto-compaction failed|Context overflow recovery failed|Truncated response recovery failed/.test(tail)
+    ? { kind: 'context', detail: 'la compactación falló' }
+    : null;
+}
+
 /** The last lines of an agent's screen tell an exhausted budget, and when it resets. */
 export function budgetExhaustedIn(screen: string): StuckFinding | null {
   // The bottom of the screen only: the notice is the agent's last word, and a limit mentioned

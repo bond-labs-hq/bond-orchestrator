@@ -105,7 +105,7 @@ class StuckDocker extends DockerClient {
   }
 }
 
-async function setup() {
+async function setup(autoRelaunchContext = false) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-stuck-'));
   cleanups.push(() => fs.rmSync(tempDir, { recursive: true, force: true }));
   const db = initDatabase(':memory:');
@@ -115,7 +115,7 @@ async function setup() {
   settings.setGitHubCredential('gho_' + 'z'.repeat(36), 'octo');
   const o = new Orchestrator(
     new TicketRepository(db), new RunRepository(db), settings, new EventBus(new EventRepository(db)), docker,
-    loadConfig({ dataDir: tempDir, dbPath: ':memory:', reconcileIntervalMs: 0, runnerLauncher: 'pi' }), undefined, hc
+    { ...loadConfig({ dataDir: tempDir, dbPath: ':memory:', reconcileIntervalMs: 0, runnerLauncher: 'pi' }), autoRelaunchContext }, undefined, hc
   );
   const ticket = o.ticketRepo.create({ id: 'tk1', title: 'Fix', repo_url: 'https://github.com/o/r.git', prompt: 'fix it', agent: 'pi' });
   const run = o.createRun(ticket.id);
@@ -143,6 +143,39 @@ describe('checkStuckAgents (issue #3 P3)', () => {
     // A second sweep: nothing new, no second event.
     assert.deepStrictEqual(await o.checkStuckAgents(), []);
     assert.strictEqual(events(o, runId).filter((e) => e.payload.event === 'agent.stuck').length, 1);
+  });
+
+  it('a full context or a failed compaction relaunches the agent on its own, once per window', async () => {
+    const { o, hc, docker, runId, main } = await setup(true);
+    const calls: Array<[string, string, Record<string, unknown>]> = [];
+    const anyO = o as unknown as Record<string, unknown>;
+    anyO.relaunchOptions = async () => ({ from: 'pi', agents: [] });
+    anyO.relaunchAgent = async (id: string, name: string, body: Record<string, unknown>) => {
+      calls.push([id, name, body]);
+      return o.runRepo.get(id);
+    };
+    hc.terminalStates.set(main.address, { state: 'live', status: 'idle', turn: 10, name: 'gru' });
+    hc.terminalScreens.set(main.address, ' Auto-compaction failed: Summarization failed: generation hit the token cap and the summary is incomplete\n> ');
+    docker.tail = JSON.stringify({ lastContext: 60000, contextWindow: 131072, stops: [{ reason: 'stop', output: 300 }] });
+    await o.checkStuckAgents();
+    assert.strictEqual(calls.length, 1);
+    assert.deepStrictEqual([calls[0][1], calls[0][2].agent], ['gru', 'pi'], 'the same agent, same kind');
+    assert.match(String(calls[0][2].reason), /^automático: gru: contexto lleno \(la compactación falló\)/);
+    assert.ok(events(o, runId).some((e) => e.payload.event === 'agent.auto_relaunched'));
+    // Again within the window: no second relaunch, the run waits for the person.
+    await o.checkStuckAgents();
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(o.runRepo.get(runId)!.state, 'waiting');
+  });
+
+  it('a budget stop is never relaunched on its own', async () => {
+    const { o, hc, main } = await setup(true);
+    let called = false;
+    (o as unknown as Record<string, unknown>).relaunchAgent = async () => { called = true; };
+    hc.terminalStates.set(main.address, { state: 'live', status: 'idle', turn: 3, name: 'gru' });
+    hc.terminalScreens.set(main.address, 'Claude usage limit reached. Your limit will reset at 3pm.\n> ');
+    await o.checkStuckAgents();
+    assert.strictEqual(called, false);
   });
 
   it('an exhausted budget is read from the screen, for any agent', async () => {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
-import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
+import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, compactionFailedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
 import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_LOG_APPEND_SCRIPT, LOOP_PLANS_SCRIPT, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, PLAN_PATH_RE, askMessage, loopEnv, loopLogMessage, loopLogPath, loopLogStart, loopMessageText, loopStartMessage, nextRound, sortPlans, type LoopState } from './loop.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
@@ -71,6 +71,9 @@ import type { AppConfig } from '../config.ts';
 
 /** Gaps that are the hub agent's opinion, which a person may overrule («Seguir sin ellos»). */
 const HUB_OPINION_GAPS = new Set(['missing_repo', 'agent_not_ready']);
+
+/** A full context is relaunched on its own once in this window per agent; a second time waits for the person. */
+export const AUTO_RELAUNCH_WINDOW_MS = 30 * 60 * 1000;
 
 /** az's config in a run: no prompts about subscriptions, no telemetry. */
 const AZURE_RUN_CONFIG = '[core]\nlogin_experience_v2 = off\ncollect_telemetry = false\n';
@@ -312,6 +315,8 @@ export class Orchestrator {
   private deliveries = new Map<string, Promise<Run>>();
   /** Issue #3: runs with an agent relaunch in progress (one at a time per run). */
   private relaunching = new Set<string>();
+  /** When each run agent (`<run>/<name>`) was last relaunched on its own for a full context. */
+  private autoRelaunchedAt = new Map<string, number>();
   // P4: a token given explicitly at start (not stored); delivery falls back to the stored one.
   private runTokens = new Map<string, string>();
   // P5: hub analyses in progress (fixed checks, hub agent, then the team), one per run.
@@ -1863,7 +1868,7 @@ export class Orchestrator {
             } catch {
               screen = '';
             }
-            let finding = budgetExhaustedIn(screen);
+            let finding = budgetExhaustedIn(screen) ?? compactionFailedIn(screen);
             if (!finding) {
               let argv: string[] | undefined;
               try {
@@ -1908,6 +1913,23 @@ export class Orchestrator {
           changed.push(r.id);
         }
         if (previous?.reason !== found.reason) this.agentEvent(latest, 'agent.stuck', { agent: found.name, kind: found.kind, reason: found.reason });
+        // A full context (or a compaction that failed) is relaunched with a handoff on its own,
+        // with the same kind; twice in AUTO_RELAUNCH_WINDOW_MS for the same agent waits for the person.
+        if (found.kind === 'context' && this.config.autoRelaunchContext !== false) {
+          const key = `${r.id}/${found.name}`;
+          const last = this.autoRelaunchedAt.get(key) ?? 0;
+          if (Date.now() - last >= AUTO_RELAUNCH_WINDOW_MS) {
+            this.autoRelaunchedAt.set(key, Date.now());
+            try {
+              const from = (await this.relaunchOptions(r.id, found.name)).from;
+              await this.relaunchAgent(r.id, found.name, { agent: from, reason: `automático: ${found.reason}` });
+              this.agentEvent(this.runRepo.get(r.id) ?? latest, 'agent.auto_relaunched', { agent: found.name, kind: from, reason: found.reason });
+              changed.push(r.id);
+            } catch (err) {
+              this.agentEvent(latest, 'agent.auto_relaunch_failed', { agent: found.name, error: String((err as Error).message || err).slice(0, 300) });
+            }
+          }
+        }
       }
     } finally {
       this.checkingStuck = false;
