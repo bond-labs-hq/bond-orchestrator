@@ -167,7 +167,7 @@ export interface AgentLoginSpec {
   /** Before the URL shows: answer the CLI's menus (agy picks «Google OAuth»); throws to fail. */
   onPane(pane: string, send: (keys: string, literal?: boolean) => Promise<void>, first: boolean): Promise<void>;
   /** After the code: the result once ready ({content, email}), null while waiting; throws on failure. */
-  collect(pane: string, readTokenFile: () => Promise<string | null>, readFile?: (path: string) => Promise<string | null>): Promise<{ content: string; email?: string } | null>;
+  collect(pane: string, readTokenFile: () => Promise<string | null>, readFile?: (path: string) => Promise<string | null>, ctx?: LoginContext): Promise<{ content: string; email?: string } | null>;
   /** Ms between typing the code and Enter (claude's TUI takes a paste, then the key). */
   enterDelayMs?: number;
   /** The file `collect`'s readTokenFile reads in the container (default: agy's token). */
@@ -353,6 +353,22 @@ export const AZURE_MSAL_PATH = '/home/runner/.azure/msal_token_cache.json';
  */
 export const AZURE_TENANT_RE = /^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)$/;
 
+/** `az account tenant list` → [{id, name, domain}] (name: displayName, else the domain). */
+export function parseAzureTenants(json: string): Array<{ id: string; name: string; domain: string }> {
+  try {
+    const list = JSON.parse(json) as Array<{ tenantId?: unknown; displayName?: unknown; defaultDomain?: unknown }>;
+    return (Array.isArray(list) ? list : [])
+      .filter((t) => typeof t?.tenantId === 'string')
+      .map((t) => ({
+        id: String(t.tenantId),
+        name: typeof t.displayName === 'string' && t.displayName ? t.displayName : typeof t.defaultDomain === 'string' ? t.defaultDomain : '',
+        domain: typeof t.defaultDomain === 'string' ? t.defaultDomain : '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
 export const AZURE_LOGIN_SPEC: AgentLoginSpec = {
   agent: 'azure',
   command: 'az login --use-device-code --output none',
@@ -371,7 +387,7 @@ export const AZURE_LOGIN_SPEC: AgentLoginSpec = {
     const m = /(https:\/\/(?:microsoft\.com\/devicelogin|login\.microsoft(?:online)?\.com\/[\w/.-]*device[\w/.-]*))\S*\s+and enter the code ([A-Z0-9]{6,12})/i.exec(text);
     return m ? { url: m[1], user_code: m[2] } : null;
   },
-  async collect(pane, readProfile, readFile) {
+  async collect(pane, readProfile, readFile, ctx) {
     const text = pane.replace(ANSI, '');
     if (/No subscriptions found/i.test(text)) {
       throw new Error('La cuenta no tiene suscripciones de Azure en ese tenant: bond-app necesita al menos una');
@@ -387,7 +403,15 @@ export const AZURE_LOGIN_SPEC: AgentLoginSpec = {
     const msal = await readFile(AZURE_MSAL_PATH);
     if (!msal || !/"RefreshToken"/.test(msal)) return null;
     const chosen = subs.find((x) => x.default) ?? subs[0];
-    const doc: AzureLoginDoc = { version: 1, profile, msal, subscription_id: chosen.id };
+    // The tenants' names for people (the profile may carry only their ids): ask az once, here.
+    let tenants: AzureLoginDoc['tenants'];
+    if (ctx) {
+      try {
+        const res = await ctx.exec(['az', 'account', 'tenant', 'list', '--output', 'json', '--only-show-errors']);
+        if (res.code === 0) tenants = parseAzureTenants(res.stdout);
+      } catch {}
+    }
+    const doc: AzureLoginDoc = { version: 1, profile, msal, subscription_id: chosen.id, ...(tenants?.length ? { tenants } : {}) };
     return { content: JSON.stringify(doc), email: chosen.user || 'Azure' };
   },
 };
@@ -709,6 +733,7 @@ export class AgyLoginManager {
             pane,
             () => this.driver.readContainerTokenFile(containerName, this.spec.tokenPath),
             (file) => this.driver.readContainerTokenFile(containerName, file),
+            this.driver.execInContainer ? this.context(containerName) : undefined,
           );
         } catch (err: unknown) {
           await this.handleError((err as Error).message);

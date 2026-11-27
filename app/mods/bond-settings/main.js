@@ -1159,7 +1159,7 @@ export default class BondSettings extends View {
       .child(subLabel(sub));
     return v_flex().gap(10)
       .child(this.sectionTitle("Sesión de Azure", "Para que los agentes de un run usen az (recursos, Key Vault, AKS…) sin hacer az login dentro."))
-      .child(this.status("azure-login-status", on ? `Sesión de ${az.user ?? "Azure"}${expiry ? ` · ${expiry}` : ""}` : "Sin sesión",
+      .child(this.status("azure-login-status", on ? `Sesión de ${az.user ?? "Azure"}${az.tenant_name ? ` en ${az.tenant_name}` : ""}${expiry ? ` · ${expiry}` : ""}` : "Sin sesión",
         on ? (az.expired ? t.blocked : this.tone(t, "ok")) : t.dim))
       .when(on && subs.length > 0, (el) => el.child(v_flex().gap(4)
         .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child("Suscripción por defecto"))

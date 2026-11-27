@@ -41,6 +41,7 @@ class FakeDriver implements AgyLoginDriver {
   public sessions: Array<{ name: string; container: string; command?: string }> = [];
   public execs: string[][] = [];
   public missing: string[] = [];
+  public tenantList = '[]';
   public files: Record<string, string> = {};
   public pane = '';
   async spawnContainer(name: string): Promise<void> { this.spawned.push(name); }
@@ -58,6 +59,7 @@ class FakeDriver implements AgyLoginDriver {
       return { code: this.missing.includes(argv[4]) ? 1 : 0, stdout: '' };
     }
     this.execs.push(argv);
+    if (argv[0] === 'az' && argv[1] === 'account' && argv[2] === 'tenant') return { code: 0, stdout: this.tenantList };
     return { code: 0, stdout: '' };
   }
 }
@@ -132,6 +134,7 @@ describe('Azure login (issue #4 P1)', () => {
 
     driver.files[AZURE_PROFILE_PATH] = PROFILE;
     driver.files[AZURE_MSAL_PATH] = MSAL;
+    driver.tenantList = JSON.stringify([{ tenantId: TENANT, displayName: 'Contoso', defaultDomain: 'contoso.onmicrosoft.com' }]);
     driver.pane = '';
     await waitFor(async () => (await status()).status === 'success');
     const done = await request('/api/v1/settings/azure/login/status');
@@ -143,6 +146,8 @@ describe('Azure login (issue #4 P1)', () => {
     assert.strictEqual(doc.msal, MSAL);
     assert.strictEqual(doc.profile, PROFILE.slice(1), 'without the BOM');
     assert.strictEqual(doc.subscription_id, SUB_A);
+    assert.deepStrictEqual(doc.tenants, [{ id: TENANT, name: 'Contoso', domain: 'contoso.onmicrosoft.com' }], 'the tenants’ names, asked at login');
+    assert.strictEqual(settingsRepo.getAzureLoginSummary().tenant_name, 'Contoso');
     assert.strictEqual(settingsRepo.getCredential(AZURE_LOGIN_KEY)!.provider, 'device-code');
     assert.ok(!settingsRepo.listSummaries().some((s) => s.agent === AZURE_LOGIN_KEY), 'not an agent');
   });
@@ -300,5 +305,24 @@ describe('the login trace (for bond-app diagnose)', () => {
     assert.strictEqual(fs.statSync(path.join(dataDir, 'login-copilot.log')).mode & 0o777, 0o600);
     await m.cancel();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+});
+
+describe('tenant names for people', () => {
+  it('az account tenant list gives the names; the summary uses them when the profile has only ids', async () => {
+    const { parseAzureTenants } = await import('../../src/core/agy-login.ts');
+    const tenants = parseAzureTenants(JSON.stringify([
+      { tenantId: TENANT, displayName: 'Contoso', defaultDomain: 'contoso.onmicrosoft.com' },
+      { tenantId: 'x', defaultDomain: 'fabrikam.onmicrosoft.com' },
+      { nope: 1 },
+    ]));
+    assert.deepStrictEqual(tenants, [
+      { id: TENANT, name: 'Contoso', domain: 'contoso.onmicrosoft.com' },
+      { id: 'x', name: 'fabrikam.onmicrosoft.com', domain: 'fabrikam.onmicrosoft.com' },
+    ]);
+    assert.deepStrictEqual(parseAzureTenants('not json'), []);
+    const s = azureLoginSummary(JSON.stringify({ version: 1, profile: PROFILE.slice(1), msal: MSAL, subscription_id: SUB_A, tenants }), '2026-11-27T10:00:00Z');
+    assert.strictEqual(s.tenant_name, 'Contoso');
+    assert.deepStrictEqual(s.subscriptions!.map((x) => x.tenant_name), ['Contoso', 'Contoso']);
   });
 });

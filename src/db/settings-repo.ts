@@ -73,6 +73,8 @@ export interface AzureLoginDoc {
   /** ~/.azure/msal_token_cache.json (the tokens: never shown, never logged). */
   msal: string;
   subscription_id: string | null;
+  /** The tenants' names (az account tenant list at login), for people: ids are not. */
+  tenants?: Array<{ id: string; name: string; domain: string }>;
 }
 
 type AzureProfile = { subscriptions?: Array<{ id?: unknown; name?: unknown; tenantId?: unknown; tenantDisplayName?: unknown; tenantDefaultDomain?: unknown; isDefault?: unknown; user?: { name?: unknown } }> };
@@ -108,12 +110,14 @@ export function azureLoginSummary(configJson: string | null | undefined, updated
   } catch {
     return { configured: false };
   }
-  const subs = azureSubscriptions(doc.profile ?? '');
+  const names = new Map((doc.tenants ?? []).map((t) => [t.id, t.name || t.domain]));
+  const subs = azureSubscriptions(doc.profile ?? '').map((x) => (x.tenant_name ? x : { ...x, tenant_name: names.get(x.tenant_id) ?? '' }));
   const chosen = subs.find((s) => s.id === doc.subscription_id) ?? subs.find((s) => s.default) ?? subs[0] ?? null;
   const out: AzureLoginSummary = {
     configured: true,
     user: chosen?.user || subs[0]?.user || undefined,
     tenant_id: chosen?.tenant_id || undefined,
+    ...(chosen?.tenant_name ? { tenant_name: chosen.tenant_name } : {}),
     subscription: chosen ? { id: chosen.id, name: chosen.name } : null,
     subscriptions: subs.map((s) => ({ id: s.id, name: s.name, tenant_id: s.tenant_id, ...(s.tenant_name ? { tenant_name: s.tenant_name } : {}) })),
   };

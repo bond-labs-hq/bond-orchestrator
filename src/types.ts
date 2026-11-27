@@ -404,6 +404,8 @@ export interface AzureLoginSummary {
   configured: boolean;
   user?: string;
   tenant_id?: string;
+  /** That tenant's name, when known (az's profile or its tenant list at login). */
+  tenant_name?: string;
   /** The default subscription for the runs (Ajustes; a ticket may pick another, P2). */
   subscription?: { id: string; name: string } | null;
   /** Every subscription the session sees, with its tenant (and the tenant's name when az knows it). */
