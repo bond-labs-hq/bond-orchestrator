@@ -399,21 +399,29 @@ export default class BondSettings extends View {
 
   /** `bond-app update` in a space of its own on this computer: bond-app, bond, mods and service. */
   runUpdate() {
+    this.runInSpace("bond-app update", updateCommand(), "Actualizando bond-app: al terminar, el orquestador se reinicia.");
+  }
+
+  /**
+   * A bond-app command in a space of its own on this computer. Ajustes closes first: the space
+   * would open behind the dialog (and `diagnose --issue` asks there before sending anything).
+   */
+  runInSpace(name, argv, message) {
+    const overlay = props()?.overlay;
     try {
-      run("space.new", { name: "bond-app update", machine: "", argv: updateCommand() });
-      notify({ title: "Actualizando bond-app", body: "Mira el espacio «bond-app update»: al terminar, el orquestador se reinicia.", level: "info" });
+      if (overlay) closeOverlay(overlay);
+      run("space.new", { name, machine: "", argv, focus: true });
+      notify({ title: name, body: message, level: "info" });
     } catch (e) {
-      this.error = `Actualizar: ${String(e?.message ?? e)}`;
+      notify({ title: `No se pudo abrir «${name}»`, body: String(e?.message ?? e), level: "error" });
     }
   }
 
   /** «Exportar diagnóstico» / «Abrir issue»: bond-app diagnose in a space of its own (works with the orchestrator down). */
   runDiagnose(issue) {
-    try {
-      run("space.new", { name: issue ? "bond-app issue" : "bond-app diagnose", machine: "", argv: diagnoseCommand(issue) });
-    } catch (e) {
-      this.error = `Diagnóstico: ${String(e?.message ?? e)}`;
-    }
+    this.runInSpace(issue ? "bond-app issue" : "bond-app diagnose", diagnoseCommand(issue), issue
+      ? "Revisa lo que se va a enviar y contesta en ese espacio si abre la issue."
+      : "El zip queda en la carpeta de datos de bond-app; la ruta sale en ese espacio.");
   }
 
   diagnoseBlock() {
