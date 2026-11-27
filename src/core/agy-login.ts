@@ -77,6 +77,11 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
     } catch {
       // Ignore if set-option fails or older tmux
     }
+    // A command that exits at once (an agent missing from the image) leaves its error on the
+    // screen instead of closing the session: the login reads it rather than a blank pane.
+    try {
+      await execFileAsync('tmux', ['set-option', '-t', sessionName, 'remain-on-exit', 'on']);
+    } catch {}
   }
 
   async captureTmuxPane(sessionName: string): Promise<string> {
@@ -134,6 +139,16 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
       return { code: typeof e.code === 'number' ? e.code : 1, stdout: e.stdout ?? '' };
     }
   }
+}
+
+/** The program a login command runs (`env BROWSER=true codex login` → codex). */
+export function loginBinary(command: string): string | null {
+  const words = command.trim().split(/\s+/);
+  let i = 0;
+  if (words[i] === 'env') i++;
+  while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+  const w = words[i] ?? '';
+  return /^[a-z][a-z0-9_-]*$/.test(w) ? w : null;
 }
 
 /** The logins run the agent's CLI in the runner image: it has to be built first. */
@@ -476,6 +491,13 @@ export class AgyLoginManager {
 
     try {
       await this.driver.spawnContainer(containerName, this.runnerImage);
+      // The agent has to be in the image (Ajustes → Agentes picks which go in): say so now,
+      // not after two minutes of an empty screen (issue #7).
+      const bin = loginBinary(this.spec.command);
+      if (bin && this.driver.execInContainer) {
+        const has = await this.driver.execInContainer(containerName, ['sh', '-c', 'command -v "$1" >/dev/null 2>&1 || [ -x "$HOME/.local/bin/$1" ]', 'sh', bin]);
+        if (has.code !== 0) throw new Error(`${bin} no está en la imagen del runner: márcalo en Ajustes → Agentes y reconstruye la imagen (Ajustes → Imagen)`);
+      }
       if (this.spec.prepare) await this.spec.prepare(this.context(containerName));
       await this.driver.startTmuxSession(sessionName, containerName, this.spec.command);
       await this.startPaneWatcher(sessionName, containerName);

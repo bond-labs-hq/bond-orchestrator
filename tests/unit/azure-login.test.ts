@@ -40,6 +40,7 @@ class FakeDriver implements AgyLoginDriver {
   public removed: string[] = [];
   public sessions: Array<{ name: string; container: string; command?: string }> = [];
   public execs: string[][] = [];
+  public missing: string[] = [];
   public files: Record<string, string> = {};
   public pane = '';
   async spawnContainer(name: string): Promise<void> { this.spawned.push(name); }
@@ -49,7 +50,13 @@ class FakeDriver implements AgyLoginDriver {
   async sendTmuxKeys(): Promise<void> {}
   async killTmuxSession(): Promise<void> {}
   async readContainerTokenFile(_c: string, file?: string): Promise<string | null> { return (file && this.files[file]) || null; }
+  public checked: string[] = [];
   async execInContainer(_c: string, argv: string[]): Promise<{ code: number; stdout: string }> {
+    // The login first checks the agent is in the image (issue #7): recorded apart.
+    if (argv[0] === 'sh' && String(argv[2]).startsWith('command -v')) {
+      this.checked.push(argv[4]);
+      return { code: this.missing.includes(argv[4]) ? 1 : 0, stdout: '' };
+    }
     this.execs.push(argv);
     return { code: 0, stdout: '' };
   }

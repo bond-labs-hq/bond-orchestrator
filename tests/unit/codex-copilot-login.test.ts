@@ -54,6 +54,7 @@ class FakeDriver implements AgyLoginDriver {
   public sessions: Array<{ name: string; container: string; command?: string }> = [];
   public keys: Array<{ keys: string; literal?: boolean }> = [];
   public execs: string[][] = [];
+  public missing: string[] = [];
   public execStatus = '302';
   public files: Record<string, string> = {};
   public pane = '';
@@ -64,7 +65,13 @@ class FakeDriver implements AgyLoginDriver {
   async sendTmuxKeys(_s: string, keys: string, literal = false): Promise<void> { this.keys.push({ keys, literal }); }
   async killTmuxSession(): Promise<void> {}
   async readContainerTokenFile(_c: string, file?: string): Promise<string | null> { return (file && this.files[file]) || null; }
+  public checked: string[] = [];
   async execInContainer(_c: string, argv: string[]): Promise<{ code: number; stdout: string }> {
+    // The login first checks the agent is in the image (issue #7): recorded apart.
+    if (argv[0] === 'sh' && String(argv[2]).startsWith('command -v')) {
+      this.checked.push(argv[4]);
+      return { code: this.missing.includes(argv[4]) ? 1 : 0, stdout: '' };
+    }
     this.execs.push(argv);
     return { code: 0, stdout: argv[0] === 'curl' ? this.execStatus : '' };
   }
@@ -250,6 +257,17 @@ describe('codex y copilot: login y runs (plan bond-app-codex-copilot P2)', () =>
     assert.strictEqual(settingsRepo.getCredential('copilot')!.config_json, COPILOT_CONFIG);
     assert.strictEqual(settingsRepo.getSummary('copilot').email, 'octo-cat');
     assert.ok(driver.removed.some((n) => n.startsWith('bond-app-copilot-login-')));
+  });
+
+  it('an agent missing from the image says so at once, not after two minutes of a blank screen (issue #7)', async () => {
+    driver.missing = ['codex'];
+    await request('/api/v1/settings/codex/login/start', 'POST');
+    const st = (await request('/api/v1/settings/codex/login/status')).body;
+    assert.strictEqual(st.status, 'error');
+    assert.match(st.error, /^codex no está en la imagen del runner: márcalo en Ajustes → Agentes y reconstruye/);
+    assert.deepStrictEqual(driver.checked, ['codex']);
+    assert.strictEqual(driver.sessions.length, 0, 'no tmux session for an agent that is not there');
+    assert.ok(driver.removed.some((n) => n.startsWith('bond-app-codex-login-')), 'the login container goes');
   });
 
   it('copilot: código caducado o denegado → error', async () => {
