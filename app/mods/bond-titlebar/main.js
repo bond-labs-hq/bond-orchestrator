@@ -95,6 +95,71 @@ function useTheme(name) {
   }
 }
 
+
+// ---- «Más temas»: terminal color schemes from terminalcolors.com --------------------------
+
+/** The source of «Más temas». Its themes are downloaded when the person picks one, not shipped. */
+export const TERMINALCOLORS = "https://terminalcolors.com";
+
+/** The grid of «Más temas»: [slug, family, variant] (slug = <family>-<variant> on the site). */
+export const THEME_PICKS = [
+  ["catppuccin-mocha", "Catppuccin", "Mocha"], ["catppuccin-latte", "Catppuccin", "Latte"],
+  ["dracula-default", "Dracula", ""], ["gruvbox-dark", "Gruvbox", "Dark"],
+  ["nord-default", "Nord", ""], ["tokyo-night-default", "Tokyo Night", ""],
+  ["rose-pine-default", "Rosé Pine", ""], ["rose-pine-dawn", "Rosé Pine", "Dawn"],
+  ["kanagawa-wave", "Kanagawa", "Wave"], ["solarized-dark", "Solarized", "Dark"],
+  ["solarized-light", "Solarized", "Light"], ["one-dark", "One", "Dark"],
+  ["everforest-dark", "Everforest", "Dark"],
+];
+
+/** A terminalcolors.com theme link (…/themes/<family>/<variant>/) → its slug, or null. */
+export function themeSlugFromUrl(url) {
+  const m = /^https:\/\/(?:www\.)?terminalcolors\.com\/themes\/([a-z0-9-]+)\/([a-z0-9-]+)\/?(?:[?#].*)?$/.exec(String(url ?? "").trim());
+  return m ? `${m[1]}-${m[2]}` : null;
+}
+
+/** Where its Alacritty file is (it has every color a herdr-app theme needs). */
+export function themeDownloadUrl(slug) {
+  return `${TERMINALCOLORS}/downloads/alacritty/${slug}.toml`;
+}
+
+/**
+ * An Alacritty color scheme → a herdr-app theme ({background, foreground, selection, cursor,
+ * ansi[16]}; herdr-app derives the panel colors). Null when a color is missing or malformed.
+ */
+export function themeFromAlacritty(text) {
+  const sections = {};
+  let current = null;
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.replace(/#(?![0-9a-fA-F]{6}\b).*$/, "").trim();
+    const sec = /^\[([a-z.]+)\]$/.exec(line);
+    if (sec) { current = sec[1]; sections[current] = sections[current] ?? {}; continue; }
+    const kv = /^([a-z_]+)\s*=\s*["']?(#[0-9a-fA-F]{6})["']?$/.exec(line);
+    if (kv && current) sections[current][kv[1]] = kv[2].toLowerCase();
+  }
+  const primary = sections["colors.primary"] ?? {};
+  const normal = sections["colors.normal"] ?? {};
+  const bright = sections["colors.bright"] ?? {};
+  const names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+  const ansi = [...names.map((n) => normal[n]), ...names.map((n) => bright[n])];
+  if (!primary.background || !primary.foreground || ansi.some((c) => !c)) return null;
+  return {
+    background: primary.background,
+    foreground: primary.foreground,
+    selection: sections["colors.selection"]?.background ?? ansi[8],
+    cursor: sections["colors.cursor"]?.cursor ?? primary.foreground,
+    ansi,
+  };
+}
+
+/** A light background (its relative luminance), for the Claros / Oscuros filter. */
+export function isLightTheme(th) {
+  const hex = String(th?.background ?? "").replace("#", "");
+  if (hex.length !== 6) return false;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
+}
+
 function own(el) {
   return el
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -119,6 +184,10 @@ export default class BondTitlebar extends View {
     this.view = props()?.view ?? "bar";
     this.handle = cx.focus_handle();
     if (this.view === "menu") return;
+    if (this.view === "themes") {
+      this.initThemes(cx);
+      return;
+    }
     const filter = shared(FILTER_KEY) ?? {};
     const initialSearch = String(filter.text ?? shared("bond.search") ?? "");
     this.search = InputState.new({ value: initialSearch, placeholder: "Buscar ticket o rama…" });
@@ -216,11 +285,142 @@ export default class BondTitlebar extends View {
       .child(head("Tema"))
       .child(item("menu-theme-bond", "bond (claro y oscuro)", bondActive, true, () => { useTheme("bond"); close(); }))
       .children(list.filter((th) => th.name !== "bond-light" && th.name !== "bond-dark").map((th) =>
-        item(`menu-theme-${th.name}`, th.name, active === th.name, true, () => { useTheme(th.name); close(); }, th.light ? "claro" : "oscuro")));
+        item(`menu-theme-${th.name}`, th.name, active === th.name, true, () => { useTheme(th.name); close(); }, th.light ? "claro" : "oscuro")))
+      .child(item("menu-more-themes", "Más temas…", false, true, () => {
+        close();
+        openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 760, height: 0.86, props: { view: "themes", before: active ?? "bond" } });
+      }));
+  }
+
+  // ---- «Más temas» -------------------------------------------------------------------
+
+  initThemes(cx) {
+    this.th = { previews: {}, failed: {}, filter: "all", picked: null, busy: false, error: null, offline: false };
+    this.themeUrl = InputState.new({ placeholder: "https://terminalcolors.com/themes/everforest/dark/" });
+    // The cards show each theme's real colors: its file (~2 KB) is fetched when the dialog opens.
+    for (const [slug] of THEME_PICKS) {
+      cx.spawn(async (cx) => {
+        try {
+          const preview = await this.fetchTheme(slug);
+          this.th.previews[slug] = preview;
+        } catch {
+          this.th.failed[slug] = true;
+          if (Object.keys(this.th.failed).length === THEME_PICKS.length) this.th.offline = true;
+        }
+        cx.notify();
+      });
+    }
+  }
+
+  async fetchTheme(slug) {
+    if (!/^[a-z0-9-]{1,80}$/.test(slug)) throw new Error("tema no válido");
+    const res = await fetch(themeDownloadUrl(slug));
+    if (!res.ok) throw new Error(`terminalcolors.com respondió ${res.status}`);
+    const theme = themeFromAlacritty(await res.text());
+    if (!theme) throw new Error("ese tema no trae todos los colores");
+    return theme;
+  }
+
+  /** Save the theme in herdr-app's themes/ (replacing an earlier import) and show it now. */
+  pickTheme(slug, cx) {
+    const th = this.th;
+    if (th.busy) return;
+    th.busy = true;
+    th.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const theme = th.previews[slug] ?? (await this.fetchTheme(slug));
+        th.previews[slug] = theme;
+        const path = `${appHome()}/themes/${slug}.json`;
+        const before = await readTextFile(path).catch(() => null);
+        await writeTextFile(path, JSON.stringify(theme, null, 2) + "\n", before ?? null);
+        useTheme(slug);
+        th.picked = slug;
+      } catch (e) {
+        th.error = `No se pudo usar ${slug}: ${String(e?.message ?? e)}`;
+      }
+      th.busy = false;
+      cx.notify();
+    });
+  }
+
+  importThemeUrl(cx) {
+    const slug = themeSlugFromUrl(this.themeUrl.value());
+    if (!slug) {
+      this.th.error = "Pega el enlace de un tema de terminalcolors.com: https://terminalcolors.com/themes/<tema>/<variante>/";
+      cx.notify();
+      return;
+    }
+    this.pickTheme(slug, cx);
+  }
+
+  /** «Cancelar»: the theme from before the dialog; «Usar» keeps the picked one. */
+  closeThemes(keep) {
+    const p = props() ?? {};
+    if (!keep && this.th?.picked) useTheme(p.before ?? "bond");
+    closeOverlay(p.overlay);
+  }
+
+  renderThemes() {
+    const t = theme();
+    const th = this.th;
+    const picks = THEME_PICKS.filter(([slug]) => {
+      if (th.filter === "all") return true;
+      const pv = th.previews[slug];
+      return pv ? (th.filter === "light") === isLightTheme(pv) : true;
+    });
+    const chip = (id, label, on, action) => h_flex().id(id).h(24).px(10).items_center().rounded(UI.radius).border_1()
+      .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface).text_size(UI.text.small)
+      .text_color(on ? t.foreground : t.muted).cursor_pointer().hover((st) => st.bg(t.hover))
+      .on_click((_e, cx) => { action(); cx.notify(); }).child(label);
+    const card = ([slug, family, variant]) => {
+      const pv = th.previews[slug];
+      const on = th.picked === slug;
+      return h_flex().flex_col().id(`theme-${slug}`).w(170).gap(6).p(6).rounded(UI.radius).border_1()
+        .border_color(on ? t.accent : t.border).bg(t.surface).cursor_pointer().hover((st) => st.border_color(t.accent))
+        .on_click((_e, cx) => this.pickTheme(slug, cx))
+        .child(h_flex().flex_col().h(64).p(8).gap(6).rounded(UI.radius).bg(pv?.background ?? t.raised)
+          .child(div().text_size(UI.text.small).font_family("JetBrains Mono").text_color(pv?.foreground ?? t.dim)
+            .child(pv ? "$ bond team" : th.failed[slug] ? "sin conexión" : "cargando…"))
+          .when(Boolean(pv), (el) => el.child(h_flex().gap(2).children(pv.ansi.slice(0, 8).map((c, i) => div().id(`sw-${slug}-${i}`).w(14).h(10).rounded(2).bg(c))))))
+        .child(h_flex().gap(4).items_center()
+          .child(div().flex_1().text_size(UI.text.small).font_semibold().text_color(t.foreground).truncate()
+            .child(variant ? `${family} ${variant}` : family))
+          .when(Boolean(pv) && isLightTheme(pv), (el) => el.child(div().text_size(UI.text.tiny).text_color(t.dim).child("☀")))
+          .when(on, (el) => el.child(div().text_size(UI.text.tiny).text_color(t.accent).child("✓"))));
+    };
+    const button = (id, text, primary, action) => h_flex().id(id).h(28).px(14).items_center().rounded(UI.radius)
+      .text_size(UI.text.small).font_semibold().border_1()
+      .border_color(primary ? t.solid : t.border).bg(primary ? t.solid : t.surface).text_color(primary ? t.solid_foreground : t.foreground)
+      .cursor_pointer().hover((st) => st.opacity(0.85)).on_click((_e, cx) => action(cx)).child(text);
+    return h_flex().flex_col().id("bond-themes").track_focus(this.handle)
+      .on_key_down((e, cx) => { if (e.key === "escape") { this.closeThemes(false); cx.stop_propagation(); } })
+      .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans).overflow_y_scrollbar()
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(UI.text.title ?? 16).font_semibold().child("Más temas"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
+      .child(div().text_size(UI.text.small).text_color(t.dim)
+        .child("De terminalcolors.com: se descargan cuando los eliges y quedan en tus temas de herdr-app. Al pulsar uno lo ves en la ventana; «Usar» lo deja puesto, «Cancelar» vuelve al de antes."))
+      .when(th.offline, (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child("No se pudo conectar con terminalcolors.com: revisa la red.")))
+      .child(h_flex().gap(6)
+        .child(chip("themes-all", "Todos", th.filter === "all", () => { th.filter = "all"; }))
+        .child(chip("themes-dark", "Oscuros", th.filter === "dark", () => { th.filter = "dark"; }))
+        .child(chip("themes-light", "Claros", th.filter === "light", () => { th.filter = "light"; })))
+      .child(h_flex().flex_wrap().gap(8).children(picks.map(card)))
+      .child(div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child("¿Otro? Pega su enlace de terminalcolors.com"))
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().child(Input.new(this.themeUrl).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+        .child(button("themes-import", th.busy ? "Importando…" : "Importar", false, (cx) => this.importThemeUrl(cx))))
+      .when(Boolean(th.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(th.error)))
+      .child(h_flex().pt(6).gap(8).justify_end()
+        .child(button("themes-cancel", "Cancelar", false, () => this.closeThemes(false)))
+        .child(button("themes-use", "Usar", true, () => this.closeThemes(true))));
   }
 
   render() {
     if (this.view === "menu") return this.renderMenu();
+    if (this.view === "themes") return this.renderThemes();
     const t = theme();
     const w = win() ?? { platform: null, buttons: false, maximized: false, active: true };
     const mac = w.platform === "macos";

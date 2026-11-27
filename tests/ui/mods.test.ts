@@ -381,6 +381,9 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
       // «Hay versión nueva»: bond-app and bond newer on npm, in the status bar.
       // The title bar's «⋯» menu (P1 of «hub, catálogo y tema desde la UI»).
       ['bond-titlebar', { view: 'menu', overlay: 'o1' }, 'titlebar-menu', []],
+      // «Más temas» with two previews loaded (no network in tests).
+      ['bond-titlebar', { view: 'themes', overlay: 'o1', before: 'bond' }, 'titlebar-themes', [
+        ['    for (const [slug] of THEME_PICKS) {', `    this.th.previews = { 'catppuccin-mocha': { background: '#1e1e2e', foreground: '#cdd6f4', selection: '#353748', cursor: '#f5e0dc', ansi: Array(16).fill('#f38ba8') }, 'solarized-light': { background: '#fdf6e3', foreground: '#657b83', selection: '#eee8d5', cursor: '#657b83', ansi: Array(16).fill('#268bd2') } };\n    for (const [slug] of []) {`]]],
       ['bond-status', {}, 'status-update',
         [['this.state = { api: null, github: null, runs: null };', `this.state = ${JSON.stringify({ api: { ok: true }, github: { configured: true, login: 'octo-cat' }, runs, updates: { available: true, bond_app: { installed: '0.3.0', latest: '0.3.1', update: true }, bond: { installed: '1.17.0', latest: '1.17.1', update: true } } })}; return;`]]],
       ['bond-settings', { section: 'advanced' }, 'advanced-versions',
@@ -1459,6 +1462,24 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.strictEqual(activeTheme(list, { background: '#008080', foreground: '#000', accent: '#000080' }), 'win98');
     assert.strictEqual(activeTheme(list, { background: '#fff', foreground: '#000', accent: '#f00' }), null);
     assert.match(barSrc, /run\("app\.theme", \{ name: "bond-light" \}\);\s*run\("app\.theme", \{ name: "bond-dark" \}\)/, '«bond» restores both halves');
+    // «Más temas» (terminalcolors.com): its Alacritty file becomes a herdr-app theme.
+    const toml = ['[colors.primary]', 'foreground = "#CDD6F4"', 'background = "#1e1e2e"', '', '[colors.cursor]', 'text = "#11111b"', 'cursor = "#f5e0dc"',
+      '[colors.selection]', 'text = "#cdd6f4"', 'background = "#353748"',
+      '[colors.normal]', ...['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'].map((n, i) => `${n} = "#00000${i}"`),
+      '[colors.bright]', ...['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'].map((n, i) => `${n} = "#11111${i}"`)].join('\n');
+    const themeFromAlacritty = load('themeFromAlacritty') as (t: string) => any;
+    const parsed = themeFromAlacritty(toml);
+    assert.deepStrictEqual([parsed.background, parsed.foreground, parsed.selection, parsed.cursor], ['#1e1e2e', '#cdd6f4', '#353748', '#f5e0dc']);
+    assert.strictEqual(parsed.ansi.length, 16);
+    assert.deepStrictEqual([parsed.ansi[0], parsed.ansi[8], parsed.ansi[15]], ['#000000', '#111110', '#111117']);
+    assert.strictEqual(themeFromAlacritty('[colors.primary]\nbackground = "#000000"'), null, 'missing colors: no theme');
+    const themeSlugFromUrl = load('themeSlugFromUrl') as (u: string) => string | null;
+    assert.strictEqual(themeSlugFromUrl('https://terminalcolors.com/themes/catppuccin/mocha/'), 'catppuccin-mocha');
+    assert.strictEqual(themeSlugFromUrl('https://terminalcolors.com/themes/tokyo-night/default'), 'tokyo-night-default');
+    for (const bad of ['https://evil.com/themes/a/b/', 'https://terminalcolors.com/themes/../x/', 'http://terminalcolors.com/themes/a/b/', 'catppuccin']) assert.strictEqual(themeSlugFromUrl(bad), null, bad);
+    const isLightTheme = load('isLightTheme') as (t: unknown) => boolean;
+    assert.deepStrictEqual([isLightTheme({ background: '#eff1f5' }), isLightTheme({ background: '#1e1e2e' })], [true, false]);
+    assert.match(barSrc, /`\$\{TERMINALCOLORS\}\/downloads\/alacritty\/\$\{slug\}\.toml`/);
     // The board and the session get the room (Ajustes is a modal dialog, plan bond-app-ajustes-imagen P1).
     const find = (n: Record<string, unknown>, id: string): Record<string, unknown> | null => {
       if (n.id === id) return n;
