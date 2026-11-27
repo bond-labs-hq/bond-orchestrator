@@ -88,6 +88,8 @@ export interface SetupOptions {
 export interface SetupDeps {
   fetch?: FetchLike;
   runCommand?: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
+  /** Where the installed bond comes from (npm, Homebrew, its own binary); tests fake it. */
+  bondOrigin?: (runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>, platform: NodeJS.Platform) => Promise<BondOrigin>;
   homeDir?: string;
   dataDir?: string;
   herdrAppHome?: string;
@@ -757,13 +759,16 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     steps.push({ id: 'bond', ok: true, skipped: true, detail });
     bondVersion = targetBondVersion;
   } else {
-    const npmRes = await runCommand(
-      'npm',
-      ['install', '-g', `@jmanuelcorral/bond@${targetBondVersion}`, NPM_PUBLIC_REGISTRY_ARG],
-      180_000
-    );
+    // An old bond from Homebrew or its own binary is upgraded that way: npm would hit EEXIST.
+    const origin = bondRes.ok ? await (deps.bondOrigin ?? detectBondOrigin)(runCommand, platform) : { kind: 'none' as const, path: null };
+    const [bin, binArgs]: [string, string[]] = origin.kind === 'brew'
+      ? ['brew', ['upgrade', BOND_BREW_FORMULA]]
+      : origin.kind === 'binary'
+        ? ['bond', ['update']]
+        : ['npm', ['install', '-g', `@jmanuelcorral/bond@${targetBondVersion}`, NPM_PUBLIC_REGISTRY_ARG]];
+    const npmRes = await runCommand(bin, binArgs, 180_000);
     if (!npmRes.ok) {
-      const fix = `npm install -g @jmanuelcorral/bond@${targetBondVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
+      const fix = `${bin} ${binArgs.join(' ')}`;
       logStep('✗', 'bond CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
       steps.push({ id: 'bond', ok: false, detail: 'npm install failed' });
       return { ok: false, dryRun, steps, record: null };
@@ -1099,29 +1104,34 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
 
   log(`bond-app update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
-  // 1. Update @jmanuelcorral/bond via npm (public registry). bond goes first: up to 1.16.8 it
-  //    shipped its own `bond-app` bin, and npm would refuse to install bond-app over it (EEXIST).
+  // 1. Update bond the way it was installed, first: up to 1.16.8 it shipped its own `bond-app`
+  //    bin, and npm would refuse to install bond-app over it (EEXIST). A bond from Homebrew
+  //    (jmanuelcorral/tap/bond) or bond's own binary is not npm's: `npm install -g` hits EEXIST
+  //    on its file. A failure here warns and goes on: bond-app still gets updated.
+  const bondOrigin = await (deps.bondOrigin ?? detectBondOrigin)(runCommand, platform);
+  const bondUpdate: [string, string[]] = bondOrigin.kind === 'brew'
+    ? ['brew', ['upgrade', BOND_BREW_FORMULA]]
+    : bondOrigin.kind === 'binary'
+      ? ['bond', ['update']]
+      : ['npm', ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG]];
+  const via = bondOrigin.kind === 'brew' ? 'Homebrew' : bondOrigin.kind === 'binary' ? `its own binary (${bondOrigin.path})` : 'npm';
   if (dryRun) {
-    const detail = `would run: npm install -g @jmanuelcorral/bond@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
+    const detail = `would run: ${bondUpdate[0]} ${bondUpdate[1].join(' ')} (bond from ${via})`;
     logStep('✓', 'bond CLI', detail);
     steps.push({ id: 'bond', ok: true, skipped: true, detail });
   } else {
-    const npmRes = await runCommand(
-      'npm',
-      ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
-      180_000
-    );
-    if (!npmRes.ok) {
-      const fix = `npm install -g @jmanuelcorral/bond@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
-      logStep('✗', 'bond CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
-      steps.push({ id: 'bond', ok: false, detail: 'npm install failed' });
-      return { ok: false, dryRun, steps, imageOutdated: false };
+    const res = await runCommand(bondUpdate[0], bondUpdate[1], 180_000);
+    if (!res.ok) {
+      const fix = `${bondUpdate[0]} ${bondUpdate[1].join(' ')}`;
+      logStep('!', 'bond CLI', `not updated (bond from ${via}): ${(res.stderr.trim() || res.error || 'failed').split('\n').slice(-3).join(' ')}`, fix);
+      steps.push({ id: 'bond', ok: true, skipped: true, detail: `not updated (${via})` });
+    } else {
+      const verRes = await runCommand('bond', ['--version'], 10_000);
+      const ver = verRes.ok ? extractSemver(verRes.stdout) : null;
+      const detail = `${ver ? `updated to ${ver}` : 'updated'} (${via})`;
+      logStep('✓', 'bond CLI', detail);
+      steps.push({ id: 'bond', ok: true, detail });
     }
-    const verRes = await runCommand('bond', ['--version'], 10_000);
-    const ver = verRes.ok ? extractSemver(verRes.stdout) : null;
-    const detail = ver ? `updated to ${ver}` : 'updated';
-    logStep('✓', 'bond CLI', detail);
-    steps.push({ id: 'bond', ok: true, detail });
   }
 
   // 2. Update @jmanuelcorral/bond-app via npm (public registry)
@@ -1401,4 +1411,49 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
 
   log('  Note: herdr-app, hc and bond were not uninstalled (they may be used by other projects).');
   return { ok: allOk, dryRun, purged, steps };
+}
+
+/** The Homebrew formula of bond (the jmanuelcorral tap). */
+export const BOND_BREW_FORMULA = 'jmanuelcorral/tap/bond';
+
+export interface BondOrigin {
+  kind: 'npm' | 'brew' | 'binary' | 'none';
+  path: string | null;
+}
+
+/**
+ * Where the `bond` on PATH comes from, by its real path: Homebrew's Cellar, npm's global
+ * node_modules, or bond's own binary (install.sh); none when there is no bond.
+ */
+export async function detectBondOrigin(
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
+  platform: NodeJS.Platform
+): Promise<BondOrigin> {
+  const exe = platform === 'win32' ? ['bond.cmd', 'bond.exe', 'bond'] : ['bond'];
+  let found: string | null = null;
+  for (const dir of String(process.env.PATH ?? '').split(path.delimiter)) {
+    for (const name of exe) {
+      const p = path.join(dir, name);
+      if (dir && fs.existsSync(p)) {
+        found = p;
+        break;
+      }
+    }
+    if (found) break;
+  }
+  if (!found) return { kind: 'none', path: null };
+  let real = found;
+  try {
+    real = fs.realpathSync(found);
+  } catch {}
+  return { kind: classifyBondPath(real, (await runCommand('npm', ['root', '-g'], 15_000)).stdout.trim()), path: real };
+}
+
+/** brew when it lives in a Homebrew Cellar, npm when under npm's global root (or an npm package), else binary. */
+export function classifyBondPath(real: string, npmRoot: string): BondOrigin['kind'] {
+  const r = real.replace(/\\/g, '/');
+  if (/\/Cellar\/bond\//.test(r) || /\/homebrew\/Cellar\//i.test(r)) return 'brew';
+  const root = npmRoot.replace(/\\/g, '/');
+  if ((root && r.startsWith(`${root}/`)) || /\/node_modules\/@jmanuelcorral\/bond\//.test(r)) return 'npm';
+  return 'binary';
 }

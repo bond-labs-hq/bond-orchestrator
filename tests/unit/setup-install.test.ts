@@ -508,6 +508,7 @@ describe('bond-app setup (P2)', () => {
             appInstalled = true;
             return { home: opts.home, mods: ['bond-board'], layout: path.join(opts.home, 'layouts', 'bond.json'), versions: { herdrApp: '0.1.18', hc: '0.1.22' }, checked: [], themes: ['bond-dark.json'], launcher: null };
           },
+          bondOrigin: async () => ({ kind: 'npm', path: '/usr/lib/node_modules/@jmanuelcorral/bond/bin/bond.mjs' }),
           // The runner's own XDG_CONFIG_HOME (GitHub Actions sets it) must not leak in.
           serviceDeps: { xdgConfigHome: path.join(homeDir, '.config') },
           doctorDeps: {
@@ -536,6 +537,49 @@ describe('bond-app setup (P2)', () => {
     }
   });
 
+  it('update upgrades a Homebrew bond with brew, and a bond it cannot update does not stop bond-app', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-brew-'));
+    try {
+      for (const [origin, brewOk] of [['brew', true], ['brew', false]] as const) {
+        const calls: string[] = [];
+        const logs: string[] = [];
+        const res = await runUpdate({
+          dataDir: path.join(homeDir, '.bond-app'),
+          home: path.join(homeDir, '.config', 'herdr-app'),
+          deps: {
+            homeDir,
+            platform: 'darwin',
+            log: (l) => logs.push(l),
+            bondOrigin: async () => ({ kind: origin, path: '/opt/homebrew/Cellar/bond/1.16.9/bin/bond' }),
+            runCommand: async (cmd, args) => {
+              calls.push(`${cmd} ${args.join(' ')}`);
+              if (cmd === 'brew') return brewOk ? okCmd('') : failCmd('Error: jmanuelcorral/tap/bond not installed');
+              if (cmd === 'bond') return okCmd('bond 1.17.0');
+              return okCmd('');
+            },
+            installApp: (opts) => ({ home: opts.home, mods: [], layout: '', versions: { herdrApp: '0.1.18', hc: '0.1.22' }, checked: [], themes: [], launcher: null }),
+            doctorDeps: { checkHealth: async () => ({ ok: false }) },
+          },
+        });
+        assert.ok(calls.includes('brew upgrade jmanuelcorral/tap/bond'), calls.join('\n'));
+        assert.ok(!calls.some((c) => c.startsWith('npm install -g @jmanuelcorral/bond@')), 'never npm over a Homebrew bond (EEXIST)');
+        assert.ok(calls.some((c) => c.startsWith('npm install -g @jmanuelcorral/bond-app@latest')), 'bond-app is updated either way');
+        assert.strictEqual(res.ok, true);
+        if (!brewOk) assert.ok(logs.some((l) => l.includes('! bond CLI: not updated (bond from Homebrew)')), logs.join('\n'));
+      }
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tells where bond comes from by its real path', async () => {
+    const { classifyBondPath } = await import('../../src/core/setup-install.ts');
+    assert.strictEqual(classifyBondPath('/opt/homebrew/Cellar/bond/1.17.0/bin/bond', '/opt/homebrew/lib/node_modules'), 'brew');
+    assert.strictEqual(classifyBondPath('/opt/homebrew/lib/node_modules/@jmanuelcorral/bond/bin/bond.mjs', '/opt/homebrew/lib/node_modules'), 'npm');
+    assert.strictEqual(classifyBondPath('/home/a/.local/lib/node_modules/@jmanuelcorral/bond/bin/bond.mjs', ''), 'npm');
+    assert.strictEqual(classifyBondPath('/home/a/.local/bin/bond', '/usr/lib/node_modules'), 'binary');
+  });
+
   it('update --dry-run makes no changes', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-dry-'));
     try {
@@ -557,6 +601,7 @@ describe('bond-app setup (P2)', () => {
             ranInstall = true;
             throw new Error('should not install in dry-run');
           },
+          bondOrigin: async () => ({ kind: 'npm', path: null }),
           doctorDeps: { checkHealth: async () => ({ ok: false }) },
         },
       });
