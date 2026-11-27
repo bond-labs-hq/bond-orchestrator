@@ -68,6 +68,9 @@ import {
 } from '../types.ts';
 import type { AppConfig } from '../config.ts';
 
+/** Gaps that are the hub agent's opinion, which a person may overrule («Seguir sin ellos»). */
+const HUB_OPINION_GAPS = new Set(['missing_repo', 'agent_not_ready']);
+
 export class NotFoundError extends Error {
   constructor(message: string) {
     super(message);
@@ -3674,7 +3677,42 @@ export class Orchestrator {
       this.setState(runId, 'analyzing', 'blocked', 'hub_incomplete');
       return current();
     }
-    // The hub covers the story: the team, one agent per repo, on the ticket's branch.
+    return this.launchHubTeam(runId, analysis);
+  }
+
+  /**
+   * «Seguir sin ellos»: the person reads the hub analysis and starts the team anyway. Only
+   * when every gap is the hub agent's opinion (a repo it thinks is missing, or "not ready");
+   * a fixed check (a repo not mounted, a base missing…) still has to be fixed first.
+   */
+  async proceedHub(runId: string): Promise<Run> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    if (run.state !== 'blocked' || run.failure_reason !== 'hub_incomplete' || !run.hub_analysis) {
+      throw new ValidationError('Solo se sigue adelante con un run bloqueado por un hub incompleto');
+    }
+    if (this.analyses.has(runId) || this.approving.has(runId)) throw new ValidationError('El hub ya se está analizando');
+    const fixed = run.hub_analysis.gaps.filter((g) => !HUB_OPINION_GAPS.has(g.kind));
+    if (fixed.length > 0) {
+      throw new ValidationError(`El hub tiene problemas que hay que arreglar antes: ${fixed.map((g) => g.message).join('; ').slice(0, 300)}`);
+    }
+    this.approving.add(runId);
+    try {
+      if (!this.setState(runId, 'blocked', 'analyzing', null)) {
+        throw new ValidationError('El run cambió de estado mientras se seguía adelante');
+      }
+      this.agentEvent(run, 'hub.proceed', { gaps: run.hub_analysis.gaps.map((g) => g.id) });
+      return await this.launchHubTeam(runId, run.hub_analysis);
+    } finally {
+      this.approving.delete(runId);
+    }
+  }
+
+  /** The hub covers the story (or the person said to go on): the team, one agent per repo, on the ticket's branch. */
+  private async launchHubTeam(runId: string, analysis: HubAnalysis): Promise<Run> {
+    const current = () => this.runRepo.get(runId)!;
+    const stillAnalyzing = () => this.runRepo.get(runId)?.state === 'analyzing';
+    const run = current();
     const ticket = this.ticketRepo.get(run.ticket_id)!;
     const teamAgentsList = analysis.repos.map((r) => teamAgentFor(ticket, r.name));
     const missingLogin = teamAgentsList.find((a) => LOGIN_REQUIRED[a] && !this.settingsRepo.getCredential(a));

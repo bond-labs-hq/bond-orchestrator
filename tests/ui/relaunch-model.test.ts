@@ -72,3 +72,22 @@ describe('the run’s loop strip (LOOP P3)', () => {
     assert.strictEqual(m.loopActionPath('run 1', 'start'), '/runs/run%201/loop/start');
   });
 });
+
+describe('the hub analysis as warnings (panel line + dialog)', () => {
+  it('nothing when ready and clean; gaps block while the run waits on them, else they are notices', async () => {
+    const m: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
+    const a = (o: Record<string, unknown>) => ({ status: 'gaps', gaps: [], warnings: [], agent_summary: 'resumen', checked_at: 'ayer', ...o });
+    const gap = { id: 'g1', kind: 'missing_repo', repo: 'config-back', message: 'falta config-back', fix: null };
+    assert.strictEqual(m.analysisWarnings({ state: 'running', hub_analysis: a({ status: 'ready' }) }, null), null);
+    assert.strictEqual(m.analysisWarnings({ state: 'running' }, null), null);
+    const blocked = m.analysisWarnings({ state: 'blocked', hub_analysis: a({ gaps: [gap] }) }, null);
+    assert.strictEqual(blocked.blocking, true);
+    assert.strictEqual(blocked.label, 'Análisis del hub · 1 hueco');
+    const went = m.analysisWarnings({ state: 'running', hub_analysis: a({ gaps: [gap], warnings: ['w1', 'w2'] }) }, null);
+    assert.strictEqual(went.blocking, false);
+    assert.strictEqual(went.label, 'Análisis del hub · 1 hueco (seguido sin ellos) · 2 avisos');
+    assert.deepStrictEqual(went.gaps, [{ id: 'g1', repo: 'config-back', message: 'falta config-back', fixable: false }]);
+    assert.strictEqual(went.summary, 'resumen');
+    assert.strictEqual(m.analysisWarnings({ state: 'running', hub_analysis: a({ status: 'ready', warnings: ['w'] }) }, null).label, 'Análisis del hub · 1 aviso');
+  });
+});

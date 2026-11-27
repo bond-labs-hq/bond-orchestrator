@@ -121,12 +121,16 @@ export function hubPushDestinations(ticket, run) {
 }
 
 /** P5: the hub analysis for the card: status, gaps (with their fix) and notes. */
+const HUB_OPINION_GAPS = new Set(["missing_repo", "agent_not_ready"]);
+
 export function analysisInfo(run) {
   const a = run?.hub_analysis;
   if (!a || !Array.isArray(a.gaps)) return null;
   return {
     status: a.status,
-    gaps: a.gaps.map((g) => ({ id: g.id, message: g.message, fixable: Boolean(g.fix) })),
+    gaps: a.gaps.map((g) => ({ id: g.id, kind: g.kind ?? null, message: g.message, fixable: Boolean(g.fix) })),
+    // «Seguir sin ellos»: every gap is the hub agent's opinion, which a person may overrule.
+    opinionOnly: a.gaps.length > 0 && a.gaps.every((g) => HUB_OPINION_GAPS.has(g.kind)),
     fixable: a.gaps.filter((g) => g.fix).length,
     warnings: Array.isArray(a.warnings) ? a.warnings : [],
     summary: a.agent_summary ?? null,
@@ -261,6 +265,7 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       canFinish: Boolean(run && (run.state === "running" || run.state === "waiting")),
       hubBlocked,
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
+      canProceed: hubBlocked && Boolean(analysis?.opinionOnly),
       prUrl: run?.pr_url ?? null,
       prNumber: run?.pr_number ?? null,
     };
@@ -377,6 +382,11 @@ export async function nudgeRun(api, runId, message) {
 /** P7: mark a running or waiting run as finished (keeping container and session alive). */
 export async function finishRun(api, runId) {
   return api(`/runs/${encodeURIComponent(runId)}/finish`, { method: "POST", body: {} });
+}
+
+/** «Seguir sin ellos»: start the hub team despite the hub agent's gaps. */
+export async function proceedHub(api, runId) {
+  return api(`/runs/${encodeURIComponent(runId)}/hub/proceed`, { method: "POST", body: {} });
 }
 
 /** P5 «Aprobar arreglos»: apply the analysis' fixes in the hub and analyse again. */

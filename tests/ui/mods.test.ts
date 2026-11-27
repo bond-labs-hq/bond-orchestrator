@@ -576,6 +576,8 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         ['this.tickets = [];', `this.tickets = ${JSON.stringify([{ id: 't-hub', title: 'Hub', mode: 'hub', loop: { enabled: true, max_iterations: 10 } }])};`],
         ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "run-hub";'],
         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
+      // The hub analysis dialog (gaps the run went on without, and warnings).
+      ['bond-agents', { view: 'analysis', title: 'Hub', warn: { blocking: false, count: 3, label: 'x', gaps: [{ id: 'g1', repo: 'r', message: 'falta r', fixable: false }], warnings: ['w1', 'w2'], summary: 'resumen', checkedAt: 'ayer' } }, 'analysis', []],
       // Issue #3: the right-click menu and the «Relanzar con resumen» dialog (options loaded).
       ['bond-agents', { view: 'agent-menu', runId: 'run-1', name: 'gru' }, 'agent-menu', []],
       ['bond-agents', { view: 'relaunch', runId: 'run-1', name: 'gru' }, 'relaunch-loading', []],

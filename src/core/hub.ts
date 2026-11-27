@@ -268,7 +268,7 @@ export function analysisPrompt(ticket: Ticket, hub: HubToml, instructions?: stri
     'Di qué repos nombra o necesita la historia y no están en el hub. No inventes repos: solo los que la historia o los docs nombran.',
     'Pon "ready": false sin repos que falten solo si sin otra cosa del hub la historia NO se puede hacer (di cuál en "summary"). Que falten un plan, docs o secciones de AGENTS.md por rellenar no impide empezar: eso es "ready": true.',
     'Termina con UNA línea que sea solo un objeto JSON, sin nada más en esa línea:',
-    '{"ready": true|false, "missing": [{"name": "<repo>", "url": "https://github.com/<owner>/<repo>.git o null", "why": "<motivo corto>"}], "summary": "<una frase>"}',
+    '{"ready": true|false, "missing": [{"name": "<repo>", "url": "<url git del repo: https://github.com/<owner>/<repo>.git o https://dev.azure.com/<org>/<proyecto>/_git/<repo>> o null", "why": "<motivo corto>"}], "summary": "<una frase>"}',
   ].join('\n');
 }
 
@@ -364,7 +364,7 @@ export function agentGaps(answer: AgentAnswer, hub: HubToml, startId: number): H
   const urls = new Set(hub.repos.map((r) => (r.url ?? '').toLowerCase().replace(/\.git$/, '')));
   let n = startId;
   for (const m of answer.missing) {
-    let url = m.url && validateGitHubUrl(m.url) ? m.url : null;
+    let url = m.url && validateRepoUrl(m.url) ? m.url : null;
     let name = m.name;
     if (url) {
       try {
@@ -381,7 +381,7 @@ export function agentGaps(answer: AgentAnswer, hub: HubToml, startId: number): H
       repo: name,
       message: url
         ? `La historia necesita '${name}' y no está en el hub (${m.why || 'sin motivo'}). Propuesta: bond hub add ${url}`
-        : `La historia necesita '${name}' y no está en el hub (${m.why || 'sin motivo'}); falta su url de GitHub`,
+        : `La historia necesita '${name}' y no está en el hub (${m.why || 'sin motivo'}); falta su url`,
       fix: url ? { action: 'hub_add', name, url, base_branch: 'main' } : null,
     });
   }

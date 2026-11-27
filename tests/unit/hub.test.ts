@@ -161,6 +161,14 @@ describe('P5 hub analysis (fixed checks and the hub agent)', () => {
       ['g8', 'evil', null],
     ]);
   });
+
+  it('an Azure Repos url the agent names is a `bond hub add` fix too', () => {
+    const url = 'https://dev.azure.com/acme/NAVIS/_git/config-back';
+    const gaps = agentGaps({ ready: false, missing: [{ name: 'config-back', url, why: 'w' }], summary: '' }, hub, 0);
+    assert.deepStrictEqual(gaps.map((g) => [g.repo, g.fix]), [['config-back', { action: 'hub_add', name: 'config-back', url, base_branch: 'main' }]]);
+    const noUrl = agentGaps({ ready: false, missing: [{ name: 'x', url: null, why: 'w' }], summary: '' }, hub, 0);
+    assert.doesNotMatch(noUrl[0].message, /GitHub/);
+  });
 });
 
 describe('P5 ticket layout and migration', () => {
@@ -258,6 +266,29 @@ describe('P5 run states and the orchestrator guards', () => {
     assert.deepStrictEqual(o.runRepo.get(run.id)!.hub_analysis, analysis, 'the analysis is stored on the run');
     await assert.rejects(o.approveHubFixes(run.id), /no propone arreglos/);
     assert.strictEqual(o.runRepo.get(run.id)!.state, 'blocked', 'nothing changed');
+  });
+
+  it('«Seguir sin ellos» starts the team only when every gap is the hub agent\'s opinion', async () => {
+    const o = orchestrator();
+    const t = o.ticketRepo.create({ title: 'h', hub_url: 'https://github.com/o/hub.git' });
+    const run = o.createRun(t.id);
+    await assert.rejects(o.proceedHub(run.id), /bloqueado por un hub incompleto/);
+    const base = { status: 'gaps' as const, hub: 'h', created: false, repos: [], warnings: [], agent_summary: 'solo contexto', checked_at: 'x' };
+    const fixedGap = { ...base, gaps: [{ id: 'g1', kind: 'unsupported_url' as const, repo: 'c', message: 'url rara', fix: null }] };
+    o.runRepo.update(run.id, { state: 'blocked', failure_reason: 'hub_incomplete', hub_analysis: fixedGap });
+    await assert.rejects(o.proceedHub(run.id), /arreglar antes: url rara/);
+    assert.strictEqual(o.runRepo.get(run.id)!.state, 'blocked', 'nothing changed');
+
+    const opinion = { ...base, gaps: [{ id: 'g1', kind: 'missing_repo' as const, repo: 'ctx', message: 'falta ctx', fix: null }] };
+    o.runRepo.update(run.id, { hub_analysis: opinion });
+    const launched: unknown[] = [];
+    (o as unknown as Record<string, unknown>).launchHubTeam = async (id: string, a: unknown) => {
+      launched.push(a);
+      return o.runRepo.update(id, { state: 'running', failure_reason: null })!;
+    };
+    const after = await o.proceedHub(run.id);
+    assert.strictEqual(after.state, 'running');
+    assert.deepStrictEqual(launched, [opinion], 'the team starts with the stored analysis');
   });
 
   it('a hub run without its analysis blocks the delivery instead of pushing anything', async () => {

@@ -604,6 +604,26 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // «Seguir sin ellos»: start the hub team despite the hub agent's gaps.
+      const runProceedMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/hub\/proceed$/);
+      if (runProceedMatch && method === 'POST') {
+        const runId = runProceedMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        try {
+          sendJson(200, await orchestrator.proceedHub(runId));
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       // P5 «Aprobar arreglos»: apply the fixes of the hub analysis and analyse again.
       const runApproveMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/hub\/approve$/);
       if (runApproveMatch && method === 'POST') {

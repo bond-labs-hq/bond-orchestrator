@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, analysisWarnings, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -26,7 +26,7 @@ export default class BondAgents extends View {
     const p = props() ?? {};
     this.view = p.view ?? "panel";
     this.handle = cx.focus_handle();
-    if (this.view === "agent-menu") return;
+    if (this.view === "agent-menu" || this.view === "analysis") return;
     if (this.view === "relaunch") {
       this.initRelaunch(p, cx);
       return;
@@ -350,6 +350,7 @@ export default class BondAgents extends View {
     const att = attentionOf(shown, s.state === "waiting" ? s.run?.failure_reason : null);
     const stuck = s.state === "waiting" && s.run ? stuckAgentOf(s.run.failure_reason) : null;
     const loop = loopStripOf(s.run, s.ticket);
+    const warn = analysisWarnings(s.run, s.ticket);
     const panels = Boolean(s.run && this.isPanels(s.run.id));
     const mono = (el) => el.font_family("JetBrains Mono");
     const divider = () => div().w_full().h(1).bg(t.border);
@@ -403,19 +404,13 @@ export default class BondAgents extends View {
       .when(!att && Boolean(s.run?.failure_reason), (el) => el.child(h_flex().w_full().min_w(0).gap(4).items_center()
         .child(mono(div().flex_none().text_size(UI.text.tiny).font_semibold().text_color(color)).child("motivo:"))
         .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).text_color(t.foreground)).child(String(s.run.failure_reason)))))
-      .when(Boolean(s.run?.hub_analysis || s.ticket?.analysis), (el) => {
-        const a = s.run?.hub_analysis || s.ticket?.analysis;
-        const gaps = Array.isArray(a?.gaps) ? a.gaps : [];
-        const fixable = gaps.filter((g) => g?.fix || g?.fixable).length;
-        const isReady = a?.status === "ready";
-        return el.child(mono(v_flex().w_full().p(8).gap(3).rounded(UI.radius).bg(t.popover).border_1().border_color(t.border).text_size(UI.text.tiny))
-          .child(h_flex().gap(4).items_center()
-            .child(div().font_semibold().text_color(t.dim).child("bond hub check:"))
-            .child(div().font_semibold().text_color(isReady ? t.working : t.blocked)
-              .child(isReady ? "análisis: listo" : `${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"} (${fixable} con arreglo)`)))
-          .children(gaps.map((g) => div().text_color(t.dim).child(String(`· ${g?.message || g?.id || "hueco detectado"}${g?.fix || g?.fixable ? " (se arregla solo)" : ""}`))))
-          .when(Boolean(a?.summary), (sub) => sub.child(div().text_color(t.dim).child(String(`agente de hub: ${a.summary}`)))));
-      })
+      // The hub analysis as one warnings line; «Ver» opens the detail in a dialog.
+      .when(Boolean(warn), (el) => el.child(h_flex().id("agents-analysis").w_full().min_w(0).items_center().gap(8).px(8).py(6)
+        .rounded(UI.radius).bg(t.popover).border_1().border_color(warn.blocking ? t.blocked : t.border)
+        .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => this.openAnalysis(warn, title))
+        .child(mono(div().flex_none().text_size(UI.text.tiny).text_color(warn.blocking ? t.blocked : stateColor(t, "waiting"))).child("⚠"))
+        .child(mono(div().flex_1().min_w(0).truncate().text_size(UI.text.tiny).font_semibold().text_color(warn.blocking ? t.blocked : t.foreground)).child(warn.label))
+        .child(mono(div().flex_none().text_size(UI.text.tiny).font_semibold().text_color(t.accent)).child("Ver"))))
       .child(divider())
       .when(s.rows.length === 0, (el) => el.child(mono(div().p(6).text_size(UI.text.small).text_color(t.dim)).child("Sin equipo de agentes activo")))
       .when(shown.length > 0, (el) => el.child(v_flex().w_full().gap(2).children(shown.map((r) => this.agentRow(r, t, false, s.run?.id)))))
@@ -488,6 +483,40 @@ export default class BondAgents extends View {
       }
       cx.notify();
     });
+  }
+
+  openAnalysis(warn, title) {
+    openOverlay({ mod: "bond-agents", kind: "dialog", modal: true, width: 680, props: { view: "analysis", warn, title } });
+  }
+
+  renderAnalysis() {
+    const t = theme();
+    const p = props() ?? {};
+    const w = p.warn ?? { gaps: [], warnings: [] };
+    const mono = (el) => el.font_family("JetBrains Mono");
+    const head = (text) => div().pt(4).text_size(UI.text.small).font_semibold().text_color(t.muted).child(text);
+    const item = (text, color) => div().text_size(12).text_color(color).child(String(text));
+    return v_flex().id("bond-analysis").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .w_full().p(18).gap(8).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
+      .max_h(640).overflow_y_scrollbar()
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child("Análisis del hub"))
+        .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
+      .when(Boolean(p.title), (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).truncate().child(String(p.title))))
+      .child(div().text_size(UI.text.small).text_color(t.dim).child(w.blocking
+        ? "Bloquean el run: arréglalos («Aprobar arreglos…» o «Desbloquear…» en la tarjeta) o sigue sin ellos («Seguir sin ellos…»)."
+        : "No bloquean: el run sigue. Quedan aquí por si alguno importa."))
+      .when((w.gaps ?? []).length > 0, (el) => el
+        .child(head(w.blocking ? "Huecos" : "Huecos (seguido sin ellos)"))
+        .children(w.gaps.map((g) => item(`· ${g.message}${g.fixable ? " (se arregla solo)" : ""}`, w.blocking ? t.blocked : t.foreground))))
+      .when((w.warnings ?? []).length > 0, (el) => el
+        .child(head("Avisos"))
+        .children(w.warnings.map((x) => item(`· ${x}`, t.foreground))))
+      .when(Boolean(w.summary), (el) => el.child(head("Resumen del agente de hub")).child(item(w.summary, t.dim)))
+      .when(Boolean(w.checkedAt), (el) => el.child(mono(div().pt(4).text_size(UI.text.tiny).text_color(t.dim)).child(`Analizado: ${w.checkedAt}`)))
+      .child(h_flex().pt(6).justify_end()
+        .child(h_flex().id("an-close").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
+          .border_1().border_color(t.border).bg(t.surface).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Cerrar")));
   }
 
   openRelaunch(runId, name, reason = null) {
@@ -636,6 +665,7 @@ export default class BondAgents extends View {
   render() {
     if (this.view === "agent-menu") return this.renderAgentMenu(props() ?? {});
     if (this.view === "relaunch") return this.renderRelaunch();
+    if (this.view === "analysis") return this.renderAnalysis();
     const t = theme();
     const hasSelected = Boolean(this.selectedRunId || this.selectedTicketId);
     const sections = buildAgentsSections(

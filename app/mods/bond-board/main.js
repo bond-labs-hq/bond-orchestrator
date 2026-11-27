@@ -24,7 +24,7 @@ import { api, hcGet, apiUrl } from "./api.js";
 import { CONFIG } from "./config.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
-  deliverRun, nudgeRun, finishRun, approveHubFixes, deleteTicket, getDeletePreview,
+  deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
   searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, repoCheckQuery,
@@ -418,6 +418,26 @@ export default class BondBoard extends View {
     });
   }
 
+  proceed(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await proceedHub(api, p.runId);
+        notify({ title: "Equipo en marcha", body: `${p.title}: sigue sin los repos que pedía el análisis`, level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
   nudge(cx) {
     if (this.busy) return;
     const p = props();
@@ -597,6 +617,13 @@ export default class BondBoard extends View {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 520,
       props: { view: "approve", runId: card.run.id, title: card.title, gaps: card.analysis?.gaps ?? [] },
+    });
+  }
+
+  openProceed(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 520,
+      props: { view: "proceed", runId: card.run.id, title: card.title, gaps: card.analysis?.gaps ?? [], summary: card.analysis?.summary ?? null },
     });
   }
 
@@ -998,6 +1025,7 @@ export default class BondBoard extends View {
   primaryAction(card) {
     if (card.canNudge) return ["nudge", "Desbloquear…", () => this.openNudge(card)];
     if (card.canApprove) return ["approve", "Aprobar…", () => this.openApprove(card)];
+    if (card.canProceed) return ["proceed", "Seguir…", () => this.openProceed(card)];
     if (card.canDeliver) return ["deliver", "Entregar…", () => this.openDeliver(card)];
     if (card.canLaunch) return ["launch", "Lanzar…", () => this.openLaunch(card)];
     return null;
@@ -2234,6 +2262,9 @@ export default class BondBoard extends View {
       .when(Boolean(card.canFinish), (el) =>
         el.child(item(`menu-finish-${card.id}`, "Terminado…", "✓", false, () => this.openFinish(card), true))
       )
+      .when(Boolean(card.canProceed) && shown !== "proceed", (el) =>
+        el.child(item(`menu-proceed-${card.id}`, "Seguir sin ellos…", "→", false, () => this.openProceed(card), true))
+      )
       .when(Boolean(card.canApprove) && shown !== "approve", (el) =>
         el.child(item(`menu-approve-${card.id}`, "Aprobar arreglos…", "✓", false, () => this.openApprove(card), true))
       )
@@ -2374,6 +2405,17 @@ export default class BondBoard extends View {
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
         this.button("dlg-approve", this.busy ? "Aplicando…" : "Aprobar arreglos", "primary", (cx) => this.approve(cx)),
+      ]);
+    }
+    if (this.view === "proceed") {
+      const gaps = p.gaps ?? [];
+      return this.renderDialog(`Seguir sin ellos «${p.title ?? ""}»`, [
+        div().text_size(12.5).text_color(t.muted).child("El agente de hub cree que falta esto, pero es su opinión: si no hace falta (por ejemplo, un repo que solo es contexto), el equipo arranca con los repos que ya tiene el hub."),
+        ...(p.summary ? [div().text_size(11.5).text_color(t.foreground).child(`Resumen del agente: ${p.summary}`)] : []),
+        ...gaps.map((g) => div().text_size(11.5).text_color(t.dim).child(`◇ ${g.message}`)),
+      ], [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-proceed", this.busy ? "Arrancando…" : "Seguir sin ellos", "primary", (cx) => this.proceed(cx)),
       ]);
     }
     if (this.view === "nudge") {

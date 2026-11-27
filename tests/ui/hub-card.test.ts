@@ -43,6 +43,16 @@ describe('P5 board: hub cards', () => {
     assert.strictEqual(card.canApprove, false);
   });
 
+  it('«Seguir sin ellos» only when every gap is the hub agent\'s opinion', async () => {
+    assert.strictEqual(model.buildCards([hubTicket], [run()])[0].canProceed, false, 'a fixed check (unsupported_url) must be fixed first');
+    const opinion = { ...analysis, gaps: [{ ...analysis.gaps[0], fix: null }, { id: 'g3', kind: 'agent_not_ready', message: 'no', fix: null }] };
+    assert.strictEqual(model.buildCards([hubTicket], [run({ hub_analysis: opinion })])[0].canProceed, true);
+    assert.strictEqual(model.buildCards([hubTicket], [run({ state: 'running', failure_reason: null, hub_analysis: opinion })])[0].canProceed, false);
+    const calls: unknown[] = [];
+    await model.proceedHub(async (p: string, o: unknown) => { calls.push([p, o]); return {}; }, 'r 1');
+    assert.deepStrictEqual(calls, [['/runs/r%201/hub/proceed', { method: 'POST', body: {} }]]);
+  });
+
   it('an analyzing run sits in Ready and says so; a running hub run can be delivered', () => {
     const [a] = model.buildCards([hubTicket], [run({ state: 'analyzing', failure_reason: null, hub_analysis: null })]);
     assert.strictEqual(a.agentState, 'analizando el hub…');

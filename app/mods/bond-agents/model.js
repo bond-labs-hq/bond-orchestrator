@@ -645,3 +645,28 @@ export function loopStripOf(run, ticket) {
 /** The label of each loop action, and its API path. */
 export const LOOP_ACTIONS = { start: "Iniciar loop", pause: "Pausar", resume: "Reanudar", stop: "Parar" };
 export const loopActionPath = (runId, action) => `/runs/${encodeURIComponent(String(runId))}/loop/${action}`;
+/**
+ * The hub analysis of a run as warnings: null when there is nothing to say (ready, no
+ * warnings). `blocking`: the run is stopped by the gaps; else they are notices (the person
+ * went on without them, or bond hub check warnings). The detail goes in a dialog.
+ */
+export function analysisWarnings(run, ticket) {
+  const a = run?.hub_analysis || ticket?.analysis;
+  if (!a || typeof a !== "object") return null;
+  const gaps = (Array.isArray(a.gaps) ? a.gaps : []).map((g) => ({
+    id: String(g?.id ?? ""),
+    repo: g?.repo ? String(g.repo) : null,
+    message: String(g?.message || g?.id || "hueco detectado"),
+    fixable: Boolean(g?.fix || g?.fixable),
+  }));
+  const warnings = (Array.isArray(a.warnings) ? a.warnings : []).map((w) => String(w));
+  const summary = a.summary ?? a.agent_summary ?? null;
+  const ready = a.status === "ready";
+  const blocking = !ready && gaps.length > 0 && Boolean(run) && ["analyzing", "blocked"].includes(run.state);
+  const count = gaps.length + warnings.length;
+  if (count === 0) return null;
+  const parts = [];
+  if (gaps.length) parts.push(`${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"}${blocking ? "" : " (seguido sin ellos)"}`);
+  if (warnings.length) parts.push(`${warnings.length} ${warnings.length === 1 ? "aviso" : "avisos"}`);
+  return { blocking, count, label: `Análisis del hub · ${parts.join(" · ")}`, gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
+}
