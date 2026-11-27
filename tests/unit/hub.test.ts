@@ -348,6 +348,21 @@ describe('P5 review fixes', () => {
     assert.deepStrictEqual(started, [run.id], 'exactly one analysis after the fixes');
   });
 
+  it('issue #9: when no fix applies, the run stays blocked and says why (no analysis in vain)', async () => {
+    const o = orchestrator();
+    const t = o.ticketRepo.create({ title: 'h', hub_url: 'https://github.com/o/hub.git' });
+    const run = o.createRun(t.id);
+    o.runRepo.update(run.id, { state: 'blocked', failure_reason: 'hub_incomplete', hub_analysis: gapsWithFix, container_name: 'c' });
+    const started: string[] = [];
+    const anyO = o as unknown as Record<string, unknown>;
+    anyO.startAnalysis = (id: string) => { started.push(id); return Promise.resolve(o.runRepo.get(id)); };
+    anyO.hubSessionOf = () => ({ applyFixes: async () => ({ applied: [], failed: ['b: sin credencial para este host u organización'] }) });
+    await assert.rejects(o.approveHubFixes(run.id), /No se pudo aplicar ningún arreglo: b: sin credencial para este host u organización/);
+    const after = o.runRepo.get(run.id)!;
+    assert.deepStrictEqual([after.state, after.failure_reason], ['blocked', 'hub_incomplete']);
+    assert.deepStrictEqual(started, [], 'no analysis that would find the same gaps');
+  });
+
   it('H2: a listed repo the created hub could not add is a gap, not silently dropped', async () => {
     const o = orchestrator();
     const t = o.ticketRepo.create({ title: 'h', repos: [{ url: 'https://github.com/o/a.git' }, { url: 'https://github.com/o/b.git' }] });

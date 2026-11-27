@@ -422,8 +422,9 @@ export default class BondBoard extends View {
     cx.spawn(async (cx) => {
       try {
         const res = await approveHubFixes(api, p.runId);
-        const failed = res?.failed?.length ? ` · ${res.failed.length} sin aplicar` : "";
-        notify({ title: "Arreglos aplicados", body: `${p.title}: se vuelve a analizar el hub${failed}`, level: "success" });
+        // Say which fixes did not apply and why (issue #9: only a count, and it looked like nothing happened).
+        const failed = res?.failed?.length ? `\nSin aplicar: ${res.failed.join("; ")}` : "";
+        notify({ title: res?.failed?.length ? "Arreglos aplicados en parte" : "Arreglos aplicados", body: `${p.title}: se vuelve a analizar el hub${failed}`, level: res?.failed?.length ? "warning" : "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
       } catch (e) {

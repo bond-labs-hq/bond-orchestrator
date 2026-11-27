@@ -3985,6 +3985,12 @@ export class Orchestrator {
         throw new ValidationError(`No se pudieron aplicar los arreglos: ${message}`);
       }
       this.agentEvent(run, 'hub.fixes_applied', { applied: result.applied, failed: result.failed });
+      // Nothing applied (issue #9): analysing again would find the same gaps and look like
+      // «nothing happened». Back to blocked, saying why each fix failed.
+      if (result.applied.length === 0) {
+        this.setState(runId, 'analyzing', 'blocked', 'hub_incomplete');
+        throw new ValidationError(`No se pudo aplicar ningún arreglo: ${result.failed.join('; ').slice(0, 600) || 'sin motivo'}`);
+      }
       if (this.runRepo.get(runId)?.state === 'analyzing') this.startAnalysis(runId);
     } finally {
       this.approving.delete(runId);
