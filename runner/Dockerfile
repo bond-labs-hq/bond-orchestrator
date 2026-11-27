@@ -15,10 +15,13 @@ FROM node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8
 # also pass the matching HC_SHA256 (releases.herdr.dev/core/<version>/manifest.json).
 ARG HC_VERSION=0.1.17
 ARG HC_SHA256=82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877
+# The same release for arm64 (an image built on a Mac with Apple Silicon); same manifest.
+ARG HC_SHA256_ARM64=3a37a454ec63494cf4306db26481fe9db96673d888723701d24f8a992ae8ab8c
 # herdr: pinned release binary, verified by checksum (as in P0). A rebuild that changes
 # HERDR_VERSION must also pass the matching HERDR_SHA256.
 ARG HERDR_VERSION=v0.9.3
 ARG HERDR_SHA256=18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7
+ARG HERDR_SHA256_ARM64=4de7aa3e25678812e92960de64f7c2aaa1bca1f0f80a3c5e559837e231e1f5c0
 # P4 (image plan): bond comes from setup.sh --with-bond with the BOND_VERSION pin in
 # versions.env (1.16.4+: `bond tui` exists; runner/SPIKE-BOND.md). Non-empty here
 # overrides the pin file, like PI_VERSION below.
@@ -45,18 +48,23 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates procps curl \
  && rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL -o /tmp/hc.tar.gz \
-      "https://releases.herdr.dev/core/${HC_VERSION}/herdr-core-linux-x86_64.tar.gz" \
- && echo "${HC_SHA256}  /tmp/hc.tar.gz" | sha256sum -c - \
+# The image's own architecture (x86_64, or aarch64 on Apple Silicon): its binary and checksum.
+RUN arch="$(uname -m)" \
+ && case "$arch" in x86_64) sum="${HC_SHA256}" ;; aarch64) sum="${HC_SHA256_ARM64}" ;; *) echo "unsupported architecture $arch" >&2; exit 1 ;; esac \
+ && curl -fsSL -o /tmp/hc.tar.gz \
+      "https://releases.herdr.dev/core/${HC_VERSION}/herdr-core-linux-${arch}.tar.gz" \
+ && echo "${sum}  /tmp/hc.tar.gz" | sha256sum -c - \
  && mkdir -p /tmp/hc && tar -xzf /tmp/hc.tar.gz -C /tmp/hc \
  && install -m 0755 /tmp/hc/herdr-core /usr/local/bin/herdr-core \
  && ln -s herdr-core /usr/local/bin/hc \
  && rm -rf /tmp/hc /tmp/hc.tar.gz \
  && hc --version
 
-RUN curl -fsSL -o /usr/local/bin/herdr \
-      "https://github.com/herdrdev/herdr/releases/download/${HERDR_VERSION}/herdr-linux-x86_64" \
- && echo "${HERDR_SHA256}  /usr/local/bin/herdr" | sha256sum -c - \
+RUN arch="$(uname -m)" \
+ && case "$arch" in x86_64) sum="${HERDR_SHA256}" ;; aarch64) sum="${HERDR_SHA256_ARM64}" ;; *) echo "unsupported architecture $arch" >&2; exit 1 ;; esac \
+ && curl -fsSL -o /usr/local/bin/herdr \
+      "https://github.com/herdrdev/herdr/releases/download/${HERDR_VERSION}/herdr-linux-${arch}" \
+ && echo "${sum}  /usr/local/bin/herdr" | sha256sum -c - \
  && chmod 0755 /usr/local/bin/herdr && herdr --version
 
 # The agent CLIs, supi and bond no longer come from here: setup.sh installs them with

@@ -496,6 +496,13 @@ tool_apt_packages() {
   esac
 }
 
+# La arquitectura de la imagen (amd64 o arm64: un Mac con Apple Silicon construye arm64).
+# Cada descarga elige su fichero y su sha256 con ella; una arquitectura sin sumas se rechaza.
+IMAGE_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+case "$IMAGE_ARCH" in amd64|arm64) ;; *) die "arquitectura no soportada para las herramientas: $IMAGE_ARCH (solo amd64 y arm64)" ;; esac
+# arch_pick <valor amd64> <valor arm64>
+arch_pick() { if [ "$IMAGE_ARCH" = arm64 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+
 # Descarga $1 en $2 y comprueba su sha256 ($3); nunca deja un fichero sin verificar.
 fetch_verified() {
   local url="$1" dest="$2" sum="$3"
@@ -516,9 +523,9 @@ clone_pinned() {
 install_tool_shell() {
   ln -sf /usr/bin/batcat /usr/local/bin/bat
   local tmp; tmp="$(mktemp -d)"
-  fetch_verified "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_amd64.deb" "$tmp/delta.deb" "$DELTA_SHA256"
+  fetch_verified "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${IMAGE_ARCH}.deb" "$tmp/delta.deb" "$(arch_pick "$DELTA_SHA256" "$DELTA_SHA256_ARM64")"
   dpkg -i "$tmp/delta.deb" >/dev/null
-  fetch_verified "https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-x86_64-unknown-linux-musl.tar.gz" "$tmp/starship.tgz" "$STARSHIP_SHA256"
+  fetch_verified "https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-$(arch_pick x86_64 aarch64)-unknown-linux-musl.tar.gz" "$tmp/starship.tgz" "$(arch_pick "$STARSHIP_SHA256" "$STARSHIP_SHA256_ARM64")"
   tar -xzf "$tmp/starship.tgz" -C /usr/local/bin starship
   rm -rf "$tmp"
   # oh-my-zsh compartido y de solo lectura en /opt; cada usuario lo carga desde su .zshrc.
@@ -555,7 +562,7 @@ ZSHRC
 
 install_tool_rust() {
   local tmp; tmp="$(mktemp -d)"
-  fetch_verified "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" "$tmp/rustup-init" "$RUSTUP_SHA256"
+  fetch_verified "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/$(arch_pick x86_64 aarch64)-unknown-linux-gnu/rustup-init" "$tmp/rustup-init" "$(arch_pick "$RUSTUP_SHA256" "$RUSTUP_SHA256_ARM64")"
   chmod 0755 "$tmp/rustup-init"
   chown_if_runner "$tmp" "$tmp/rustup-init"
   # En el home de runner (cargo install escribe ahí); los proxies van al PATH del sistema.
@@ -583,7 +590,7 @@ install_tool_dotnet() {
   chmod go+r "$keyring"
   # shellcheck disable=SC1091
   . /etc/os-release
-  echo "deb [arch=amd64 signed-by=$keyring] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/microsoft-prod.list
+  echo "deb [arch=${IMAGE_ARCH} signed-by=$keyring] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/microsoft-prod.list
   apt-get update -qq && apt-get install -y -qq --no-install-recommends dotnet-sdk-8.0 >/dev/null
 }
 
@@ -612,7 +619,7 @@ install_tool_group() {
   case "$1" in
     esenciales)
       ln -sf /usr/bin/fdfind /usr/local/bin/fd
-      fetch_verified "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" /usr/local/bin/yq "$YQ_SHA256"
+      fetch_verified "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${IMAGE_ARCH}" /usr/local/bin/yq "$(arch_pick "$YQ_SHA256" "$YQ_SHA256_ARM64")"
       chmod 0755 /usr/local/bin/yq ;;
     busqueda)
       command -v npm >/dev/null 2>&1 || die "ast-grep se instala con npm y npm no está en el PATH"
@@ -621,13 +628,14 @@ install_tool_group() {
     shell) install_tool_shell ;;
     python)
       tmp="$(mktemp -d)"
-      fetch_verified "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" "$tmp/uv.tgz" "$UV_SHA256"
+      local uv_triple; uv_triple="$(arch_pick x86_64 aarch64)-unknown-linux-gnu"
+      fetch_verified "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_triple}.tar.gz" "$tmp/uv.tgz" "$(arch_pick "$UV_SHA256" "$UV_SHA256_ARM64")"
       tar -xzf "$tmp/uv.tgz" -C "$tmp"
-      install -m 0755 "$tmp"/uv-x86_64-unknown-linux-gnu/uv "$tmp"/uv-x86_64-unknown-linux-gnu/uvx /usr/local/bin/
+      install -m 0755 "$tmp/uv-${uv_triple}/uv" "$tmp/uv-${uv_triple}/uvx" /usr/local/bin/
       rm -rf "$tmp" ;;
     go)
       tmp="$(mktemp -d)"
-      fetch_verified "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" "$tmp/go.tgz" "$GO_SHA256"
+      fetch_verified "https://go.dev/dl/go${GO_VERSION}.linux-${IMAGE_ARCH}.tar.gz" "$tmp/go.tgz" "$(arch_pick "$GO_SHA256" "$GO_SHA256_ARM64")"
       rm -rf /usr/local/go && tar -xzf "$tmp/go.tgz" -C /usr/local
       ln -sf /usr/local/go/bin/go /usr/local/bin/go
       ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
@@ -641,18 +649,19 @@ install_tool_group() {
       # descargarlos la primera vez y un agente se quedaría esperando esa respuesta.
       as_runner env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack install -g "pnpm@$PNPM_VERSION" "yarn@$YARN_VERSION" >/dev/null
       tmp="$(mktemp -d)"
-      fetch_verified "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" "$tmp/bun.zip" "$BUN_SHA256"
+      local bun_dir; bun_dir="bun-linux-$(arch_pick x64 aarch64)"
+      fetch_verified "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${bun_dir}.zip" "$tmp/bun.zip" "$(arch_pick "$BUN_SHA256" "$BUN_SHA256_ARM64")"
       unzip -q "$tmp/bun.zip" -d "$tmp"
-      install -m 0755 "$tmp/bun-linux-x64/bun" /usr/local/bin/bun
+      install -m 0755 "$tmp/${bun_dir}/bun" /usr/local/bin/bun
       ln -sf /usr/local/bin/bun /usr/local/bin/bunx
       rm -rf "$tmp" ;;
     db) ;;
     docker) install_tool_docker ;;
     cloud)
-      fetch_verified "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" /usr/local/bin/kubectl "$KUBECTL_SHA256"
+      fetch_verified "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${IMAGE_ARCH}/kubectl" /usr/local/bin/kubectl "$(arch_pick "$KUBECTL_SHA256" "$KUBECTL_SHA256_ARM64")"
       chmod 0755 /usr/local/bin/kubectl
       tmp="$(mktemp -d)"
-      fetch_verified "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" "$tmp/tf.zip" "$TERRAFORM_SHA256"
+      fetch_verified "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${IMAGE_ARCH}.zip" "$tmp/tf.zip" "$(arch_pick "$TERRAFORM_SHA256" "$TERRAFORM_SHA256_ARM64")"
       unzip -q "$tmp/tf.zip" -d "$tmp" && install -m 0755 "$tmp/terraform" /usr/local/bin/terraform
       rm -rf "$tmp" ;;
   esac

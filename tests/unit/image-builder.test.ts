@@ -335,3 +335,26 @@ describe('image-builder: huella de la receta (imagen desfasada si cambia setup.s
     assert.match(dockerfile, /^LABEL dev\.bond-app\.recipe="\$\{RECIPE\}"$/m);
   });
 });
+
+describe('the runner image on arm64 (a Mac with Apple Silicon, issue #6)', () => {
+  const runner = path.join(import.meta.dirname, '..', '..', 'runner');
+  it('every download has its arm64 file and checksum; no architecture hard-coded in a URL', () => {
+    const versions = fs.readFileSync(path.join(runner, 'versions.env'), 'utf8');
+    const sums = [...versions.matchAll(/^([A-Z_]+)_SHA256=([0-9a-f]{64})$/gm)].map((m) => m[1]);
+    assert.ok(sums.length >= 9);
+    for (const name of sums) assert.match(versions, new RegExp(`^${name}_SHA256_ARM64=[0-9a-f]{64}$`, 'm'), `${name}_SHA256_ARM64`);
+    const setup = fs.readFileSync(path.join(runner, 'setup.sh'), 'utf8');
+    const urls = setup.split('\n').filter((l) => /fetch_verified "https:/.test(l));
+    assert.ok(urls.length >= 9, `${urls.length} downloads`);
+    for (const l of urls) {
+      // Architecture names only as arch_pick's choices (amd64 value first, arm64 second).
+      assert.doesNotMatch(l.replace(/\$\(arch_pick [^)]*\)/g, ''), /amd64|x86_64|linux-x64/, `hard-coded architecture: ${l.trim()}`);
+      assert.match(l, /IMAGE_ARCH|arch_pick/, `not chosen by architecture: ${l.trim()}`);
+    }
+    assert.doesNotMatch(setup, /\[arch=amd64/, 'apt repos take the image architecture');
+    const dockerfile = fs.readFileSync(path.join(runner, 'Dockerfile'), 'utf8');
+    assert.match(dockerfile, /^ARG HC_SHA256_ARM64=[0-9a-f]{64}$/m);
+    assert.match(dockerfile, /^ARG HERDR_SHA256_ARM64=[0-9a-f]{64}$/m);
+    assert.doesNotMatch(dockerfile, /linux-x86_64/, 'hc and herdr follow uname -m');
+  });
+});
