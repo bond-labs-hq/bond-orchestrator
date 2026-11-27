@@ -274,6 +274,8 @@ export default class BondSettings extends View {
     // Plan bond-app-azure-jira P1: Azure DevOps (Azure Repos). The PAT field never shows the
     // stored one; an empty PAT with a stored credential only changes the switch.
     this.azureDevOps = null;
+    this.azureTenant = InputState.new({ placeholder: "id del tenant o dominio (contoso.onmicrosoft.com); vacío: el de tu cuenta" });
+    this.azureTenantLoaded = false;
     this.azureOrg = InputState.new({ placeholder: "https://dev.azure.com/tu-organización" });
     this.azurePat = InputState.new({ placeholder: "PAT con Code: read & write (y Pull requests si tus skills lo usan)" });
     this.azurePat.set_masked(true);
@@ -1105,7 +1107,8 @@ export default class BondSettings extends View {
 
   openAzureLogin() {
     if (this.imageMissing()) return;
-    openOverlay({ mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92, props: { view: "agy-login", agent: "azure" } });
+    const tenant = String(this.azureTenant?.value() ?? "").trim();
+    openOverlay({ mod: "bond-settings", kind: "dialog", modal: true, width: 480, height: 0.92, props: { view: "agy-login", agent: "azure", ...(tenant ? { tenant } : {}) } });
   }
 
   setAzureSubscription(id, cx) {
@@ -1142,11 +1145,18 @@ export default class BondSettings extends View {
     const days = az.expires_at ? Math.floor((Date.parse(az.expires_at) - Date.now()) / 86_400_000) : null;
     const expiry = az.expired ? "caducada: vuelve a iniciar sesión" : days === null ? "" : `caduca en ~${days} días`;
     const subs = az.subscriptions ?? [];
+    // Several tenants: each subscription says which one it lives in.
+    const tenants = new Set(subs.map((x) => x.tenant_id).filter(Boolean));
+    const subLabel = (sub) => (tenants.size > 1 && sub.tenant_id ? `${sub.name} · tenant ${sub.tenant_id.slice(0, 8)}` : sub.name);
+    if (on && !this.azureTenantLoaded && az.tenant_id) {
+      this.azureTenantLoaded = true;
+      this.azureTenant.set_value(az.tenant_id);
+    }
     const chip = (sub) => h_flex().id(`azure-sub-${sub.id}`).flex_none().h(24).px(9).items_center().rounded(UI.radius).border_1()
       .border_color(az.subscription?.id === sub.id ? t.accent : t.input).bg(az.subscription?.id === sub.id ? t.selected : t.surface)
       .text_size(12).text_color(az.subscription?.id === sub.id ? t.foreground : t.muted).tooltip(sub.id)
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.setAzureSubscription(sub.id, cx))
-      .child(sub.name);
+      .child(subLabel(sub));
     return v_flex().gap(10)
       .child(this.sectionTitle("Sesión de Azure", "Para que los agentes de un run usen az (recursos, Key Vault, AKS…) sin hacer az login dentro."))
       .child(this.status("azure-login-status", on ? `Sesión de ${az.user ?? "Azure"}${expiry ? ` · ${expiry}` : ""}` : "Sin sesión",
@@ -1154,6 +1164,10 @@ export default class BondSettings extends View {
       .when(on && subs.length > 0, (el) => el.child(v_flex().gap(4)
         .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child("Suscripción por defecto"))
         .child(h_flex().flex_wrap().gap(6).children(subs.map(chip)))))
+      .child(v_flex().gap(4)
+        .child(div().pt(2).text_size(UI.text.small).font_semibold().text_color(t.muted).child("Tenant (opcional)"))
+        .child(Input.new(this.azureTenant).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+      .child(this.note("Si tus suscripciones están en otro tenant que tu cuenta (eres invitado, o ese tenant pide su propio MFA), pon aquí ese tenant e inicia sesión. Azure DevOps va aparte: su PAT es de la organización y no depende de este tenant."))
       .child(this.note("Solo la reciben los tickets con «Login de Azure», que viene marcado mientras haya sesión (desmárcalo en el ticket que no la necesite). Con tu cuenta, el agente tiene en Azure tus mismos permisos, producción incluida: para el día a día, mejor un service principal con permisos acotados (fase siguiente)."))
       .child(h_flex().gap(6)
         .child(this.button("azure-login", on ? "Volver a iniciar sesión…" : "Iniciar sesión en Azure…", !on, () => this.openAzureLogin()))
@@ -1737,7 +1751,9 @@ export default class BondSettings extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await api(`/settings/${this.loginAgent ?? "agy"}/login/start`, { method: "POST" });
+        // Azure: the tenant chosen in Ajustes (subscriptions in another tenant than the account's).
+        const tenant = this.loginAgent === "azure" ? String(props()?.tenant ?? "").trim() : "";
+        const res = await api(`/settings/${this.loginAgent ?? "agy"}/login/start`, { method: "POST", ...(tenant ? { body: { tenant } } : {}) });
         if (res?.status) this.agyStatus = res.status;
         if (res?.url) this.agyUrl = res.url;
         this.agyUserCode = res?.user_code ?? null;

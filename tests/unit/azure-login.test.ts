@@ -172,6 +172,21 @@ describe('Azure login (issue #4 P1)', () => {
     assert.ok(driver.removed.length > removed, 'cancel removes the container');
   });
 
+  it('the login can name its tenant (subscriptions in another tenant than the account’s); anything else is refused', async () => {
+    driver.pane = AZ_PANE;
+    const bad = await request('/api/v1/settings/azure/login/start', 'POST', { tenant: 'x; rm -rf /' });
+    assert.strictEqual(bad.status, 400);
+    assert.strictEqual(driver.sessions.length, 0, 'nothing started');
+    await request('/api/v1/settings/azure/login/start', 'POST', { tenant: 'contoso.onmicrosoft.com' });
+    assert.strictEqual(driver.sessions.at(-1)!.command, 'az login --use-device-code --output none --tenant contoso.onmicrosoft.com');
+    await request('/api/v1/settings/azure/login/cancel', 'POST');
+    await request('/api/v1/settings/azure/login/start', 'POST', { tenant: TENANT });
+    assert.strictEqual(driver.sessions.at(-1)!.command, `az login --use-device-code --output none --tenant ${TENANT}`);
+    await request('/api/v1/settings/azure/login/cancel', 'POST');
+    await request('/api/v1/settings/azure/login/start', 'POST');
+    assert.strictEqual(driver.sessions.at(-1)!.command, 'az login --use-device-code --output none', 'no tenant: the account’s');
+  });
+
   it('without azure-cli in the image: says so at once, and the next rebuild puts it in', async () => {
     const built: Array<Record<string, unknown>> = [];
     (orchestrator as any).rebuildImpl = async (_image: string, o: Record<string, unknown>) => { built.push(o); };

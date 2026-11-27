@@ -346,6 +346,13 @@ export const COPILOT_LOGIN_SPEC: AgentLoginSpec = {
 export const AZURE_PROFILE_PATH = '/home/runner/.azure/azureProfile.json';
 export const AZURE_MSAL_PATH = '/home/runner/.azure/msal_token_cache.json';
 
+/**
+ * The Azure tenant to sign in to (`az login --tenant`): a GUID or a domain such as
+ * contoso.onmicrosoft.com. The subscriptions may live in another tenant than the account's
+ * own (a guest), and Azure DevOps' PAT is unrelated to it.
+ */
+export const AZURE_TENANT_RE = /^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)$/;
+
 export const AZURE_LOGIN_SPEC: AgentLoginSpec = {
   agent: 'azure',
   command: 'az login --use-device-code --output none',
@@ -474,7 +481,11 @@ export class AgyLoginManager {
     return null;
   }
 
-  async start(): Promise<AgyLoginSessionState> {
+  /**
+   * `extraArgs` go after the spec's command, already validated by the caller (the Azure
+   * login's `--tenant <id or domain>`): never anything the person typed unchecked.
+   */
+  async start(extraArgs: string[] = []): Promise<AgyLoginSessionState> {
     await this.cancel();
 
     const id = crypto.randomBytes(4).toString('hex');
@@ -508,7 +519,7 @@ export class AgyLoginManager {
         }
       }
       if (this.spec.prepare) await this.spec.prepare(this.context(containerName));
-      await this.driver.startTmuxSession(sessionName, containerName, this.spec.command);
+      await this.driver.startTmuxSession(sessionName, containerName, [this.spec.command, ...extraArgs].join(' '));
       await this.startPaneWatcher(sessionName, containerName);
     } catch (err: unknown) {
       await this.handleError((err as Error).message);

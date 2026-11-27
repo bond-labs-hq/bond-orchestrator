@@ -1,3 +1,4 @@
+import { AZURE_TENANT_RE } from '../core/agy-login.ts';
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { URL } from 'node:url';
 import crypto from 'node:crypto';
@@ -998,7 +999,17 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           }
         }
         if (sub === '/start' && method === 'POST') {
-          const status = await loginManager.start();
+          // The Azure login may name its tenant (subscriptions in another tenant than the account's).
+          const body = loginMatch[1] === 'azure' ? await readJson(4096) : {};
+          const extra: string[] = [];
+          if (loginMatch[1] === 'azure' && body.tenant !== undefined && body.tenant !== null && body.tenant !== '') {
+            if (typeof body.tenant !== 'string' || !AZURE_TENANT_RE.test(body.tenant.trim())) {
+              sendJson(400, { error: "'tenant' must be a tenant id (GUID) or domain (contoso.onmicrosoft.com)" });
+              return;
+            }
+            extra.push('--tenant', body.tenant.trim());
+          }
+          const status = await loginManager.start(extra);
           sendJson(200, status);
           return;
         }
