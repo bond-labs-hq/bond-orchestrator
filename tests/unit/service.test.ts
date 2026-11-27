@@ -67,6 +67,7 @@ describe('bond-app service (P3)', () => {
       env: {
         BOND_APP_DATA_DIR: dataDir,
         RUNNER_IMAGE: 'custom-runner:v2',
+        PATH: '/home/me/.local/bin:/usr/bin:relative/ignored',
       },
       runCommand: async (cmd, args) => {
         calls.push(`${cmd} ${args.join(' ')}`);
@@ -97,8 +98,10 @@ describe('bond-app service (P3)', () => {
       port: 3456,
       dataDir,
       runnerImage: 'custom-runner:v2',
+      servicePath: `/home/me/.local/bin:/usr/bin:/usr/local/bin:${homeDir}/.local/bin:/bin:/usr/sbin:/sbin`,
     });
     assert.strictEqual(unitContent, expectedContent);
+    assert.ok(unitContent.includes('Environment=PATH=/home/me/.local/bin:/usr/bin:/usr/local/bin:'), 'the installer\'s PATH first, node and the usual folders after');
     assert.ok(unitContent.includes(`ExecStart=/usr/local/bin/node /opt/bond-app/bin/bond-app.js start --port 3456 --data-dir ${dataDir}`));
     assert.ok(unitContent.includes('Restart=on-failure'));
     assert.ok(unitContent.includes('WantedBy=default.target'));
@@ -165,6 +168,7 @@ describe('bond-app service (P3)', () => {
       env: {
         BOND_APP_DATA_DIR: dataDir,
         RUNNER_IMAGE: 'bond-app-runner:p5',
+        PATH: '/usr/bin:/bin',
       },
       runCommand: async (cmd, args) => {
         calls.push(`${cmd} ${args.join(' ')}`);
@@ -191,8 +195,11 @@ describe('bond-app service (P3)', () => {
       port: 3000,
       dataDir,
       runnerImage: 'bond-app-runner:p5',
+      servicePath: `/usr/bin:/bin:/opt/homebrew/bin:${homeDir}/.local/bin:${homeDir}/.orbstack/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/local/bin:/usr/sbin:/sbin`,
     });
     assert.strictEqual(content, expectedPlist);
+    // launchd starts the service with a minimal PATH: docker (OrbStack, Docker Desktop), hc and bond must be found.
+    assert.match(content, /<key>PATH<\/key>\n    <string>[^<]*\/\.orbstack\/bin[^<]*<\/string>/);
     assert.ok(content.includes('<key>RunAtLoad</key>'));
     assert.ok(content.includes('<key>KeepAlive</key>'));
     assert.ok(content.includes(`<string>${path.join(dataDir, 'orchestrator.log')}</string>`));

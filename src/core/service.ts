@@ -126,6 +126,7 @@ function resolveServiceContext(options: ServiceOptions = {}) {
   const dataDir = path.resolve(options.dataDir ?? env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app'));
   const runnerImage = options.runnerImage ?? (env.RUNNER_IMAGE || undefined);
   const nodePath = deps.nodePath ?? process.execPath;
+  const servicePath = servicePathFor(env.PATH, nodePath, homeDir, platform);
   const binPath = path.resolve(deps.binPath ?? stableBinPath(path.join(repoRoot, 'bin', 'bond-app.js'), deps.npmGlobalRoot));
   const runCommand = deps.runCommand ?? defaultRunCommand;
   const uid = deps.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
@@ -153,6 +154,7 @@ function resolveServiceContext(options: ServiceOptions = {}) {
     dataDir,
     runnerImage,
     nodePath,
+    servicePath,
     binPath,
     runCommand,
     uid,
@@ -182,6 +184,8 @@ export function renderSystemdUnit(params: {
   host?: string;
   dataDir: string;
   runnerImage?: string;
+  /** PATH for the service (launchd and systemd start it with a minimal one). */
+  servicePath?: string;
 }): string {
   const execParts = [
     quoteSystemdArg(params.nodePath),
@@ -197,6 +201,7 @@ export function renderSystemdUnit(params: {
   }
 
   const envLines = [`Environment=${quoteSystemdEnv('BOND_APP_DATA_DIR', params.dataDir)}`];
+  if (params.servicePath) envLines.push(`Environment=${quoteSystemdEnv('PATH', params.servicePath)}`);
   if (params.runnerImage) {
     envLines.push(`Environment=${quoteSystemdEnv('RUNNER_IMAGE', params.runnerImage)}`);
   }
@@ -241,6 +246,8 @@ export function renderLaunchdPlist(params: {
   host?: string;
   dataDir: string;
   runnerImage?: string;
+  /** PATH for the service: launchd starts it with /usr/bin:/bin:/usr/sbin:/sbin only. */
+  servicePath?: string;
 }): string {
   const args = [
     params.nodePath,
@@ -256,6 +263,7 @@ export function renderLaunchdPlist(params: {
   }
 
   const envEntries = [`    <key>BOND_APP_DATA_DIR</key>`, `    <string>${escapeXml(params.dataDir)}</string>`];
+  if (params.servicePath) envEntries.push(`    <key>PATH</key>`, `    <string>${escapeXml(params.servicePath)}</string>`);
   if (params.runnerImage) {
     envEntries.push(`    <key>RUNNER_IMAGE</key>`, `    <string>${escapeXml(params.runnerImage)}</string>`);
   }
@@ -417,6 +425,7 @@ export async function installService(options: ServiceOptions = {}): Promise<Serv
       host: ctx.host,
       dataDir: ctx.dataDir,
       runnerImage: ctx.runnerImage,
+      servicePath: ctx.servicePath,
     });
     fs.writeFileSync(ctx.unitPath!, unitContent, { encoding: 'utf8', mode: 0o644 });
 
@@ -479,6 +488,7 @@ export async function installService(options: ServiceOptions = {}): Promise<Serv
     host: ctx.host,
     dataDir: ctx.dataDir,
     runnerImage: ctx.runnerImage,
+    servicePath: ctx.servicePath,
   });
   fs.writeFileSync(ctx.unitPath!, plistContent, { encoding: 'utf8', mode: 0o644 });
 
@@ -858,4 +868,28 @@ async function windowsAction(action: ServiceAction, ctx: ServiceCtx): Promise<Se
     serviceName: ctx.serviceName,
     detail: details.join('; '),
   };
+}
+
+/**
+ * The PATH the orchestrator service runs with. launchd (and systemd --user) start it with a
+ * minimal PATH, without the folders where docker (OrbStack, Docker Desktop), hc, bond and
+ * herdr-app live: the orchestrator could not find them and did not start. The service keeps
+ * the PATH of whoever installs it, plus node's folder and the usual install folders.
+ */
+export function servicePathFor(current: string | undefined, nodePath: string, homeDir: string, platform: NodeJS.Platform): string | undefined {
+  if (platform === 'win32') return undefined;
+  const extra = [
+    path.dirname(nodePath),
+    path.join(homeDir, '.local', 'bin'),
+    ...(platform === 'darwin' ? ['/opt/homebrew/bin', path.join(homeDir, '.orbstack', 'bin'), '/Applications/Docker.app/Contents/Resources/bin'] : []),
+    '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin',
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const dir of [...String(current ?? '').split(':'), ...extra]) {
+    if (!dir || !path.isAbsolute(dir) || seen.has(dir)) continue;
+    seen.add(dir);
+    out.push(dir);
+  }
+  return out.join(':');
 }
