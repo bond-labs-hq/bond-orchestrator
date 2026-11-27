@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.5 — 2026-11-27
+
+### Correcciones
+
+- **Equipos de hub con agentes distintos de pi.** Al crear un ticket de hub, bond-app comprobaba los agentes del equipo contra `BOND_APP_IMAGE_AGENTS`, que por defecto solo lleva pi, y daba «The runner image has no codex (it carries pi)» aunque la imagen los llevara. Ahora usa los agentes que la imagen trae de verdad, según su manifiesto. `BOND_APP_IMAGE_AGENTS` sigue mandando si está definida.
+- **azure-cli en la imagen cuando se usa Azure.** La imagen se construye sin azure-cli por defecto y Ajustes no tenía forma de pedirlo, así que el login de Azure acababa en timeout con la pantalla en blanco. Ahora la reconstrucción incluye azure-cli si hay Azure DevOps o una sesión de Azure configurados, o si ya se intentó el login de Azure sin él.
+- **Login de un agente que no está en la imagen.** Antes esperaba 2 minutos con la pantalla en blanco y acababa en timeout. Ahora lo dice al momento («codex no está en la imagen del runner: márcalo en Ajustes → Agentes y reconstruye la imagen»). Si el comando falla nada más arrancar, el error queda en pantalla y en el rastro del login.
+- **Issues de `bond-app diagnose --issue`:** el texto lleva el último intento de login de cada agente, por si el zip no llega a adjuntarse.
+
 ## v0.3.4 — 2026-11-27
 
 ### Novedades
