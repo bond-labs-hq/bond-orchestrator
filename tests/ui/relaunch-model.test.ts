@@ -107,3 +107,20 @@ describe('the hub analysis as warnings (panel line + dialog)', () => {
     assert.strictEqual(m.analysisWarnings({ state: 'running', hub_analysis: a({ status: 'ready', warnings: ['w'] }) }, null).label, 'Análisis del hub · 1 aviso');
   });
 });
+
+describe('a run without agents yet says what bond-app is doing (container, hub analysis)', () => {
+  it('queued and analyzing, with the time since the run last changed; nothing after', async () => {
+    const m: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
+    const at = '2026-11-27T07:06:27.000Z';
+    const now = Date.parse(at) + 65_000;
+    assert.strictEqual(m.preparingNotice({ state: 'analyzing', updated_at: at }, now).title, 'Analizando el hub · 1:05 · hasta 5 min');
+    assert.match(m.preparingNotice({ state: 'analyzing', updated_at: at }, now).detail, /solo lectura/);
+    assert.strictEqual(m.preparingNotice({ state: 'queued', updated_at: at }, now).title, 'Preparando el contenedor · 1:05');
+    assert.strictEqual(m.preparingNotice({ state: 'running', updated_at: at }, now), null);
+    assert.strictEqual(m.preparingNotice(null), null);
+    // The bond-init tab explains itself instead of an empty shell, and both mods say the same.
+    const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
+    assert.deepStrictEqual(board.INIT_ARGV, m.INIT_ARGV);
+    assert.match(m.INIT_ARGV[2], /preparando el run[\s\S]*exec sh$/);
+  });
+});

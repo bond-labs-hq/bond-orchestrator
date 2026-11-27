@@ -780,3 +780,16 @@ export function repoCheckQuery(url, base = "") {
   }
   return null;
 }
+
+/**
+ * What the run's first tab (INIT_TAB) runs: a note saying the run is being prepared (an
+ * analysed hub can take minutes before gru starts), then a shell. The tab closes on its own
+ * once the run's leader has its own (initTabToClose). Same text as bond-agents' INIT_ARGV.
+ */
+export const INIT_ARGV = ["sh", "-c", [
+  "printf '\\n  bond-app · preparando el run\\n\\n'",
+  "printf '  Se clona el código y, en un hub, un agente de solo lectura revisa si al hub le falta\\n'",
+  "printf '  algo para la historia (hasta 5 minutos). Después arranca gru, el agente principal,\\n'",
+  "printf '  y esta pestaña se cierra sola. El estado está en el panel Agentes.\\n\\n'",
+  "exec sh",
+].join("; ")];

@@ -27,7 +27,7 @@ import {
   deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
-  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, repoCheckQuery,
+  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, repoCheckQuery,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 
@@ -780,7 +780,7 @@ export default class BondBoard extends View {
       // never a terminal.show over whatever tab was open. space.new brings a shell in the
       // "bond-init" tab; bond-agents gives the orchestrator its own tab and closes that one.
       try {
-        run("space.new", { machine: card.run.hc_machine, name: card.title || card.id, tab: "bond-init" });
+        run("space.new", { machine: card.run.hc_machine, name: card.title || card.id, tab: "bond-init", argv: INIT_ARGV });
       } catch {}
     } else if (card.terminal) {
       try {

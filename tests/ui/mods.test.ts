@@ -585,6 +585,12 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         })};`],
         ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       ['bond-agents', {}, 'agents-unselected', []],
+      // A hub run being analysed: no agents yet, the panel says what is going on.
+      ['bond-agents', {}, 'agents-analyzing', [
+        ['this.runs = [];', `this.runs = ${JSON.stringify([{ id: 'run-hub', ticket_id: 't-hub', state: 'analyzing', updated_at: '2026-11-27T07:06:27Z' }])};`],
+        ['this.tickets = [];', `this.tickets = ${JSON.stringify([{ id: 't-hub', title: 'Hub', mode: 'hub' }])};`],
+        ['this.selectedRunId = shared(SELECTED_RUN_KEY) ?? null;', 'this.selectedRunId = "run-hub";'],
+        ['    this.refresh(cx);\n    cx.timer', '    cx.timer']]],
       // LOOP P3: the loop strip of a hub run (running, iteration 2 of 10).
       ['bond-agents', {}, 'agents-loop-running', [
         ['this.runs = [];', `this.runs = ${JSON.stringify([{ id: 'run-hub', ticket_id: 't-hub', state: 'running', loop_state: 'running', loop_iteration: 2 }])};`],
@@ -1882,7 +1888,7 @@ describe('bond-agents: espacio por run, PESTAÑAS deseado-contra-real y ocultar 
 
   it('bond-board abre el espacio del run vivo (space.new con su máquina y bond-init), sin terminal.show encima de otra pestaña', () => {
     const board = fs.readFileSync(path.join(modsDir, 'bond-board', 'main.js'), 'utf8');
-    assert.match(board, /run\("space\.new", \{ machine: card\.run\.hc_machine, name: card\.title \|\| card\.id, tab: "bond-init" \}\)/);
+    assert.match(board, /run\("space\.new", \{ machine: card\.run\.hc_machine, name: card\.title \|\| card\.id, tab: "bond-init", argv: INIT_ARGV \}\)/);
     assert.match(fs.readFileSync(path.join(modsDir, 'bond-agents', 'model.js'), 'utf8'), /export const INIT_TAB = "bond-init"/);
   });
 

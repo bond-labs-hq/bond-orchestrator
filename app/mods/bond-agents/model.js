@@ -345,6 +345,19 @@ export const HIDDEN_KEY = "bond.agents.hidden";
  *  run's orchestrator has its own tab in the space. */
 export const INIT_TAB = "bond-init";
 
+/**
+ * What the run's first tab (INIT_TAB) runs: a note saying the run is being prepared (an
+ * analysed hub can take minutes before gru starts), then a shell. The tab closes on its own
+ * once the run's leader has its own (initTabToClose). Same text in bond-board.
+ */
+export const INIT_ARGV = ["sh", "-c", [
+  "printf '\\n  bond-app · preparando el run\\n\\n'",
+  "printf '  Se clona el código y, en un hub, un agente de solo lectura revisa si al hub le falta\\n'",
+  "printf '  algo para la historia (hasta 5 minutos). Después arranca gru, el agente principal,\\n'",
+  "printf '  y esta pestaña se cierra sola. El estado está en el panel Agentes.\\n\\n'",
+  "exec sh",
+].join("; ")];
+
 /** "bond-run-x/t3" -> "bond-run-x"; null for a terminal of this computer. */
 export function machineOf(addr) {
   const s = String(addr ?? "");
@@ -735,4 +748,26 @@ export function analysisWarnings(run, ticket) {
   if (gaps.length) parts.push(`${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"}${blocking ? "" : " (seguido sin ellos)"}`);
   if (warnings.length) parts.push(`${warnings.length} ${warnings.length === 1 ? "aviso" : "avisos"}`);
   return { blocking, count, label: `Análisis del hub · ${parts.join(" · ")}`, gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
+}
+
+/**
+ * While the run has no agents yet: what bond-app is doing and for how long («m:ss»), so a
+ * hub analysis (minutes) does not look like a hung run. Null once the run is past it.
+ * The start is the run's last change (updated_at): the analysis changes nothing while it runs.
+ */
+export function preparingNotice(run, now = Date.now()) {
+  if (!run) return null;
+  const since = Date.parse(run.updated_at ?? run.started_at ?? run.created_at ?? "");
+  const secs = Number.isFinite(since) ? Math.max(0, Math.floor((now - since) / 1000)) : null;
+  const clock = secs === null ? "" : ` · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  if (run.state === "queued") {
+    return { title: `Preparando el contenedor${clock}`, detail: "Se crea el contenedor del run y se clona el código. Después arrancan los agentes." };
+  }
+  if (run.state === "analyzing") {
+    return {
+      title: `Analizando el hub${clock} · hasta 5 min`,
+      detail: "Un agente de solo lectura revisa si al hub le falta algo para la historia. Al terminar arranca gru (o, si falta algo, el run te lo pide aquí).",
+    };
+  }
+  return null;
 }
