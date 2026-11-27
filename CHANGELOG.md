@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.2 — 2026-11-27
+
+### Correcciones
+
+- **macOS: el orquestador no arrancaba como servicio** ([#5](https://github.com/jmanuelcorral/bond-app/issues/5)). `bond-app start` se niega a arrancar si el servicio de usuario está activo, para no tener dos orquestadores en el mismo puerto. Pero launchd da el servicio por activo mientras lo arranca, así que el servicio se veía a sí mismo, salía y launchd lo relanzaba en bucle. Ahora el servicio arranca con `bond-app start --as-service`. En macOS también se reconoce el nombre que launchd da al proceso, así que basta con actualizar y reiniciar el servicio (`bond-app service restart`).
+- **`bond-app update` con bond de Homebrew:** antes fallaba con `EEXIST` y se paraba sin actualizar bond-app. Ahora actualiza bond por la misma vía por la que se instaló: `brew upgrade jmanuelcorral/tap/bond`, npm o `bond update` para su binario. Si bond no se puede actualizar, avisa y sigue con bond-app. `bond-app setup` hace lo mismo cuando bond está por debajo del mínimo.
+- **Ajustes → Avanzado:** «Actualizar», «Exportar diagnóstico» y «Abrir issue en GitHub» abrían su espacio detrás del diálogo y parecía que no hacían nada. Ahora Ajustes se cierra, el espacio sale delante y, si algo falla, aparece un aviso.
+
 ## v0.3.1 — 2026-11-27
 
 ### Novedades
