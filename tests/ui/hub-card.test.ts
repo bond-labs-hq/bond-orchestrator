@@ -59,7 +59,7 @@ describe('P5 board: hub cards', () => {
     const cols = model.groupByColumn([a]);
     assert.strictEqual(cols.find((c: { id: string }) => c.id === 'ready').cards.length, 1);
     const [r] = model.buildCards([hubTicket], [run({ state: 'running', failure_reason: null, hc_terminal: 'bond-r1/t1' })]);
-    assert.strictEqual(r.canDeliver, true);
+    assert.strictEqual(r.canDeliver, undefined);
     assert.strictEqual(r.canOpen, true);
   });
 
@@ -86,7 +86,7 @@ describe('P5 board: hub cards', () => {
     const [s] = model.buildCards([single], [run({ state: 'running', failure_reason: null, hub_analysis: null })]);
     assert.strictEqual(s.hub, null);
     assert.strictEqual(s.repo, 'o/a');
-    assert.strictEqual(s.canDeliver, true);
+    assert.strictEqual(s.canFinish, true);
   });
 
   it('approving posts to the run\'s hub/approve endpoint', async () => {

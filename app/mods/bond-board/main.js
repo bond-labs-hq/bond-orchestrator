@@ -1113,7 +1113,6 @@ export default class BondBoard extends View {
     if (card.canNudge) return ["nudge", "Desbloquear…", () => this.openNudge(card)];
     if (card.canApprove) return ["approve", "Aprobar…", () => this.openApprove(card)];
     if (card.canProceed) return ["proceed", "Seguir…", () => this.openProceed(card)];
-    if (card.canDeliver) return ["deliver", "Entregar…", () => this.openDeliver(card)];
     if (card.canLaunch) return ["launch", "Lanzar…", () => this.openLaunch(card)];
     return null;
   }
@@ -2458,9 +2457,6 @@ export default class BondBoard extends View {
       )
       .when(Boolean(card.canLaunch) && shown !== "launch", (el) =>
         el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card), true))
-      )
-      .when(Boolean(card.canDeliver) && shown !== "deliver", (el) =>
-        el.child(item(`menu-deliver-${card.id}`, "Entregar…", "↑", false, () => this.openDeliver(card), true))
       )
       .when(Boolean(card.canNudge) && shown !== "nudge", (el) =>
         el.child(item(`menu-nudge-${card.id}`, "Desbloquear…", "💬", false, () => this.openNudge(card), true))

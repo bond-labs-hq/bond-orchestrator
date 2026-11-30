@@ -113,12 +113,12 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     ];
     const cards = model.buildCards([...tickets, ...p4Tickets], [...runs, ...p4Runs], {}, NOW);
     const by = (id: string) => cards.find((x: { id: string }) => x.id === id);
-    assert.strictEqual(by('t-run').canDeliver, true);
+    assert.strictEqual(by('t-run').canDeliver, undefined);
     assert.strictEqual(by('t-run').canFinish, true);
     assert.strictEqual(by('t-run').canNudge, false);
     assert.strictEqual(by('t-b').canNudge, true);
     assert.strictEqual(by('t-b').canFinish, false);
-    assert.strictEqual(by('t-b').canDeliver, false);
+    assert.strictEqual(by('t-b').canDeliver, undefined);
     assert.strictEqual(by('t-b').failureReason, 'verification_failed');
     assert.strictEqual(by('t-b').verifyFailures, 3);
     assert.strictEqual(by('t-b').canOpen, true, 'a blocked run keeps its session');
@@ -126,7 +126,7 @@ describe('bond-board model (P3 criteria 1 and 2)', () => {
     assert.strictEqual(by('t-w').canFinish, true);
     assert.strictEqual(by('t-w').canOpen, true);
     assert.strictEqual(by('t-pr').prUrl, 'https://github.com/o/r/pull/3');
-    assert.strictEqual(by('t-pr').canDeliver, false);
+    assert.strictEqual(by('t-pr').canDeliver, undefined);
     assert.strictEqual(by('t-pr').canFinish, false);
 
     // D23: every live run card (any column) offers «Shell del contenedor» and shows the docker exec command
@@ -2091,7 +2091,7 @@ describe('cabecera de sesión en una línea (2026-11-23)', () => {
   });
   it('acción principal por prioridad y el menú de sesión no la repite', () => {
     const prim = src.slice(src.indexOf('  primaryAction(card) {'), src.indexOf('  renderSessionBar(card) {'));
-    const order = ['canNudge', 'canApprove', 'canDeliver', 'canLaunch'].map((k) => prim.indexOf(k));
+    const order = ['canNudge', 'canApprove', 'canLaunch'].map((k) => prim.indexOf(k));
     assert.deepStrictEqual([...order].sort((a, b) => a - b), order);
     assert.match(src, /\.when\(Boolean\(card\.canNudge\) && shown !== "nudge"/);
     assert.match(src, /\.when\(Boolean\(card\.canOpen\) && !inSession/);

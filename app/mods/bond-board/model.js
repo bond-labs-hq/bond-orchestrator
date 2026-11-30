@@ -257,10 +257,9 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       containerName,
       containerCommand,
       canShell,
-      // P4: delivery, blocked runs and the PR.
+      // P4: blocked runs and the PR.
       verifyFailures: Number(run?.verify_failures || 0),
-      // P5/P7: delivery can be requested on running or finished; nudge on blocked runs (e.g. hub_incomplete)
-      canDeliver: Boolean(run && (run.state === "running" || run.state === "finished") && !run.pr_url),
+      // P5/P7: nudge on blocked runs (e.g. hub_incomplete)
       canNudge: Boolean(run && run.state === "blocked"),
       canFinish: Boolean(run && (run.state === "running" || run.state === "waiting")),
       hubBlocked,
