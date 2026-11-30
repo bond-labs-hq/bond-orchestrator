@@ -24,7 +24,7 @@ import { api, hcGet, apiUrl } from "./api.js";
 import { CONFIG } from "./config.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
-  deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, deleteTicket, getDeletePreview,
+  deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, upgradeRunContainer, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
   searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies,
@@ -678,6 +678,33 @@ export default class BondBoard extends View {
     });
   }
 
+  openUpgrade(card) {
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 500,
+      props: { view: "upgrade", runId: card.run.id, title: card.title },
+    });
+  }
+
+  upgrade(cx) {
+    if (this.busy) return;
+    const p = props();
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await upgradeRunContainer(api, p.runId);
+        notify({ title: "Contenedor actualizado", body: `${p.title}: sigue en la imagen actual`, level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(p.overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
   openCreate() {
     openOverlay(createOverlay());
   }
@@ -985,7 +1012,9 @@ export default class BondBoard extends View {
         .text_color(d.status === "failed" ? t.blocked : t.accent)).child(String(`${d.name}: PR #${d.prNumber}`))))
       .when(Boolean(card.prUrl) && (card.deliveries || []).length === 0, (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.accent).truncate()).child(`PR #${card.prNumber}`)))
       .when(card.verifyFailures > 0 && card.status !== "pr_ready" && card.status !== "finished",
-        (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.dim)).child(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)));
+        (el) => el.child(mono(div().text_size(UI.text.small).text_color(t.dim)).child(`verificación fallida ${card.verifyFailures} ${card.verifyFailures === 1 ? "vez" : "veces"}`)))
+      .when(Boolean(card.imageOutdated),
+        (el) => el.child(mono(div().text_size(UI.text.tiny).text_color(stateColor(t, "waiting"))).child("Imagen desactualizada")));
 
     return h_flex().id(`card-${card.id}`).flex_none().items_stretch().rounded(UI.radiusLg).overflow_hidden()
       .bg(isSelected ? t.selected : t.surface)
@@ -2449,6 +2478,9 @@ export default class BondBoard extends View {
       .when(Boolean(card.containerCommand), (el) =>
         el.child(item(`menu-copy-docker-${card.id}`, "Copiar docker exec", "📋", false, (cx) => this.copyToClipboard(card.containerCommand, cx)))
       )
+      .when(Boolean(card.canUpgrade), (el) =>
+        el.child(item(`menu-upgrade-${card.id}`, "Actualizar contenedor…", "↻", false, () => this.openUpgrade(card), true))
+      )
       .when(Boolean(card.canCancel), (el) =>
         el.child(item(`menu-cancel-${card.id}`, "Cancelar run…", "✕", true, () => this.openCancel(card), true))
       )
@@ -2587,6 +2619,15 @@ export default class BondBoard extends View {
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
         this.button("dlg-proceed", this.busy ? "Arrancando…" : "Seguir sin ellos", "primary", (cx) => this.proceed(cx)),
+      ]);
+    }
+    if (this.view === "upgrade") {
+      return this.renderDialog(`Actualizar contenedor «${p.title ?? ""}»`, [
+        div().text_size(12.5).text_color(t.muted).child("Reemplaza el contenedor del run por uno nuevo con la imagen actual del runner."),
+        div().text_size(11.5).text_color(t.dim).child("Se conservan /workspace (cambios sin commitear y worktrees) y las sesiones de los agentes. Si algo falla antes de completar el cambio, el contenedor anterior sigue intacto."),
+      ], [
+        this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        this.button("dlg-upgrade", this.busy ? "Actualizando…" : "Actualizar contenedor", "primary", (cx) => this.upgrade(cx)),
       ]);
     }
     if (this.view === "nudge") {

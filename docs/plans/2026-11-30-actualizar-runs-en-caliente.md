@@ -2,8 +2,8 @@
 name: "2026-11-30-actualizar-runs-en-caliente"
 description: "Actualizar contenedores de runs vivos a la nueva imagen del runner sin perder /workspace ni sesiones de agentes"
 created_at: "2026-11-30T11:18:35Z"
-last_implementation_at: "2026-11-30T13:43:40Z"
-has_completed_all_phases: false
+last_implementation_at: "2026-11-30T14:26:30Z"
+has_completed_all_phases: true
 ---
 
 # Actualizar runs en caliente a la nueva imagen
@@ -103,9 +103,9 @@ Permitir actualizar un run vivo (en `waiting` o `blocked`) a la imagen actual de
   - La acción solo está habilitada en `waiting` o `blocked`.
   - `herdr-app check` y `npm run test:ui` pasan en verde.
 - Actions:
-  - [ ] Exponer la comprobación de imagen desactualizada en el backend/API.
-  - [ ] Añadir estado, diálogo de confirmación y acción en `bond-board`.
-  - [ ] Añadir tests de UI (`tests/ui/`) y unitarios de API.
+  - [x] Exponer la comprobación de imagen desactualizada en el backend/API.
+  - [x] Añadir estado, diálogo de confirmación y acción en `bond-board`.
+  - [x] Añadir tests de UI (`tests/ui/`) y unitarios de API.
 - Verification: `npm run typecheck && npm test && npm run test:ui`.
 - Risks and recovery: la comprobación de imagen no debe bloquear la respuesta de `GET /runs` (usar caché o inspección ligera).
 
@@ -115,8 +115,8 @@ Permitir actualizar un run vivo (en `waiting` o `blocked`) a la imagen actual de
 | --- | --- | --- | --- | --- |
 | P1 | implemented | passed | accepted | `npm run typecheck`, `npm test` (639/639), `tests/integration/upgrade-container.test.ts` (1/1) sobre working tree (`f2e065a` + cambios locales) |
 | P2 | implemented | passed | accepted | `npm run typecheck`, `npm test` (640/640), `tests/integration/upgrade-container.test.ts` (1/1) sobre working tree (`5b0a222` + cambios locales) |
-| P3 | pending | not_run | pending | none yet |
+| P3 | implemented | passed | accepted | `npm run typecheck`, `npm test` (641/641), `npm run test:ui` (147/147) y `app:install` sobre working tree (`e50d4ee` + cambios locales) |
 
 ## Next step
 
-Ejecutar la última fase (**P3**: detección de imagen desactualizada y acción en la UI) de [docs/plans/2026-11-30-actualizar-runs-en-caliente.md](docs/plans/2026-11-30-actualizar-runs-en-caliente.md). Responde **«ejecutar P3»** para empezar, o **«parar»** si lo dejamos aquí.
+Todas las fases (`P1`–`P3`) están implementadas, verificadas y aceptadas. Puedes reiniciar el orquestador para probar la actualización en vivo o hacer `git push` cuando quieras publicar.

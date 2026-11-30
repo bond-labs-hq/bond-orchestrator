@@ -266,6 +266,8 @@ export function buildCards(tickets, runs, agentStatus = {}, now = Date.now()) {
       hubBlocked,
       canApprove: hubBlocked && Boolean(analysis && analysis.fixable > 0),
       canProceed: hubBlocked && Boolean(analysis?.opinionOnly),
+      imageOutdated: Boolean(run?.image_outdated),
+      canUpgrade: Boolean(run && (run.state === "waiting" || run.state === "blocked") && run.container_name && run.image_outdated),
       prUrl: run?.pr_url ?? null,
       prNumber: run?.pr_number ?? null,
     };
@@ -392,6 +394,11 @@ export async function proceedHub(api, runId) {
 /** P5 «Aprobar arreglos»: apply the analysis' fixes in the hub and analyse again. */
 export async function approveHubFixes(api, runId) {
   return api(`/runs/${encodeURIComponent(runId)}/hub/approve`, { method: "POST", body: {} });
+}
+
+/** Plan 2026-11-30 P3: replace a waiting/blocked run's container with the current runner image. */
+export async function upgradeRunContainer(api, runId) {
+  return api(`/runs/${encodeURIComponent(runId)}/upgrade-container`, { method: "POST", body: {} });
 }
 
 /** "Estimated cost" shown before launching: the run's budget cap and timeout. */

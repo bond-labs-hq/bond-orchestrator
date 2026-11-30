@@ -513,7 +513,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const ticketId = parsedUrl.searchParams.get('ticket_id') || undefined;
           const state = (parsedUrl.searchParams.get('state') as RunState) || undefined;
           const runs = orchestrator.runRepo.list({ ticketId, state });
-          sendJson(200, runs);
+          sendJson(200, runs.map((r) => orchestrator.annotateRun(r)));
           return;
         }
         if (method === 'POST') {
@@ -918,7 +918,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             sendJson(404, { error: 'Run not found' });
             return;
           }
-          sendJson(200, run);
+          sendJson(200, orchestrator.annotateRun(run));
           return;
         }
         if (method === 'DELETE') {

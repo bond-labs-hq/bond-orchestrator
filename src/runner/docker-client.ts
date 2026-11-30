@@ -574,6 +574,15 @@ export class DockerClient {
    *  asks for the setup state every few seconds (plan bond-app-ajustes-imagen P2). */
   private manifestCache: { id: string; info: RunnerImageInfo } | null = null;
 
+  async inspectImageId(image: string): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], { timeout: 5000 });
+      return String(stdout).trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
   async inspectRunnerImage(image: string): Promise<RunnerImageInfo> {
     let id: string;
     let recipe: string | undefined;

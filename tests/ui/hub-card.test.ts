@@ -94,4 +94,22 @@ describe('P5 board: hub cards', () => {
     await model.approveHubFixes(async (p: string, o: unknown) => { calls.push([p, o]); return {}; }, 'r 1');
     assert.deepStrictEqual(calls, [['/runs/r%201/hub/approve', { method: 'POST', body: {} }]]);
   });
+
+  it('Plan 2026-11-30 P3: outdated image enables «Actualizar contenedor…» only in waiting/blocked', async () => {
+    const [w] = model.buildCards([hubTicket], [run({ state: 'waiting', container_name: 'c1', image_outdated: true })]);
+    assert.strictEqual(w.imageOutdated, true);
+    assert.strictEqual(w.canUpgrade, true);
+    const [b] = model.buildCards([hubTicket], [run({ state: 'blocked', container_name: 'c1', image_outdated: true })]);
+    assert.strictEqual(b.canUpgrade, true);
+    const [r] = model.buildCards([hubTicket], [run({ state: 'running', failure_reason: null, container_name: 'c1', image_outdated: true })]);
+    assert.strictEqual(r.imageOutdated, true);
+    assert.strictEqual(r.canUpgrade, false, 'running runs cannot upgrade directly');
+    const [cur] = model.buildCards([hubTicket], [run({ state: 'waiting', container_name: 'c1', image_outdated: false })]);
+    assert.strictEqual(cur.imageOutdated, false);
+    assert.strictEqual(cur.canUpgrade, false);
+
+    const calls: Array<[string, unknown]> = [];
+    await model.upgradeRunContainer(async (p: string, o: unknown) => { calls.push([p, o]); return {}; }, 'r 1');
+    assert.deepStrictEqual(calls, [['/runs/r%201/upgrade-container', { method: 'POST', body: {} }]]);
+  });
 });

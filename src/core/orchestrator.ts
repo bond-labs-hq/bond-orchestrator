@@ -335,6 +335,9 @@ export class Orchestrator {
   private approving = new Set<string>();
   // Plan 2026-11-30 P1: runs whose container is being replaced with the current runner image.
   private upgrading = new Set<string>();
+  // Plan 2026-11-30 P3: non-blocking cache of whether a live run's container uses an outdated image.
+  private imageOutdatedCache = new Map<string, { at: number; containerId: string; image: string; outdated: boolean }>();
+  private imageOutdatedInFlight = new Set<string>();
   // P5 review M-2: a person's instructions for the hub agent («Desbloquear»), per run.
   private analysisNotes = new Map<string, string>();
   // P7 / D6-rev (2026-11-25): per-run long-lived docker exec FIFO watcher for 'bond-app pr' channel
@@ -3119,6 +3122,48 @@ export class Orchestrator {
   }
 
   /**
+   * Plan 2026-11-30 P3: non-blocking check of whether a live run's container uses a different
+   * image than `this.config.runnerImage`. Returns the cached value immediately and refreshes
+   * in the background when stale.
+   */
+  isRunImageOutdated(run: Run): boolean {
+    if (!run.container_name || !['running', 'waiting', 'blocked'].includes(run.state)) return false;
+    const cached = this.imageOutdatedCache.get(run.id);
+    const now = Date.now();
+    const fresh = cached && cached.containerId === (run.container_id || '') && cached.image === this.config.runnerImage && now - cached.at < 30_000;
+    if (!fresh && !this.imageOutdatedInFlight.has(run.id)) {
+      this.imageOutdatedInFlight.add(run.id);
+      void this.refreshImageOutdated(run).finally(() => this.imageOutdatedInFlight.delete(run.id));
+    }
+    return cached?.containerId === (run.container_id || '') && cached?.image === this.config.runnerImage ? cached.outdated : false;
+  }
+
+  annotateRun(run: Run): Run & { image_outdated?: boolean } {
+    return this.isRunImageOutdated(run) ? { ...run, image_outdated: true } : run;
+  }
+
+  private async refreshImageOutdated(run: Run): Promise<void> {
+    if (!run.container_name) return;
+    try {
+      const targetImage = this.config.runnerImage;
+      const [ctr, targetId] = await Promise.all([
+        this.dockerClient.inspectContainer(run.container_name),
+        typeof this.dockerClient.inspectImageId === 'function' ? this.dockerClient.inspectImageId(targetImage) : Promise.resolve(null),
+      ]);
+      const ctrImageId = typeof ctr?.Image === 'string' ? ctr.Image : null;
+      const outdated = Boolean(ctrImageId && targetId && ctrImageId !== targetId);
+      this.imageOutdatedCache.set(run.id, {
+        at: Date.now(),
+        containerId: run.container_id || '',
+        image: targetImage,
+        outdated,
+      });
+    } catch {
+      // Non-blocking: leave cache untouched if Docker is unavailable.
+    }
+  }
+
+  /**
    * Plan 2026-11-30 P1: replace a waiting/blocked run's container with a fresh one running
    * `this.config.runnerImage`, preserving `/workspace` and agent sessions with rollback on failure.
    */
@@ -3317,6 +3362,12 @@ export class Orchestrator {
       }
 
       this.stuckByRun.delete(runId);
+      this.imageOutdatedCache.set(runId, {
+        at: Date.now(),
+        containerId: newContainer.containerId,
+        image: this.config.runnerImage,
+        outdated: false,
+      });
       const updated = this.runRepo.get(runId)!;
       this.agentEvent(updated, 'run.container_upgraded', {
         from_container: oldContainer,

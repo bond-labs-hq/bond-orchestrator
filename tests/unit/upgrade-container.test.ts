@@ -20,6 +20,8 @@ function makeHarness(opts: {
   failCopy?: boolean;
   healthy?: boolean;
   mounts?: Array<{ Type: string; Name: string }>;
+  containerImageId?: string;
+  targetImageId?: string;
 } = {}) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-upgrade-unit-'));
   const db = initDatabase(':memory:');
@@ -38,8 +40,15 @@ function makeHarness(opts: {
     async inspectRunnerImage() {
       return { present: opts.imagePresent ?? true, agents: ['pi'], tools: ['esenciales'] };
     },
+    async inspectImageId() {
+      return opts.targetImageId ?? 'sha256:target';
+    },
     async inspectContainer(name: string) {
-      return { NetworkSettings: { Networks: { [`bond-net-${name}`]: {} } }, ...(opts.mounts ? { Mounts: opts.mounts } : {}) };
+      return {
+        Image: opts.containerImageId ?? 'sha256:target',
+        NetworkSettings: { Networks: { [`bond-net-${name}`]: {} } },
+        ...(opts.mounts ? { Mounts: opts.mounts } : {}),
+      };
     },
     async stopContainer(name: string) {
       calls.push(`stopContainer:${name}`);
@@ -266,6 +275,31 @@ describe('Plan 2026-11-30 P1: upgradeRunContainer', () => {
       assert.ok(hFail.calls.includes(`startContainer:bond-app-${rf.id}`), 'restarts old container on rollback');
     } finally {
       hFail.cleanup();
+    }
+  });
+
+  it('P3: annotates GET /runs and GET /runs/:id with image_outdated without blocking', async () => {
+    const h = makeHarness({ containerImageId: 'sha256:old-img', targetImageId: 'sha256:new-img' });
+    const srv = createServer(h.orchestrator);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const addr = srv.address() as { port: number };
+    const base = `http://127.0.0.1:${addr.port}`;
+    const headers = { Authorization: `Bearer ${h.config.authToken}` };
+    try {
+      const t = h.ticketRepo.create({ title: 'outdated', repo_url: 'https://github.com/org/repo.git', bondify: false });
+      const run = h.orchestrator.createRun(t.id);
+      h.runRepo.update(run.id, { state: 'waiting', container_id: 'old-cid', container_name: `bond-app-${run.id}`, hc_machine: 'm-old' });
+
+      // First call triggers background refresh without blocking; second call sees cached outdated=true.
+      await fetch(`${base}/api/v1/runs/${run.id}`, { headers });
+      await new Promise((r) => setTimeout(r, 30));
+      const one = (await (await fetch(`${base}/api/v1/runs/${run.id}`, { headers })).json()) as { image_outdated?: boolean };
+      const list = (await (await fetch(`${base}/api/v1/runs`, { headers })).json()) as Array<{ id: string; image_outdated?: boolean }>;
+      assert.strictEqual(one.image_outdated, true);
+      assert.strictEqual(list.find((x) => x.id === run.id)?.image_outdated, true);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      h.cleanup();
     }
   });
 });
