@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.10 — 2026-11-30
+
+### Novedades
+
+- **Activar capacidades nuevas y defaults actuales al actualizar un contenedor.** El diálogo **«Actualizar contenedor…»** (disponible en `waiting` y `blocked` también con la imagen al día) muestra las casillas de **Navegador del host (Playwright MCP)**, **Comprimir contexto (headroom)** y **Docker en el run** pre-marcadas según los valores por defecto actuales del tipo de ticket (en hubs antiguos deja marcado «Navegador del host» por defecto). `POST /api/v1/runs/:id/upgrade-container` acepta `{ host_browser, compress_context, docker, apply_defaults }` y solo guarda los cambios en el ticket cuando el nuevo contenedor arranca con éxito.
+
 ## v0.3.9 — 2026-11-30
 
 ### Novedades
