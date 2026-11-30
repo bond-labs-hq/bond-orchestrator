@@ -627,8 +627,12 @@ export default class BondBoard extends View {
 
   openNudge(card) {
     openOverlay({
-      mod: "bond-board", kind: "dialog", modal: true, width: 480,
-      props: { view: "nudge", runId: card.run.id, title: card.title, reason: card.failureReason, hubBlocked: card.hubBlocked, hub: Boolean(card.hub) },
+      mod: "bond-board", kind: "dialog", modal: true, width: 520,
+      props: {
+        view: "nudge", runId: card.run.id, title: card.title, reason: card.failureReason,
+        hubBlocked: card.hubBlocked, hub: Boolean(card.hub), canProceed: Boolean(card.canProceed),
+        gaps: card.analysis?.gaps ?? [], summary: card.analysis?.summary ?? null,
+      },
     });
   }
 
@@ -2586,8 +2590,11 @@ export default class BondBoard extends View {
       ]);
     }
     if (this.view === "nudge") {
+      const gaps = Array.isArray(p.gaps) ? p.gaps : [];
       return this.renderDialog(`Desbloquear «${p.title ?? ""}»`, [
         div().text_size(12.5).text_color(t.muted).child(p.reason ? `Bloqueado: ${p.reason}` : "El run está bloqueado."),
+        ...(p.hubBlocked && p.summary ? [div().text_size(11.5).text_color(t.foreground).child(`Resumen del agente: ${p.summary}`)] : []),
+        ...(p.hubBlocked ? gaps.map((g) => div().text_size(11.5).text_color(t.dim).child(`◇ ${g.message}`)) : []),
         div().text_size(11.5).text_color(t.dim).child(p.hubBlocked
           ? "El mensaje llega al agente de hub como instrucciones; se reintenta montar lo que falte y el hub se vuelve a analizar."
           : p.hub
@@ -2596,6 +2603,7 @@ export default class BondBoard extends View {
         Textarea.new(this.message).h(110).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        ...(p.canProceed ? [this.button("dlg-nudge-proceed", this.busy ? "Arrancando…" : "Seguir sin ellos", "plain", (cx) => this.proceed(cx))] : []),
         this.button("dlg-nudge", this.busy ? "Enviando…" : "Enviar y reanudar", "primary", (cx) => this.nudge(cx)),
       ]);
     }

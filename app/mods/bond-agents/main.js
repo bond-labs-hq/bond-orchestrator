@@ -542,9 +542,34 @@ export default class BondAgents extends View {
         .children(w.warnings.map((x) => item(`· ${x}`, t.foreground))))
       .when(Boolean(w.summary), (el) => el.child(head("Resumen del agente de hub")).child(item(w.summary, t.dim)))
       .when(Boolean(w.checkedAt), (el) => el.child(mono(div().pt(4).text_size(UI.text.tiny).text_color(t.dim)).child(`Analizado: ${w.checkedAt}`)))
-      .child(h_flex().pt(6).justify_end()
+      .when(Boolean(this.anError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(String(this.anError))))
+      .child(h_flex().pt(6).gap(8).justify_end()
+        .when(Boolean(w.canProceed && w.runId), (el) => el
+          .child(h_flex().id("an-proceed").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
+            .bg(t.accent).text_color(t.chrome).cursor_pointer()
+            .on_click((_e, cx) => this.proceedAnalysis(w.runId, p.title, p.overlay, cx))
+            .child(this.anBusy ? "Arrancando…" : "Seguir sin ellos")))
         .child(h_flex().id("an-close").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
           .border_1().border_color(t.border).bg(t.surface).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Cerrar")));
+  }
+
+  proceedAnalysis(runId, title, overlay, cx) {
+    if (this.anBusy || !runId) return;
+    this.anBusy = true;
+    this.anError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await api(`/runs/${encodeURIComponent(runId)}/hub/proceed`, { method: "POST", body: {} });
+        notify({ title: "Equipo en marcha", body: `${title || runId}: sigue sin los repos que pedía el análisis`, level: "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(overlay);
+      } catch (e) {
+        this.anError = String(e?.message ?? e);
+        this.anBusy = false;
+        cx.notify();
+      }
+    });
   }
 
   openRelaunch(runId, name, reason = null) {

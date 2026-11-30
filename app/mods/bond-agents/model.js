@@ -732,6 +732,8 @@ export function loopMessageBody(textIn) {
  * warnings). `blocking`: the run is stopped by the gaps; else they are notices (the person
  * went on without them, or bond hub check warnings). The detail goes in a dialog.
  */
+const HUB_OPINION_GAPS = new Set(["missing_repo", "agent_not_ready"]);
+
 export function analysisWarnings(run, ticket) {
   const a = run?.hub_analysis || ticket?.analysis;
   if (!a || typeof a !== "object") return null;
@@ -750,7 +752,11 @@ export function analysisWarnings(run, ticket) {
   const parts = [];
   if (gaps.length) parts.push(`${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"}${blocking ? "" : " (seguido sin ellos)"}`);
   if (warnings.length) parts.push(`${warnings.length} ${warnings.length === 1 ? "aviso" : "avisos"}`);
-  return { blocking, count, label: `Análisis del hub · ${parts.join(" · ")}`, gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
+  const canProceed = Boolean(
+    run && run.state === "blocked" && run.failure_reason === "hub_incomplete" &&
+    gaps.length > 0 && a.gaps.every((g) => HUB_OPINION_GAPS.has(g?.kind))
+  );
+  return { blocking, canProceed, runId: run?.id ?? null, count, label: `Análisis del hub · ${parts.join(" · ")}`, gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
 }
 
 /**
