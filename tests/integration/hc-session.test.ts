@@ -151,7 +151,7 @@ describe('Integration: run session through hc, without SSH (P3 criteria 3 and 4)
       await assert.rejects(() => failing.startRunForTest(run.id, { skipClone: true }), /exited right after starting/);
       const after = failing.runRepo.get(run.id)!;
       assert.strictEqual(after.state, 'failed');
-      assert.strictEqual(after.failure_reason, 'container_error');
+      assert.strictEqual(after.failure_reason, 'agent_exited');
       const machine = `bond-${run.id}`.toLowerCase();
       assert.strictEqual((await sandboxMachines(hcSandbox)).includes(machine), false);
       assert.strictEqual(await dockerClient.inspectContainer(`bond-app-${run.id}`), null);

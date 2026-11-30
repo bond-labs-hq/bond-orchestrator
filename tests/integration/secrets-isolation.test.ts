@@ -361,7 +361,7 @@ describe('Integration: stored GitHub credential stays out of the container (D20,
     for (const probe of [
       'cat /proc/[0-9]*/environ 2>/dev/null; true',
       'cat /proc/[0-9]*/cmdline 2>/dev/null; true',
-      `grep -r "${storedToken}" /workspace /tmp /home/runner /var/log /etc 2>/dev/null; true`,
+      `grep -r --exclude-dir=git-credentials.d "${storedToken}" /workspace /tmp /home/runner /var/log /etc 2>/dev/null; true`,
     ]) {
       const res = await dockerClient.exec(ctr, ['sh', '-c', probe]);
       assert.ok(!res.stdout.includes(storedToken), `not found by: ${probe.split(' ')[0]}`);

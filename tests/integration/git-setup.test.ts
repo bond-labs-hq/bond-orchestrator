@@ -36,11 +36,9 @@ describe('Integration: git en el run (identidad, credenciales, pre-push)', { ski
     assert.strictEqual(sh('stat -c %a ~/.config/bond-app/git-credentials.d/dev.azure.com').stdout.trim(), '600');
   });
 
-  it('pre-push: la rama del run sí; main, borrar, no fast-forward y .github/workflows no', () => {
+  it('sin restricciones de push dentro del run (decisión 2026-11-27): hace push y no deja pre-push', () => {
     assert.strictEqual(sh('cd /tmp/repo && git push -q').status, 0);
-    assert.match(sh('cd /tmp/repo && git push origin HEAD:main').stderr, /solo se hace push de su rama/);
-    assert.match(sh('cd /tmp/repo && git push origin :feat/x').stderr, /no se borra/);
-    assert.match(sh('cd /tmp/repo && git commit -q --amend -m rewritten && git push --force').stderr, /no es fast-forward/);
-    assert.match(sh('cd /tmp/repo && git reset -q --hard origin/feat/x && mkdir -p .github/workflows && echo x > .github/workflows/ci.yml && git add -A && git commit -q -m wf && git push').stderr, /\.github\/workflows/);
+    assert.notStrictEqual(sh('git config --global --get core.hooksPath').status, 0);
+    assert.notStrictEqual(sh('test -e ~/.config/bond-app/git-hooks/pre-push').status, 0);
   });
 });

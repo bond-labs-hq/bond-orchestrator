@@ -213,6 +213,7 @@ describe('Integration: Git Clone and Branch Checkout (Criterion 4, 10, D14, N4)'
       repo_url: repoUrl,
       base_branch: 'develop',
       target_branch: 'feat/ticket-checkout-success',
+      bondify: false,
     });
     const run = orchestrator.createRun(ticket.id);
     cleanupRuns.push(run.id);
