@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.9 — 2026-11-30
+
+### Novedades
+
+- **Actualizar contenedores de runs en caliente.** Los runs en `waiting` o `blocked` con una imagen distinta a la actual muestran *«Imagen desactualizada»* en la tarjeta y la acción **«Actualizar contenedor…»** en el menú `⋯` (`POST /api/v1/runs/:id/upgrade-container`). Reemplaza el contenedor de forma atómica con rollback si falla, conservando `/workspace` (mediante volumen exclusivo `bond-ws-<runId>` en runs nuevos o *tar stream* en runs anteriores) y las sesiones de los agentes.
+- **Acciones directas y scroll en «Análisis del hub».** El diálogo «Análisis del hub» fija cabecera y botones, muestra su contenido con scroll y ofrece directamente **«Aprobar arreglos»**, **«Seguir sin ellos»** y **«Desbloquear…»** según corresponda (también disponibles en el diálogo «Desbloquear…»).
+
+### Correcciones
+
+- Al actualizar el contenedor de un run, el relé de «Navegador del host» se desacopla del contenedor anterior antes de eliminarlo.
+
 ## v0.3.8 — 2026-11-30
 
 ### Novedades
