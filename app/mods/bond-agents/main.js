@@ -526,31 +526,59 @@ export default class BondAgents extends View {
     const item = (text, color) => div().text_size(12).text_color(color).child(String(text));
     return v_flex().id("bond-analysis").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().p(18).gap(8).bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
-      .max_h(640).overflow_y_scrollbar()
-      .child(h_flex().items_center()
+      .max_h(640)
+      .child(h_flex().flex_none().items_center()
         .child(div().flex_1().text_size(UI.text.title + 2).font_semibold().child("Análisis del hub"))
         .child(div().text_size(UI.text.small).text_color(t.dim).child("Esc")))
-      .when(Boolean(p.title), (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).truncate().child(String(p.title))))
-      .child(div().text_size(UI.text.small).text_color(t.dim).child(w.blocking
-        ? "Bloquean el run: arréglalos («Aprobar arreglos…» o «Desbloquear…» en la tarjeta) o sigue sin ellos («Seguir sin ellos…»)."
+      .when(Boolean(p.title), (el) => el.child(div().flex_none().text_size(UI.text.small).text_color(t.dim).truncate().child(String(p.title))))
+      .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(w.blocking
+        ? "Bloquean el run: arréglalos («Aprobar arreglos» o «Desbloquear…» en la tarjeta) o sigue sin ellos («Seguir sin ellos»)."
         : "No bloquean: el run sigue. Quedan aquí por si alguno importa."))
-      .when((w.gaps ?? []).length > 0, (el) => el
-        .child(head(w.blocking ? "Huecos" : "Huecos (seguido sin ellos)"))
-        .children(w.gaps.map((g) => item(`· ${g.message}${g.fixable ? " (se arregla solo)" : ""}`, w.blocking ? t.blocked : t.foreground))))
-      .when((w.warnings ?? []).length > 0, (el) => el
-        .child(head("Avisos"))
-        .children(w.warnings.map((x) => item(`· ${x}`, t.foreground))))
-      .when(Boolean(w.summary), (el) => el.child(head("Resumen del agente de hub")).child(item(w.summary, t.dim)))
-      .when(Boolean(w.checkedAt), (el) => el.child(mono(div().pt(4).text_size(UI.text.tiny).text_color(t.dim)).child(`Analizado: ${w.checkedAt}`)))
-      .when(Boolean(this.anError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(String(this.anError))))
-      .child(h_flex().pt(6).gap(8).justify_end()
+      .child(v_flex().id("an-body").flex_1().min_h(0).max_h(440).gap(8).pr(4).overflow_y_scrollbar()
+        .when((w.gaps ?? []).length > 0, (el) => el
+          .child(head(w.blocking ? "Huecos" : "Huecos (seguido sin ellos)"))
+          .children(w.gaps.map((g) => item(`· ${g.message}${g.fixable ? " (se arregla solo)" : ""}`, w.blocking ? t.blocked : t.foreground))))
+        .when((w.warnings ?? []).length > 0, (el) => el
+          .child(head("Avisos"))
+          .children(w.warnings.map((x) => item(`· ${x}`, t.foreground))))
+        .when(Boolean(w.summary), (el) => el.child(head("Resumen del agente de hub")).child(item(w.summary, t.dim)))
+        .when(Boolean(w.checkedAt), (el) => el.child(mono(div().pt(4).text_size(UI.text.tiny).text_color(t.dim)).child(`Analizado: ${w.checkedAt}`))))
+      .when(Boolean(this.anError), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(String(this.anError))))
+      .child(h_flex().flex_none().pt(6).gap(8).justify_end()
+        .when(Boolean(w.canApprove && w.runId), (el) => el
+          .child(h_flex().id("an-approve").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
+            .bg(t.accent).text_color(t.chrome).cursor_pointer()
+            .on_click((_e, cx) => this.approveAnalysis(w.runId, p.title, p.overlay, cx))
+            .child(this.anBusy ? "Aplicando…" : "Aprobar arreglos")))
         .when(Boolean(w.canProceed && w.runId), (el) => el
           .child(h_flex().id("an-proceed").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
-            .bg(t.accent).text_color(t.chrome).cursor_pointer()
+            .bg(w.canApprove ? t.surface : t.accent).text_color(w.canApprove ? t.foreground : t.chrome)
+            .when(Boolean(w.canApprove), (b) => b.border_1().border_color(t.border))
+            .cursor_pointer()
             .on_click((_e, cx) => this.proceedAnalysis(w.runId, p.title, p.overlay, cx))
             .child(this.anBusy ? "Arrancando…" : "Seguir sin ellos")))
         .child(h_flex().id("an-close").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
           .border_1().border_color(t.border).bg(t.surface).cursor_pointer().on_click(() => closeOverlay(p.overlay)).child("Cerrar")));
+  }
+
+  approveAnalysis(runId, title, overlay, cx) {
+    if (this.anBusy || !runId) return;
+    this.anBusy = true;
+    this.anError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api(`/runs/${encodeURIComponent(runId)}/hub/approve`, { method: "POST", body: {} });
+        const failed = res?.failed?.length ? `\nSin aplicar: ${res.failed.join("; ")}` : "";
+        notify({ title: res?.failed?.length ? "Arreglos aplicados en parte" : "Arreglos aplicados", body: `${title || runId}: se vuelve a analizar el hub${failed}`, level: res?.failed?.length ? "warning" : "success" });
+        setShared(REFRESH_KEY, Date.now());
+        closeOverlay(overlay);
+      } catch (e) {
+        this.anError = String(e?.message ?? e);
+        this.anBusy = false;
+        cx.notify();
+      }
+    });
   }
 
   proceedAnalysis(runId, title, overlay, cx) {

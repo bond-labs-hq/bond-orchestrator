@@ -752,11 +752,13 @@ export function analysisWarnings(run, ticket) {
   const parts = [];
   if (gaps.length) parts.push(`${gaps.length} ${gaps.length === 1 ? "hueco" : "huecos"}${blocking ? "" : " (seguido sin ellos)"}`);
   if (warnings.length) parts.push(`${warnings.length} ${warnings.length === 1 ? "aviso" : "avisos"}`);
+  const fixable = gaps.filter((g) => g.fixable).length;
+  const canApprove = Boolean(run && run.state === "blocked" && run.failure_reason === "hub_incomplete" && fixable > 0);
   const canProceed = Boolean(
     run && run.state === "blocked" && run.failure_reason === "hub_incomplete" &&
     gaps.length > 0 && a.gaps.every((g) => HUB_OPINION_GAPS.has(g?.kind))
   );
-  return { blocking, canProceed, runId: run?.id ?? null, count, label: `Análisis del hub · ${parts.join(" · ")}`, gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
+  return { blocking, canApprove, canProceed, runId: run?.id ?? null, count, label: `Análisis del hub · ${parts.join(" · ")}`, gaps, warnings, summary: summary ? String(summary) : null, checkedAt: a.checked_at ?? null };
 }
 
 /**

@@ -630,7 +630,7 @@ export default class BondBoard extends View {
       mod: "bond-board", kind: "dialog", modal: true, width: 520,
       props: {
         view: "nudge", runId: card.run.id, title: card.title, reason: card.failureReason,
-        hubBlocked: card.hubBlocked, hub: Boolean(card.hub), canProceed: Boolean(card.canProceed),
+        hubBlocked: card.hubBlocked, hub: Boolean(card.hub), canApprove: Boolean(card.canApprove), canProceed: Boolean(card.canProceed),
         gaps: card.analysis?.gaps ?? [], summary: card.analysis?.summary ?? null,
       },
     });
@@ -2603,6 +2603,7 @@ export default class BondBoard extends View {
         Textarea.new(this.message).h(110).p(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.5),
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
+        ...(p.canApprove ? [this.button("dlg-nudge-approve", this.busy ? "Aplicando…" : "Aprobar arreglos", "plain", (cx) => this.approve(cx))] : []),
         ...(p.canProceed ? [this.button("dlg-nudge-proceed", this.busy ? "Arrancando…" : "Seguir sin ellos", "plain", (cx) => this.proceed(cx))] : []),
         this.button("dlg-nudge", this.busy ? "Enviando…" : "Enviar y reanudar", "primary", (cx) => this.nudge(cx)),
       ]);
