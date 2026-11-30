@@ -545,6 +545,23 @@ export default class BondAgents extends View {
         .when(Boolean(w.checkedAt), (el) => el.child(mono(div().pt(4).text_size(UI.text.tiny).text_color(t.dim)).child(`Analizado: ${w.checkedAt}`))))
       .when(Boolean(this.anError), (el) => el.child(div().flex_none().text_size(12).text_color(t.blocked).child(String(this.anError))))
       .child(h_flex().flex_none().pt(6).gap(8).justify_end()
+        .when(Boolean(w.blocking && w.runId), (el) => el
+          .child(h_flex().id("an-nudge").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
+            .when(!w.canApprove && !w.canProceed, (b) => b.bg(t.accent).text_color(t.chrome))
+            .when(Boolean(w.canApprove || w.canProceed), (b) => b.border_1().border_color(t.border).bg(t.surface))
+            .cursor_pointer()
+            .on_click(() => {
+              closeOverlay(p.overlay);
+              openOverlay({
+                mod: "bond-board", kind: "dialog", modal: true, width: 520,
+                props: {
+                  view: "nudge", runId: w.runId, title: p.title, reason: "hub_incomplete",
+                  hubBlocked: true, hub: true, canApprove: Boolean(w.canApprove), canProceed: Boolean(w.canProceed),
+                  gaps: w.gaps ?? [], summary: w.summary ?? null,
+                },
+              });
+            })
+            .child("Desbloquear…")))
         .when(Boolean(w.canApprove && w.runId), (el) => el
           .child(h_flex().id("an-approve").h(28).px(14).items_center().rounded(UI.radius).text_size(12.5).font_semibold()
             .bg(t.accent).text_color(t.chrome).cursor_pointer()
