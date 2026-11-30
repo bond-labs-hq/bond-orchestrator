@@ -534,7 +534,7 @@ export default class BondAgents extends View {
       .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child(w.blocking
         ? "Bloquean el run: arréglalos («Aprobar arreglos» o «Desbloquear…» en la tarjeta) o sigue sin ellos («Seguir sin ellos»)."
         : "No bloquean: el run sigue. Quedan aquí por si alguno importa."))
-      .child(v_flex().id("an-body").flex_1().min_h(0).max_h(440).gap(8).pr(4).overflow_y_scrollbar()
+      .child(v_flex().id("an-body").w_full().max_h(380).gap(8).pr(4).overflow_y_scrollbar()
         .when((w.gaps ?? []).length > 0, (el) => el
           .child(head(w.blocking ? "Huecos" : "Huecos (seguido sin ellos)"))
           .children(w.gaps.map((g) => item(`· ${g.message}${g.fixable ? " (se arregla solo)" : ""}`, w.blocking ? t.blocked : t.foreground))))
