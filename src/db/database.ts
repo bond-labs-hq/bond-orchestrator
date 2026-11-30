@@ -234,6 +234,10 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!ticketCols.some((c) => c.name === 'host_browser')) {
     db.exec('ALTER TABLE tickets ADD COLUMN host_browser INTEGER NOT NULL DEFAULT 0;');
   }
+  // «Comprimir contexto (headroom)»: pi's own providers through a headroom proxy in the run; off.
+  if (!ticketCols.some((c) => c.name === 'compress_context')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN compress_context INTEGER NOT NULL DEFAULT 0;');
+  }
   // Issue #4 (P2): «Login de Azure» (the person's Azure session in the run; off) and its subscription.
   if (!ticketCols.some((c) => c.name === 'azure_login')) {
     db.exec('ALTER TABLE tickets ADD COLUMN azure_login INTEGER NOT NULL DEFAULT 0;');

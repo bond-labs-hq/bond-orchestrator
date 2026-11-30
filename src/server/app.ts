@@ -1438,6 +1438,11 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         }
         return;
       }
+      // «Comprimir contexto (headroom)»: qué proveedores de pi pasarían por el proxy (sin claves).
+      if (pathname === '/api/v1/settings/headroom' && method === 'GET') {
+        sendJson(200, orchestrator.headroomPiStatus());
+        return;
+      }
       // «Nuevo catálogo» (menu Catálogos): the same job as a hub, with `bond catalog create`.
       if (pathname === '/api/v1/catalogs' && method === 'POST') {
         try {

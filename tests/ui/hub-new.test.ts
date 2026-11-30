@@ -89,15 +89,15 @@ describe('Nuevo hub: following the job', () => {
 
 describe('Nuevo ticket: the options by kind (decision 2026-11-27)', () => {
   it('a hub comes with login, Docker, browser and loop; a repo only with Bondificar', () => {
-    assert.deepStrictEqual(model.kindDefaults(true, true), { bondify: true, docker: true, host_browser: true, azure_login: true, loop: true });
-    assert.deepStrictEqual(model.kindDefaults(true, false), { bondify: true, docker: true, host_browser: true, azure_login: false, loop: true }, 'no usable Azure session: no login');
-    assert.deepStrictEqual(model.kindDefaults(false, true), { bondify: true, docker: false, host_browser: false, azure_login: false, loop: false });
+    assert.deepStrictEqual(model.kindDefaults(true, true), { bondify: true, docker: true, host_browser: true, azure_login: true, loop: true, compress_context: true });
+    assert.deepStrictEqual(model.kindDefaults(true, false), { bondify: true, docker: true, host_browser: true, azure_login: false, loop: true, compress_context: true }, 'no usable Azure session: no login');
+    assert.deepStrictEqual(model.kindDefaults(false, true), { bondify: true, docker: false, host_browser: false, azure_login: false, loop: false, compress_context: false });
   });
 
   it('the form applies them on each kind change, keeping what the person touched', () => {
     const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
     assert.match(board, /renderCreate\(p\) \{\n    const t = theme\(\);\n    this\.applyKindDefaults\(\);/);
-    for (const f of ['dockerTouched', 'hostBrowserTouched', 'azureTouched', 'loopTouched']) assert.match(board, new RegExp(`if \\(!this\\.${f}\\)`), f);
+    for (const f of ['dockerTouched', 'hostBrowserTouched', 'azureTouched', 'loopTouched', 'compressTouched']) assert.match(board, new RegExp(`if \\(!this\\.${f}\\)`), f);
     assert.doesNotMatch(board, /res\?\.devcontainer && !this\.dockerTouched/, 'a devcontainer no longer ticks Docker on a repo');
   });
 });
@@ -196,5 +196,23 @@ describe('Nuevo catálogo (menu Catálogos)', () => {
     const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
     assert.match(board, /this\.view === "catalog-new"\) \{\n      this\.initHubNew\(cx, "catalog"\);/);
     assert.match(board, /this\.view === "hub-new" \|\| this\.view === "catalog-new"\) return this\.renderHubNew\(\)/);
+  });
+});
+
+describe('Nuevo ticket: «Comprimir contexto (headroom)» says when it does not apply', () => {
+  it('only pi with providers of its own; otherwise off, with the reason', () => {
+    const ok = { configured: true, providers: ['llamaswap'] };
+    assert.deepStrictEqual(model.compressApplies('pi', ok), { applies: true, why: null });
+    assert.match(model.compressApplies('claude', ok).why, /login de suscripción: tiene el MCP de headroom y rtk, nunca el proxy/);
+    assert.match(model.compressApplies('pi', null).why, /Comprobando/);
+    assert.match(model.compressApplies('pi', { configured: false, providers: [] }).why, /pi no está configurado/);
+    assert.match(model.compressApplies('pi', { configured: true, providers: [] }).why, /no tiene proveedores propios/);
+  });
+
+  it('the form never sends it when it does not apply, and draws it off', () => {
+    const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
+    assert.strictEqual((board.match(/compress_context: this\.compressContext && compressApplies\(this\.agent, this\.headroomPi\)\.applies/g) ?? []).length, 2);
+    assert.match(board, /id\("ticket-compress-off"\)/);
+    assert.match(board, /api\("\/settings\/headroom"\)/);
   });
 });

@@ -42,6 +42,7 @@ import { azureRepoUrl, parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl
 import { parseSourceUrl, type PullRequestHit, type SourceHubInfo, type SourceHubRef, type SourceHubRepoStatus, type SourceInfo, type SourceRef } from './pr-source.ts';
 import { UpdateChecker } from './updates.ts';
 import { BOND_CONFIG_PREFIX, HubCreator, HubCreateError, type HubCreateInput, type HubJob } from './hub-create.ts';
+import { HEADROOM_PROXY_SCRIPT, planHeadroomForPi } from './headroom.ts';
 import { HOST_BROWSER_LOGIN_RULE, HOST_BROWSER_MCP_COMMAND, HOST_BROWSER_MCP_NAME, HostBrowser } from './host-browser.ts';
 import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
@@ -1289,6 +1290,44 @@ export class Orchestrator {
       const ctr = this.hostBrowserRun(r.id);
       if (ctr) this.hostBrowser.attach(r.id, ctr);
     }
+  }
+
+  /**
+   * «Comprimir contexto (headroom)»: pi's own providers (OpenAI-style, with an API key) go
+   * through a headroom proxy in the run, and the container's pi models.json points at it.
+   * Only pi and only those providers: never a subscription login (decision 2026-11-30). After
+   * injectCredentials, which writes the original models.json. Never blocks the run.
+   */
+  /** For «Nuevo ticket»: which pi providers «Comprimir contexto» would put through headroom (names only, never keys). */
+  headroomPiStatus(): { configured: boolean; providers: string[]; skipped: Array<{ provider: string; why: string }> } {
+    const cred = this.settingsRepo.getCredential('pi');
+    const plan = cred ? planHeadroomForPi(cred.config_json) : null;
+    return { configured: Boolean(cred), providers: (plan?.proxies ?? []).map((p) => p.provider), skipped: plan?.skipped ?? [] };
+  }
+
+  async startHeadroomForPi(containerName: string, ticket: Ticket, home = '/home/runner'): Promise<boolean> {
+    if (!ticket.compress_context) return false;
+    const cred = this.settingsRepo.getCredential('pi');
+    const plan = cred ? planHeadroomForPi(cred.config_json) : null;
+    if (!plan || plan.proxies.length === 0) {
+      if (cred) console.log(`[bond-app] headroom: no pi provider to compress (${(plan?.skipped ?? []).map((x) => `${x.provider}: ${x.why}`).join('; ') || 'none'})`);
+      return false;
+    }
+    for (const p of plan.proxies) {
+      const res = await this.dockerClient.exec(containerName, ['env', `HOME=${home}`, 'sh', '-c', HEADROOM_PROXY_SCRIPT, 'headroom-proxy', String(p.port), p.upstream], 'runner', 90_000);
+      if (res.exitCode !== 0) {
+        console.warn(`[bond-app] headroom proxy for pi skipped (${p.provider}): ${(res.stderr || res.stdout).trim().split('\n').pop()}`);
+        return false;
+      }
+    }
+    const destPath = home + this.getAgentConfigPath('pi').slice('/home/runner'.length);
+    const wrote = await this.dockerClient.injectStdin(containerName, ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', destPath], plan.modelsJson, 'runner');
+    if (wrote.exitCode !== 0) {
+      console.warn(`[bond-app] headroom: pi models.json not rewritten: ${wrote.stderr.trim()}`);
+      return false;
+    }
+    console.log(`[bond-app] headroom: pi through the proxy for ${plan.proxies.map((p) => p.provider).join(', ')}`);
+    return true;
   }
 
   async injectCredentials(containerName: string, agents: string[], home = '/home/runner'): Promise<string[]> {
@@ -3020,6 +3059,7 @@ export class Orchestrator {
       if (wrote.exitCode !== 0) throw new Error(`Could not write the handoff: ${wrote.stderr.trim()}`);
       // The new agent's credentials (and pi's compaction tuning) in this container.
       await this.injectCredentials(t.container, [toKind]);
+      if (toKind === 'pi') await this.startHeadroomForPi(t.container, t.ticket);
       await this.hcClient.killTerminal(t.term.address);
 
       const prompt = `Retomas el trabajo de ${name}: lee el traspaso en ${handoffPath} antes de nada y continúa desde ahí.`;
@@ -4089,6 +4129,7 @@ export class Orchestrator {
       await this.injectCredentials(run.container_name!, [
         ...new Set([...teamAgentsList, ...this.allConfiguredAgents()]),
       ]);
+      await this.startHeadroomForPi(run.container_name!, ticket);
       // P0 (plan bond-app-azure-jira): the agent credentials arrive with the team too; every
       // bash of the run re-reads them through BASH_ENV.
       await this.prepareAgentEnv(run.container_name!);
@@ -4855,6 +4896,7 @@ export class Orchestrator {
       // another one inside the container (bond team panes), and they all belong to the user.
       if (ticket.mode !== 'hub') {
         await this.injectCredentials(containerInfo.containerName, this.allConfiguredAgents());
+        await this.startHeadroomForPi(containerInfo.containerName, ticket);
         // Issue #4 (P2): the person's Azure session, when the ticket asks («Login de Azure»).
         await this.injectAzureLogin(containerInfo.containerName, ticket);
       }

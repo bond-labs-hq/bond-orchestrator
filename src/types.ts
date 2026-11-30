@@ -131,6 +131,8 @@ export interface Ticket {
   docker?: boolean;
   /** «Navegador del host»: the run's agents drive a Chrome on the host (its own profile) through an MCP; default false. */
   host_browser?: boolean;
+  /** «Comprimir contexto (headroom)»: pi's own providers (API key, OpenAI-style) go through a headroom proxy in the run; default false. */
+  compress_context?: boolean;
   /** Issue #4 (P2): the person's Azure session in the run (az without az login); false unless sent (the form ticks it while there is a session). */
   azure_login?: boolean;
   /** Issue #4 (P2, D4): the subscription for this ticket; null = the default of Ajustes. */
@@ -177,6 +179,8 @@ export interface CreateTicketInput {
   docker?: boolean;
   /** «Navegador del host»; default false. */
   host_browser?: boolean;
+  /** «Comprimir contexto (headroom)»; default false. */
+  compress_context?: boolean;
   /** Issue #4 (P2): «Login de Azure»; default false. */
   azure_login?: boolean;
   /** Issue #4 (P2): a subscription id (GUID) of the session, or null for the default. */

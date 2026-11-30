@@ -27,7 +27,7 @@ import {
   deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
-  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults,
+  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { hubNewMethods } from "./hub-new.js";
@@ -172,6 +172,17 @@ export default class BondBoard extends View {
       this.dockerTouched = false;
       this.hostBrowser = false;
       this.hostBrowserTouched = false;
+      this.compressContext = false;
+      this.compressTouched = false;
+      this.headroomPi = null; // GET /settings/headroom: pi's providers the proxy would take
+      cx.spawn(async (cx) => {
+        try {
+          this.headroomPi = (await api("/settings/headroom")) ?? { configured: false, providers: [] };
+        } catch {
+          this.headroomPi = { configured: false, providers: [] };
+        }
+        cx.notify();
+      });
       this.loopTouched = false;
       this.kindDefaultsFor = null;
       this.azureLoginOn = false;
@@ -517,6 +528,7 @@ export default class BondBoard extends View {
           bondify: this.bondify,
           docker: this.docker,
           host_browser: this.hostBrowser,
+          compress_context: this.compressContext && compressApplies(this.agent, this.headroomPi).applies,
           azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: azureChoices(this.azureSession, this.azureTenantSel ?? null, this.azureSub ?? null).subscription,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         })
@@ -531,6 +543,7 @@ export default class BondBoard extends View {
           bondify: this.bondify,
           docker: this.docker,
           host_browser: this.hostBrowser,
+          compress_context: this.compressContext && compressApplies(this.agent, this.headroomPi).applies,
           azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: azureChoices(this.azureSession, this.azureTenantSel ?? null, this.azureSub ?? null).subscription,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         });
@@ -1453,6 +1466,41 @@ export default class BondBoard extends View {
         .child("El contenedor del run va privilegiado: un agente podría tomar este equipo (en Windows y Mac, la VM de Docker Desktop). La imagen necesita el grupo «Docker en el run».")));
   }
 
+  /**
+   * «Comprimir contexto (headroom)»: pi's own model providers go through a headroom proxy in the
+   * run. Never the agents with a subscription login (account risk): they have headroom's MCP.
+   */
+  compressRow() {
+    const t = theme();
+    const { applies, why } = compressApplies(this.agent, this.headroomPi);
+    if (!applies) {
+      // Not for this ticket: shown off, saying why (the box is not ticked even on a hub).
+      return v_flex().gap(2).opacity(0.6)
+        .child(h_flex().id("ticket-compress-off").gap(7).items_center().px(2).py(3)
+          .text_color(t.muted).font_family(UI.fontSans).text_size(UI.text.small)
+          .child(div().w(13).h(13).rounded(3).border_1().border_color(t.border).bg(t.input))
+          .child("Comprimir contexto (headroom)"))
+        .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(why));
+    }
+    return v_flex().gap(2)
+      .child(h_flex()
+        .id("ticket-compress")
+        .gap(7).items_center().px(2).py(3).cursor_pointer()
+        .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)
+        .on_click((_e, cx) => {
+          this.compressContext = !this.compressContext;
+          this.compressTouched = true;
+          cx.notify();
+        })
+        .child(div().w(13).h(13).rounded(3).border_1()
+          .border_color(this.compressContext ? t.accent : t.border)
+          .bg(this.compressContext ? t.accent : t.input)
+          .child(div().text_size(10).text_center().text_color(t.chrome).child(this.compressContext ? "✓" : "")))
+        .child("Comprimir contexto (headroom)"))
+      .when(this.compressContext, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+        .child("Solo pi con un modelo propio (un servidor compatible con OpenAI y su clave de API): su tráfico pasa por headroom en el run. Claude, Codex y Copilot con login de suscripción nunca (riesgo para la cuenta); tienen el MCP de headroom. Necesita el grupo «Ahorro de contexto» en la imagen.")));
+  }
+
   /** «Navegador del host»: the run's agents drive a Chrome of this machine (its bond-app profile). */
   hostBrowserRow() {
     const t = theme();
@@ -1597,6 +1645,7 @@ export default class BondBoard extends View {
     if (!this.hostBrowserTouched) this.hostBrowser = d.host_browser;
     if (!this.azureTouched) this.azureLoginOn = d.azure_login;
     if (!this.loopTouched) this.loop = d.loop;
+    if (!this.compressTouched) this.compressContext = d.compress_context;
   }
 
   /** Hub detectado (y no tratado como repo): modo hub con ese repo; si no, un repo. */
@@ -2215,7 +2264,7 @@ export default class BondBoard extends View {
       .child(div().text_size(12).text_color(t.muted).child(this.optionsOpen ? "▾ Opciones" : "▸ Opciones"))
       .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
     if (this.optionsOpen) {
-      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow()).child(this.hostBrowserRow()).child(this.azureLoginRow())
+      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow()).child(this.hostBrowserRow()).child(this.compressRow()).child(this.azureLoginRow())
         .child(this.loopAvailable() ? this.loopRow(e.loop) : this.loopRowDisabled())
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))

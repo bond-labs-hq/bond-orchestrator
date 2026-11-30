@@ -268,6 +268,9 @@ export class TicketRepository {
     if (input.host_browser !== undefined && typeof input.host_browser !== 'boolean') {
       throw new Error("Field 'host_browser' must be a boolean");
     }
+    if (input.compress_context !== undefined && typeof input.compress_context !== 'boolean') {
+      throw new Error("Field 'compress_context' must be a boolean");
+    }
     validateAzureFields(input);
     const loop = this.normalizeLoop(input.loop, Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
     if (layoutBases(layout).includes(targetBranch)) {
@@ -281,8 +284,8 @@ export class TicketRepository {
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
         hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, docker,
-        host_browser, azure_login, azure_subscription, loop_enabled, loop_max_iterations, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        host_browser, compress_context, azure_login, azure_subscription, loop_enabled, loop_max_iterations, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -311,6 +314,7 @@ export class TicketRepository {
       bondify ? 1 : 0,
       input.docker === true ? 1 : 0,
       input.host_browser === true ? 1 : 0,
+      input.compress_context === true ? 1 : 0,
       input.azure_login === true ? 1 : 0,
       input.azure_login === true && input.azure_subscription ? input.azure_subscription : null,
       loop.enabled ? 1 : 0,
@@ -457,6 +461,9 @@ export class TicketRepository {
     if (updates.host_browser !== undefined && typeof updates.host_browser !== 'boolean') {
       throw new Error("Field 'host_browser' must be a boolean");
     }
+    if (updates.compress_context !== undefined && typeof updates.compress_context !== 'boolean') {
+      throw new Error("Field 'compress_context' must be a boolean");
+    }
     validateAzureFields(updates);
     const isHub = Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2;
     // A ticket that stops being a hub loses its loop (v1: hub only); otherwise it keeps it.
@@ -472,7 +479,7 @@ export class TicketRepository {
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
         verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
-        issue_url = ?, story = ?, team_engine = ?, bondify = ?, docker = ?, host_browser = ?, azure_login = ?, azure_subscription = ?,
+        issue_url = ?, story = ?, team_engine = ?, bondify = ?, docker = ?, host_browser = ?, compress_context = ?, azure_login = ?, azure_subscription = ?,
         loop_enabled = ?, loop_max_iterations = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -499,6 +506,7 @@ export class TicketRepository {
       merged.bondify ? 1 : 0,
       merged.docker ? 1 : 0,
       merged.host_browser ? 1 : 0,
+      merged.compress_context ? 1 : 0,
       merged.azure_login ? 1 : 0,
       merged.azure_login && merged.azure_subscription ? merged.azure_subscription : null,
       loop.enabled ? 1 : 0,
@@ -549,6 +557,7 @@ export class TicketRepository {
       bondify: row.bondify !== null && row.bondify !== undefined ? Number(row.bondify) !== 0 : true,
       docker: Number(row.docker ?? 0) !== 0,
       host_browser: Number(row.host_browser ?? 0) !== 0,
+      compress_context: Number(row.compress_context ?? 0) !== 0,
       azure_login: Number(row.azure_login ?? 0) !== 0,
       azure_subscription: row.azure_subscription ? String(row.azure_subscription) : null,
       loop: {

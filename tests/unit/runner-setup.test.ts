@@ -414,6 +414,25 @@ describe('setup.sh --tools / --apt-extra (plan bond-app-ajustes-imagen P2)', { s
     assert.deepStrictEqual(m![1].trim().split(/\s+/), [...TOOL_IDS]);
   });
 
+  it('«Ahorro de contexto»: rtk y headroom fijados y verificados, y su integración en los agentes de la imagen', async () => {
+    const s2 = sandbox('contexto');
+    const r = await runSetup(['--agents', 'pi,claude', '--tools', 'contexto'], { env: s2.env });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /dry-run: instalaría el grupo contexto/);
+    assert.match(r.out, /dry-run: rtk init y el MCP de headroom para: pi claude/);
+    const src = fs.readFileSync(SETUP, 'utf8');
+    assert.match(src, /rtk-oss-\$\{triple\}\.tar\.gz" "\$tmp\/rtk\.tgz" "\$\(arch_pick "\$RTK_SHA256" "\$RTK_SHA256_ARM64"\)"/, 'the OSS edition, checksum per arch');
+    assert.match(src, /"headroom-ai\[proxy,mcp\]==\$\{HEADROOM_VERSION\}"/, 'pinned, without [ml] (PyTorch)');
+    assert.match(src, /HEADROOM_NO_SUBSCRIPTION_TRACKING: "1", HEADROOM_OFFLINE: "1"/, 'never touches a subscription token, no network');
+    for (const init of ['rtk init --global --auto-patch', 'rtk init --global --codex', 'rtk init --agent pi --global', 'rtk init --global --copilot', 'rtk init --global --agent antigravity']) {
+      assert.ok(src.includes(init), `rtk for every agent: ${init}`);
+    }
+    const versions = fs.readFileSync(path.join(path.dirname(SETUP), 'versions.env'), 'utf8');
+    assert.match(versions, /^RTK_SHA256=[0-9a-f]{64}$/m);
+    assert.match(versions, /^RTK_SHA256_ARM64=[0-9a-f]{64}$/m);
+    assert.match(versions, /^HEADROOM_VERSION=\d+\.\d+\.\d+$/m);
+  });
+
   it('registra en el manifiesto los grupos y los paquetes extra pedidos', async () => {
     const s = sandbox('tools');
     const r = await runSetup(['--agents', 'pi', '--tools', 'esenciales,shell', '--apt-extra', 'graphviz,tmux'], { env: s.env });

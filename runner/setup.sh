@@ -77,7 +77,8 @@ Uso: setup.sh --agents pi,copilot [--config DIR] [--credentials FICHERO] [--skip
   --with-bond           instala bond (pin BOND_VERSION de versions.env) y deja su config de
                         máquina hecha para el usuario runner (D-H/D-I; ver runner/SPIKE-BOND.md)
   --tools LISTA         grupos de herramientas de developer, separados por comas:
-                        esenciales, busqueda, shell, python, go, rust, java, dotnet, js, db, cloud, docker
+                        esenciales, busqueda, shell, python, go, rust, java, dotnet, js, db, cloud, docker,
+                        contexto (rtk y headroom: ahorro de contexto de los agentes)
                         (cloud incluye azure-cli: anula --skip-az)
   --apt-extra LISTA     paquetes apt de Debian adicionales, separados por comas
 EOF
@@ -141,7 +142,7 @@ done
 
 # Grupos de herramientas (plan bond-app-ajustes-imagen P2). El catálogo de la API
 # (src/runner/tool-catalog.ts) tiene la misma lista; un test las mantiene iguales.
-SUPPORTED_TOOLS=(esenciales busqueda shell python go rust java dotnet js db cloud docker)
+SUPPORTED_TOOLS=(esenciales busqueda shell python go rust java dotnet js db cloud docker contexto)
 TOOLS_ordered=()
 if [ -n "$TOOLS_RAW" ]; then
   IFS=',' read -r -a REQ_TOOLS <<< "$TOOLS_RAW"
@@ -614,6 +615,22 @@ install_tool_docker() {
   if runner_account_exists; then usermod -aG docker "$RUNNER_USER"; fi
 }
 
+# «Ahorro de contexto»: rtk (binario OSS verificado) y headroom (uv, para todo el sistema:
+# /opt, con su Python; sin el extra [ml], que trae PyTorch).
+install_tool_contexto() {
+  local tmp triple
+  tmp="$(mktemp -d)"
+  triple="$(arch_pick x86_64 aarch64)-unknown-linux-musl"
+  fetch_verified "https://github.com/rtk-ai/rtk/releases/download/${RTK_VERSION}/rtk-oss-${triple}.tar.gz" "$tmp/rtk.tgz" "$(arch_pick "$RTK_SHA256" "$RTK_SHA256_ARM64")"
+  tar -xzf "$tmp/rtk.tgz" -C "$tmp" && install -m 0755 "$tmp/rtk" /usr/local/bin/rtk
+  rm -rf "$tmp"
+  command -v uv >/dev/null 2>&1 || install_tool_group python
+  UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    uv tool install --quiet --python 3.13 "headroom-ai[proxy,mcp]==${HEADROOM_VERSION}" >/dev/null \
+    || die "no se pudo instalar headroom-ai ${HEADROOM_VERSION}"
+  chmod -R a+rX /opt/uv-tools /opt/uv-python
+}
+
 install_tool_group() {
   local tmp
   case "$1" in
@@ -657,6 +674,7 @@ install_tool_group() {
       rm -rf "$tmp" ;;
     db) ;;
     docker) install_tool_docker ;;
+    contexto) install_tool_contexto ;;
     cloud)
       fetch_verified "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${IMAGE_ARCH}/kubectl" /usr/local/bin/kubectl "$(arch_pick "$KUBECTL_SHA256" "$KUBECTL_SHA256_ARM64")"
       chmod 0755 /usr/local/bin/kubectl
@@ -696,6 +714,55 @@ install_tools() {
 
 # codex y copilot sin preguntas al arrancar (plan bond-app-codex-copilot). Se combinan con
 # la config que ya haya (la de --config, o la que deja «bond setup»), sin pisarla.
+# «Ahorro de contexto», para los agentes de la imagen (como runner, en su config de usuario):
+# el hook de rtk (reescribe los comandos de shell a «rtk <cmd>» y filtra su salida; pi, Claude
+# Code, Codex, Copilot y Antigravity) y el MCP de headroom (pi, Claude Code y Codex) (comprimir y recuperar, en local: sin red, sin telemetría, sin tocar el token de
+# ninguna suscripción). Lo que ya hubiera en esas configs se conserva.
+bake_contexto() {
+  tool_requested contexto || return 0
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: rtk init y el MCP de headroom para: ${AGENTS_ordered[*]}"; return 0; fi
+  agent_requested claude && { as_runner rtk init --global --auto-patch </dev/null >/dev/null 2>&1 || log "aviso: rtk init para claude falló"; }
+  agent_requested codex && { as_runner rtk init --global --codex </dev/null >/dev/null 2>&1 || log "aviso: rtk init para codex falló"; }
+  agent_requested pi && { as_runner rtk init --agent pi --global </dev/null >/dev/null 2>&1 || log "aviso: rtk init para pi falló"; }
+  agent_requested copilot && { as_runner rtk init --global --copilot </dev/null >/dev/null 2>&1 || log "aviso: rtk init para copilot falló"; }
+  agent_requested agy && { as_runner rtk init --global --agent antigravity </dev/null >/dev/null 2>&1 || log "aviso: rtk init para agy falló"; }
+  local want=""
+  for a in pi claude codex; do agent_requested "$a" && want="$want $a"; done
+  [ -n "$want" ] || return 0
+  as_runner node -e "$HEADROOM_MCP_JS" "$want" || log "aviso: no se pudo añadir el MCP de headroom"
+}
+
+# El MCP de headroom en pi (~/.pi/agent/mcp.json), Claude Code (~/.claude.json) y Codex
+# (~/.codex/config.toml, en su bloque), con el entorno que lo deja local y sin telemetría.
+HEADROOM_MCP_JS='
+const fs = require("fs"), path = require("path");
+const home = process.env.HOME, want = process.argv[1].trim().split(/\s+/);
+const env = { HEADROOM_TELEMETRY: "off", HEADROOM_BEACON: "off", HEADROOM_NO_SUBSCRIPTION_TRACKING: "1", HEADROOM_OFFLINE: "1", DO_NOT_TRACK: "1" };
+const desc = "Comprime contexto grande (salidas JSON, logs, ficheros) antes de leerlo y recupera el original con su hash";
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return {}; } };
+const write = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 }); fs.writeFileSync(f, t, { mode: 0o600 }); fs.chmodSync(f, 0o600); };
+if (want.includes("pi")) {
+  const f = path.join(home, ".pi", "agent", "mcp.json"), j = readJson(f);
+  j.mcpServers = { ...(j.mcpServers || {}), headroom: { command: "headroom", args: ["mcp", "serve"], env, exposure: "direct", description: desc, timeout: 60 } };
+  write(f, JSON.stringify(j, null, 2) + "\n");
+}
+if (want.includes("claude")) {
+  const f = path.join(home, ".claude.json"), j = readJson(f);
+  j.mcpServers = { ...(j.mcpServers || {}), headroom: { type: "stdio", command: "headroom", args: ["mcp", "serve"], env } };
+  write(f, JSON.stringify(j, null, 2) + "\n");
+}
+if (want.includes("codex")) {
+  const f = path.join(home, ".codex", "config.toml");
+  let t = ""; try { t = fs.readFileSync(f, "utf8"); } catch (e) {}
+  const a = "# >>> bond-app headroom >>>", b = "# <<< bond-app headroom <<<";
+  const i = t.indexOf(a), k = t.indexOf(b);
+  if (i >= 0 && k > i) t = t.slice(0, i) + t.slice(k + b.length + 1);
+  const envToml = Object.entries(env).map(([n, v]) => n + " = " + JSON.stringify(v)).join(", ");
+  t = t.replace(/\n*$/, "\n") + [a, "[mcp_servers.headroom]", "command = \"headroom\"", "args = [\"mcp\", \"serve\"]", "env = { " + envToml + " }", b, ""].join("\n");
+  write(f, t.replace(/^\n+/, ""));
+}
+'
+
 bake_codex() {
   agent_requested codex || return 0
   install -d -m 0700 "$RUNNER_HOME/.codex"
@@ -931,6 +998,7 @@ install_config
 bake_claude
 bake_codex
 bake_copilot
+bake_contexto
 install_credentials
 write_manifest
 log "listo"

@@ -516,6 +516,8 @@ export function validateNewTicket(form) {
   body.docker = f.docker !== false;
   // «Navegador del host»: only when ticked (the agents drive a Chrome of this machine).
   if (f.host_browser === true) body.host_browser = true;
+  // «Comprimir contexto (headroom)»: only when ticked (pi's own providers through headroom).
+  if (f.compress_context === true) body.compress_context = true;
   // Issue #4 (P2): «Login de Azure» only when ticked (the form ticks it while there is a session); its subscription when it differs (D4).
   if (f.azure_login) {
     body.azure_login = true;
@@ -902,7 +904,8 @@ export function hubJobView(job) {
 /**
  * The «Nuevo ticket» options by kind (decision 2026-11-27, the person's): a hub ticket comes
  * with Login de Azure (when bond-app has a usable session), Docker en el run, Navegador del
- * host and Modo loop ticked; a repo ticket with none of them. Bondificar is on for both.
+ * host, Modo loop and Comprimir contexto ticked; a repo ticket with none of them. Bondificar
+ * is on for both.
  */
 export function kindDefaults(hub, usableAzure) {
   return {
@@ -911,6 +914,7 @@ export function kindDefaults(hub, usableAzure) {
     host_browser: Boolean(hub),
     azure_login: Boolean(hub && usableAzure),
     loop: Boolean(hub),
+    compress_context: Boolean(hub),
   };
 }
 
@@ -1028,6 +1032,19 @@ export function hubJobSteps(job) {
       : i === current ? (job.state === "failed" ? "failed" : "doing")
       : "todo",
   }));
+}
+
+/**
+ * «Comprimir contexto (headroom)» applies only with pi as the ticket's agent and pi providers of
+ * its own (OpenAI-style, API key). `status` is GET /settings/headroom (null while loading).
+ * Returns whether it applies and, if not, why (for the disabled row).
+ */
+export function compressApplies(agent, status) {
+  if (agent !== "pi") return { applies: false, why: `Solo para pi con un modelo propio. ${agent} va con login de suscripción: tiene el MCP de headroom y rtk, nunca el proxy (riesgo para la cuenta).` };
+  if (!status) return { applies: false, why: "Comprobando los proveedores de pi…" };
+  if (!status.configured) return { applies: false, why: "pi no está configurado (Ajustes → Agentes)." };
+  if (!status.providers?.length) return { applies: false, why: "pi no tiene proveedores propios con clave de API (un servidor compatible con OpenAI): no hay nada que comprimir con el proxy." };
+  return { applies: true, why: null };
 }
 
 /**
