@@ -10,8 +10,10 @@ import {
   HUB_CREATE_SCRIPT,
   HUB_PUSH_SCRIPT,
   HubCreateError,
+  CATALOG_CREATE_SCRIPT,
   HubCreator,
   bondConfigBranch,
+  parseCatalogCreateInput,
   parseAlignment,
   parseHubCreateInput,
   type HubCreatorDeps,
@@ -270,6 +272,24 @@ describe('Nuevo hub: the job', () => {
     assert.strictEqual(bondConfigBranch('Mi.Hub..raro_'), 'chore/bond-config-mi-hub-raro_');
   });
 
+  it('a catalog: the same job with bond catalog create, pushed on main, no repos and no PRs', async () => {
+    const d = fakeDocker();
+    const { c, prsOpened, favorites, created } = creator(d);
+    const input = parseCatalogCreateInput({ name: 'equipo-skills', target: { kind: 'github', owner: 'acme' } });
+    assert.deepStrictEqual([input.kind, input.repos, input.align], ['catalog', [], false]);
+    const job = await finished(c, c.start(input));
+    assert.strictEqual(job.state, 'done', job.error ?? '');
+    assert.strictEqual(job.kind, 'catalog');
+    assert.match(created[0] ? JSON.stringify(created[0]) : '', /"repo":"equipo-skills"/);
+    const script = d.calls.find((x) => x.argv.includes(CATALOG_CREATE_SCRIPT))!.argv;
+    assert.deepStrictEqual(script.slice(script.indexOf('bond-catalog-create') + 1), ['https://github.com/acme/tienda.git', 'equipo-skills']);
+    const push = d.calls.find((x) => x.argv.includes(HUB_PUSH_SCRIPT))!.argv;
+    assert.strictEqual(push.at(-1), 'main');
+    assert.ok(!d.calls.some((x) => x.argv.includes(HUB_CREATE_SCRIPT)), 'no hub script');
+    assert.deepStrictEqual([prsOpened.length, favorites.length], [0, 0], 'a catalog is not a ticket repo');
+    assert.match(job.log.join('\n'), /bond catalog add https:\/\/github\.com\/acme\/tienda\.git/);
+  });
+
   it('a repo that is not empty: says so, and the container still goes', async () => {
     const d = fakeDocker({ scriptExit: 20, scriptErr: 'el repo del hub no está vacío' });
     const { c } = creator(d);
@@ -374,6 +394,27 @@ describe('Nuevo hub: the script with bond', { skip: hasBond ? false : 'bond is n
       assert.strictEqual(git(['status', '--porcelain'], path.join(home, 'hub-new')), '', 'everything committed');
 
       const again = spawnSync('sh', ['-c', HUB_CREATE_SCRIPT, 'x', url('hub'), 'otro', 'main', 'chore/bond-config-otro'], { env, encoding: 'utf8' });
+      assert.strictEqual(again.status, 20, 'a repo with commits is refused');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('a catalog: catalog.toml with skills/, commands/ and mcps/, checked, committed and pushed on main', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-catalog-create-'));
+    const env = { ...process.env, HOME: path.join(tmp, 'home'), BOND_HOME: path.join(tmp, 'home', '.bond'), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+    fs.mkdirSync(env.HOME);
+    const git = (args: string[], cwd = tmp) => execFileSync('git', args, { cwd, env, encoding: 'utf8' });
+    try {
+      git(['init', '-q', '--bare', '-b', 'main', 'cat.git']);
+      const made = spawnSync('sh', ['-c', CATALOG_CREATE_SCRIPT, 'x', `file://${tmp}/cat.git`, 'equipo-skills'], { env, encoding: 'utf8', timeout: 120_000 });
+      assert.strictEqual(made.status, 0, made.stderr);
+      const pushed = spawnSync('sh', ['-c', HUB_PUSH_SCRIPT, 'x', 'main'], { env, encoding: 'utf8' });
+      assert.strictEqual(pushed.status, 0, pushed.stderr);
+      const files = git(['--git-dir', 'cat.git', 'ls-tree', '-r', '--name-only', 'main']).split('\n').filter(Boolean).sort();
+      assert.deepStrictEqual(files, ['catalog.toml', 'commands/README.md', 'mcps/README.md', 'skills/README.md']);
+      assert.match(git(['--git-dir', 'cat.git', 'show', 'main:catalog.toml']), /^name = "equipo-skills"$/m);
+      const again = spawnSync('sh', ['-c', CATALOG_CREATE_SCRIPT, 'x', `file://${tmp}/cat.git`, 'otro'], { env, encoding: 'utf8' });
       assert.strictEqual(again.status, 20, 'a repo with commits is refused');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

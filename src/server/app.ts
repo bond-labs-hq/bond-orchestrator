@@ -25,7 +25,7 @@ import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { runDoctor, type DoctorDeps, type DoctorOptions, type DoctorReport } from '../core/doctor.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
-import { HubCreateError, parseHubCreateInput } from '../core/hub-create.ts';
+import { HubCreateError, parseCatalogCreateInput, parseHubCreateInput } from '../core/hub-create.ts';
 import {
   isValidAgent,
   isSetupAgent,
@@ -1435,6 +1435,16 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           else sendJson(200, { ok: true, note: info.member === null ? 'Existe; si no tienes permiso para crear repos ahí, GitHub lo dirá al crear el hub' : null });
         } catch (err: unknown) {
           sendJson(200, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+      // «Nuevo catálogo» (menu Catálogos): the same job as a hub, with `bond catalog create`.
+      if (pathname === '/api/v1/catalogs' && method === 'POST') {
+        try {
+          sendJson(202, orchestrator.createHubFromUi(parseCatalogCreateInput(await readJson())));
+        } catch (err: unknown) {
+          if (err instanceof HubCreateError) sendJson(err.status, { error: err.message });
+          else throw err;
         }
         return;
       }

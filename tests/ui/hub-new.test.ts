@@ -82,7 +82,7 @@ describe('Nuevo hub: following the job', () => {
     const titlebar = fs.readFileSync(path.join(mods, 'bond-titlebar', 'main.js'), 'utf8');
     assert.match(titlebar, /item\("menu-hubs", "hubs", "Nuevo hub…", true, \(\) => \{ close\(\); openOverlay\(hubNewOverlay\(\)\); \}\)/);
     const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
-    assert.match(board, /this\.view === "hub-new"\) return this\.renderHubNew\(\)/);
+    assert.match(board, /this\.view === "hub-new" \|\| this\.view === "catalog-new"\) return this\.renderHubNew\(\)/);
     assert.match(board, /Object\.assign\(BondBoard\.prototype, hubNewMethods\)/);
   });
 });
@@ -165,5 +165,36 @@ describe('Nuevo hub: the dialog in three blocks and a summary', () => {
     for (const id of ['hub-create-new', 'hub-owner', 'hub-private', 'hub-base-main', 'hub-base-develop', 'hub-base-${slug(r.url)}', 'hub-warn-', 'hub-plan', 'hub-align', 'hub-step-', 'hub-pr-']) assert.ok(dialog.includes(id), id);
     for (const api of ['/hubs/targets', '/hubs/owner?name=', '/hubs/empty?url=', '/repos/branches?url=', '/repos/hubs?url=', '/repos/suggest?q=']) assert.ok(dialog.includes(api), api);
     assert.match(dialog, /when\(blocked, \(el\) => el\.opacity/, '«Crear hub» off while something blocks');
+  });
+});
+
+describe('Nuevo catálogo (menu Catálogos)', () => {
+  it('the same repo block; the summary says what a catalog is and how to use it', () => {
+    const owner = { key: 'gh:acme', host: 'github', kind: 'org', owner: 'acme', label: 'acme' };
+    const plan = model.catalogPlan({ pick: { kind: 'create', owner, private: true }, name: 'skills' });
+    assert.deepStrictEqual(plan.blockers, []);
+    assert.strictEqual(plan.lines[0], 'Se crea el repo acme/skills en GitHub (privado).');
+    assert.ok(plan.lines.some((l: string) => /catalog\.toml y las carpetas skills\/, commands\/ y mcps\//.test(l)));
+    assert.ok(plan.lines.some((l: string) => /bond catalog add/.test(l)));
+    assert.ok(!plan.lines.some((l: string) => /trabaja en|Repos y su rama/.test(l)), 'nothing of the hub’s flow or repos');
+    assert.deepStrictEqual(model.catalogPlan({ pick: null, name: '' }).blockers, ['Elige el repo del catálogo, o crea uno nuevo.']);
+    assert.deepStrictEqual(model.catalogCreateBody({ name: 'skills', source: 'create', host: 'github', owner: 'acme', repoName: 'skills', private: false }).body,
+      { name: 'skills', target: { kind: 'github', owner: 'acme', repo: 'skills', private: false } });
+  });
+
+  it('its job reads as a catalog', () => {
+    const done = model.hubJobView({ kind: 'catalog', state: 'done', name: 'skills', hub_url: 'https://github.com/acme/skills.git' });
+    assert.strictEqual(done.title, 'Catálogo skills creado');
+    assert.match(done.detail, /bond catalog add https:\/\/github\.com\/acme\/skills\.git/);
+    const steps = model.hubJobSteps({ kind: 'catalog', state: 'running', step: 'Creando el catálogo', log: ['Preparando un contenedor', 'Creando el catálogo'] });
+    assert.deepStrictEqual(steps.map((x: { label: string; state: string }) => `${x.label}:${x.state}`), ['Preparar:done', 'Montar el catálogo:doing', 'Subir:todo']);
+  });
+
+  it('the menu opens it, and the board draws it with the hub dialog', () => {
+    const titlebar = fs.readFileSync(path.join(mods, 'bond-titlebar', 'main.js'), 'utf8');
+    assert.match(titlebar, /item\("menu-catalogs", "catalogs", "Nuevo catálogo…", true, \(\) => \{ close\(\); openOverlay\(catalogNewOverlay\(\)\); \}\)/);
+    const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
+    assert.match(board, /this\.view === "catalog-new"\) \{\n      this\.initHubNew\(cx, "catalog"\);/);
+    assert.match(board, /this\.view === "hub-new" \|\| this\.view === "catalog-new"\) return this\.renderHubNew\(\)/);
   });
 });

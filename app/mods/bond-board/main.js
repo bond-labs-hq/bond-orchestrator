@@ -118,6 +118,10 @@ export default class BondBoard extends View {
       this.initHubNew(cx);
       return;
     }
+    if (this.view === "catalog-new") {
+      this.initHubNew(cx, "catalog");
+      return;
+    }
     if (this.view === "create") {
       this.mode = "repo";
       this.agent = "pi";
@@ -2404,7 +2408,7 @@ export default class BondBoard extends View {
     const p = props() ?? {};
     if (this.view === "card-menu") return this.renderCardMenu(p);
     if (this.view === "create") return this.renderCreate(p);
-    if (this.view === "hub-new") return this.renderHubNew();
+    if (this.view === "hub-new" || this.view === "catalog-new") return this.renderHubNew();
     if (this.view === "pick") return this.renderPick(p);
     if (this.view === "launch") {
       const ticket = p.ticket ?? {};

@@ -10,7 +10,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { run, theme, themes, layout, window as win, shared, setShared, openOverlay, closeOverlay, props, appHome, readTextFile, writeTextFile, settings, notify } from "herdr";
-import { logo, UI, stateColor, isDark, settingsOverlay, createOverlay, hubNewOverlay, markColor } from "./brand.js";
+import { logo, UI, stateColor, isDark, settingsOverlay, createOverlay, hubNewOverlay, catalogNewOverlay, markColor } from "./brand.js";
 import { VERSION } from "./version.js";
 
 const ICONS = "mods/bond-titlebar";
@@ -271,7 +271,7 @@ export default class BondTitlebar extends View {
       .when(Boolean(hint), (el) => el.child(div().flex_none().px(6).rounded(UI.radius).bg(t.raised).text_size(UI.text.tiny).text_color(t.dim).child(hint)));
     return v_flex_menu(t, this.handle, (e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
       .child(item("menu-hubs", "hubs", "Nuevo hub…", true, () => { close(); openOverlay(hubNewOverlay()); }))
-      .child(item("menu-catalogs", "catalogs", "Catálogos", false, () => {}, "pronto"))
+      .child(item("menu-catalogs", "catalogs", "Nuevo catálogo…", true, () => { close(); openOverlay(catalogNewOverlay()); }))
       .child(item("menu-theme", "palette", "Tema…", true, () => {
         close();
         openOverlay({ mod: "bond-titlebar", kind: "dialog", modal: true, width: 780, height: 0.88, props: { view: "themes", before: active ?? "bond" } });

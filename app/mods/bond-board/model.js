@@ -889,8 +889,10 @@ export function hubJobView(job) {
     running: job.state === "running",
     done,
     failed,
-    title: done ? `Hub ${job.name} creado` : failed ? "No se ha podido crear el hub" : `${job.step ?? "Creando"}…`,
-    detail: done ? `${job.hub_url} · está en tus favoritos: elígelo en «Nuevo ticket»` : failed ? String(job.error ?? "") : null,
+    title: done ? `${job.kind === "catalog" ? "Catálogo" : "Hub"} ${job.name} creado` : failed ? `No se ha podido crear el ${job.kind === "catalog" ? "catálogo" : "hub"}` : `${job.step ?? "Creando"}…`,
+    detail: done
+      ? (job.kind === "catalog" ? `${job.hub_url} · úsalo en un repo con: bond catalog add ${job.hub_url}` : `${job.hub_url} · está en tus favoritos: elígelo en «Nuevo ticket»`)
+      : failed ? String(job.error ?? "") : null,
     log: Array.isArray(job.log) ? job.log.slice(-8) : [],
     prs: Array.isArray(job.prs) ? job.prs : [],
     prProblems: Array.isArray(job.pr_problems) ? job.pr_problems : [],
@@ -1004,7 +1006,7 @@ export function hubPlan(s) {
 const HUB_JOB_STEPS = [
   { key: "repo", label: "Crear el repo", re: /^Creando el repo/ },
   { key: "box", label: "Preparar", re: /^Preparando/ },
-  { key: "hub", label: "Montar el hub", re: /^Creando el hub/ },
+  { key: "hub", label: "Montar el hub", re: /^Creando el (hub|catálogo)/ },
   { key: "push", label: "Subir", re: /^Subiendo/ },
   { key: "prs", label: "PR de config", re: /^Abriendo la PR/ },
 ];
@@ -1020,10 +1022,37 @@ export function hubJobSteps(job) {
   steps.forEach((st, i) => { if (seen(st)) current = i; });
   return steps.map((st, i) => ({
     key: st.key,
-    label: st.label,
+    label: st.key === "hub" && job.kind === "catalog" ? "Montar el catálogo" : st.label,
     state: job.state === "done" ? "done"
       : i < current ? "done"
       : i === current ? (job.state === "failed" ? "failed" : "doing")
       : "todo",
   }));
+}
+
+/**
+ * «Nuevo catálogo»: its «Qué va a pasar» (the repo part is the hub's: same rules and blockers)
+ * and what it does: bond catalog create, a commit on main, the push; then how to use it.
+ */
+export function catalogPlan(s) {
+  const hub = hubPlan({ ...s, hubBase: "main", repos: [] });
+  const repoLines = hub.lines.filter((l) => l.startsWith("Se crea el repo") || l.startsWith("Se usa el repo"));
+  return {
+    lines: [
+      ...repoLines,
+      "Se prepara como catálogo de bond: catalog.toml y las carpetas skills/, commands/ y mcps/, cada una con un README que explica cómo añadir lo suyo.",
+      "Se sube la rama main.",
+      "Para usarlo en un repo: bond catalog add <url del catálogo> (o desde el agente del repo).",
+    ],
+    warnings: hub.warnings,
+    blockers: hub.blockers.map((b) => b.replace("el repo del hub", "el repo del catálogo").replace("El nombre del hub", "El nombre del catálogo")),
+  };
+}
+
+/** The POST /catalogs body: the hub's form without its flow and repos. */
+export function catalogCreateBody(f) {
+  const res = hubCreateBody({ ...f, base: "main", repos: [], align: false });
+  if (!res.body) return res;
+  const { name, target } = res.body;
+  return { body: { name, target } };
 }

@@ -17,15 +17,17 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { theme, props, closeOverlay, shared, setShared } from "herdr";
 import { api } from "./api.js";
 import { UI, markColor } from "./brand.js";
-import { HUB_NAME_RE, hubCreateBody, hubJobSteps, hubJobView, hubNameFromRepo, hubPlan, isHubRepoUrl, ownerOptions, pickRepoBase } from "./model.js";
+import { HUB_NAME_RE, catalogCreateBody, catalogPlan, hubCreateBody, hubJobSteps, hubJobView, hubNameFromRepo, hubPlan, isHubRepoUrl, ownerOptions, pickRepoBase } from "./model.js";
 
 const slug = (s) => String(s).replace(/[^A-Za-z0-9_.-]/g, "_");
 const LAST_OWNER_KEY = "bond.hub.owner";
 const hostOfUrl = (url) => (String(url).includes("dev.azure.com") ? "azure" : "github");
 
 export const hubNewMethods = {
-  initHubNew(cx) {
+  /** `kind`: "hub" (menu Hubs) or "catalog" (menu Catálogos: only the repo block, then bond catalog create). */
+  initHubNew(cx, kind = "hub") {
     this.hub = {
+      kind,
       targets: null,
       pick: null, // { kind: "create", owner, ownerCheck, private } | { kind: "existing", url, label, host, empty, error }
       ownerOpen: false,
@@ -219,13 +221,17 @@ export const hubNewMethods = {
     return { pick: h.pick, name: this.hubFields.name.value(), hubBase: h.hubBase, align: h.align, repos: h.repos };
   },
 
+  hubPlan() {
+    return this.hub.kind === "catalog" ? catalogPlan(this.hubPlanState()) : hubPlan(this.hubPlanState());
+  },
+
   hubSubmit(cx) {
     const h = this.hub;
-    const plan = hubPlan(this.hubPlanState());
+    const plan = this.hubPlan();
     if (plan.blockers.length > 0 || !h.pick) return;
     const pick = h.pick;
     const name = String(this.hubFields.name.value() ?? "").trim();
-    const { body, errors } = hubCreateBody({
+    const { body, errors } = (h.kind === "catalog" ? catalogCreateBody : hubCreateBody)({
       name,
       base: h.hubBase,
       align: h.align,
@@ -249,7 +255,7 @@ export const hubNewMethods = {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        h.job = await api("/hubs", { method: "POST", body });
+        h.job = await api(h.kind === "catalog" ? "/catalogs" : "/hubs", { method: "POST", body });
         h.sending = false;
         cx.notify();
         while (h.job && h.job.state === "running") {
@@ -274,7 +280,9 @@ export const hubNewMethods = {
     const steps = hubJobSteps(h.job);
     const busy = h.sending || Boolean(job?.running);
     const locked = busy || Boolean(job?.done);
-    const plan = hubPlan(this.hubPlanState());
+    const catalog = h.kind === "catalog";
+    const what = catalog ? "catálogo" : "hub";
+    const plan = this.hubPlan();
     const close = () => closeOverlay(p.overlay);
     const hint = (text) => div().text_size(UI.text.tiny).text_color(t.dim).child(text);
     const input = (state, w) => {
@@ -370,10 +378,10 @@ export const hubNewMethods = {
     }
     if (pick) {
       one.push(h.nameEdit
-        ? h_flex().gap(8).items_center().child(div().text_size(UI.text.small).text_color(t.dim).child("Nombre del hub")).child(input(f.name, 260))
+        ? h_flex().gap(8).items_center().child(div().text_size(UI.text.small).text_color(t.dim).child(`Nombre del ${what}`)).child(input(f.name, 260))
           .child(link("hub-name-ok", "Listo", () => { h.nameEdit = false; }))
         : h_flex().gap(8).items_center()
-          .child(div().text_size(UI.text.small).text_color(t.dim).child("Nombre del hub"))
+          .child(div().text_size(UI.text.small).text_color(t.dim).child(`Nombre del ${what}`))
           .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(String(f.name.value() ?? "") || "—"))
           .child(link("hub-name-edit", "✎ cambiar", () => { h.nameEdit = true; })));
     }
@@ -465,25 +473,29 @@ export const hubNewMethods = {
       .border_color(t.solid).bg(t.solid).text_color(t.solid_foreground).text_size(UI.text.small).font_family("JetBrains Mono").font_medium()
       .when(blocked, (el) => el.opacity(0.45))
       .when(!blocked, (el) => el.cursor_pointer().hover((st) => st.opacity(0.85)).on_click((_e, cx) => this.hubSubmit(cx)))
-      .child(job?.failed ? "Reintentar" : "Crear hub");
+      .child(job?.failed ? "Reintentar" : catalog ? "Crear catálogo" : "Crear hub");
     const buttons = job?.done
       ? [this.button("hub-close", "Cerrar", "primary", close)]
       : [this.button("hub-cancel", job?.running ? "Cerrar (sigue en segundo plano)" : "Cancelar", "plain", close), ...(busy ? [] : [createButton])];
 
-    const form = v_flex().gap(14)
-      .child(block(1, "Repo del hub", one))
-      .child(block(2, "Flujo de ramas", two))
-      .child(block(3, `Repositorios referenciados${h.repos.length ? ` (${h.repos.length})` : ""}`, three))
-      .child(summary);
+    const form = catalog
+      ? v_flex().gap(14).child(block(1, "Repo del catálogo", one)).child(summary)
+      : v_flex().gap(14)
+        .child(block(1, "Repo del hub", one))
+        .child(block(2, "Flujo de ramas", two))
+        .child(block(3, `Repositorios referenciados${h.repos.length ? ` (${h.repos.length})` : ""}`, three))
+        .child(summary);
 
     return v_flex().id("bond-hub-new").track_focus(this.handle)
       .on_key_down((ev, cx) => { if (ev.key === "escape") { close(); cx.stop_propagation(); } })
       .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground).font_family(UI.fontSans)
       .child(h_flex().w_full().items_center()
-        .child(div().flex_1().text_size(16).font_semibold().child("Nuevo hub"))
+        .child(div().flex_1().text_size(16).font_semibold().child(catalog ? "Nuevo catálogo" : "Nuevo hub"))
         .child(div().flex_none().text_size(UI.text.small).text_color(t.dim).child("Esc")))
       .child(div().text_size(UI.text.small).text_color(t.muted)
-        .child("Un hub agrupa varios repos para trabajar en ellos a la vez con un equipo de agentes. bond-app lo crea, lo sube y lo deja en tus favoritos."))
+        .child(catalog
+          ? "Un catálogo reúne las skills, comandos y servidores MCP que tu equipo comparte entre repos. bond-app lo crea y lo sube; después cada repo lo añade con bond catalog add."
+          : "Un hub agrupa varios repos para trabajar en ellos a la vez con un equipo de agentes. bond-app lo crea, lo sube y lo deja en tus favoritos."))
       .child(div().id("hub-new-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(locked ? form.opacity(0.6) : form))
       .when(Boolean(progress), (el) => el.child(progress))
       .when(Boolean(h.error), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(h.error)))

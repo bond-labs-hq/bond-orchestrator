@@ -34,6 +34,8 @@ export type HubTarget =
   | { kind: 'azure'; project: string; repo: string };
 
 export interface HubCreateInput {
+  /** A hub (default) or a catalog of skills, commands and MCP servers (`bond catalog create`). */
+  kind?: 'hub' | 'catalog';
   name: string;
   base: string;
   target: HubTarget;
@@ -184,6 +186,35 @@ export const HUB_CREATE_SCRIPT = [
   'if [ "$base" != main ]; then git branch -f "$base"; fi',
 ].join('\n');
 
+/**
+ * «Nuevo catálogo», inside the container as runner: clone the catalog's repo (empty),
+ * `bond catalog create` (catalog.toml, skills/, commands/ and mcps/ with their READMEs),
+ * `bond catalog check`, and commit on main. The push is HUB_PUSH_SCRIPT (same folder).
+ */
+export const CATALOG_CREATE_SCRIPT = [
+  'set -eu',
+  'url="$1"; name="$2"',
+  'dir="$HOME/hub-new"',
+  'rm -rf "$dir"',
+  'git clone -q -- "$url" "$dir"',
+  'cd "$dir"',
+  'if git rev-parse -q --verify HEAD >/dev/null 2>&1 || [ -n "$(git ls-remote --heads origin)" ]; then',
+  '  echo "el repo del catálogo no está vacío: bond-app solo crea el catálogo en un repo sin commits" >&2; exit 20',
+  'fi',
+  'git symbolic-ref HEAD refs/heads/main',
+  'echo "==> bond catalog create --name $name"',
+  'bond catalog create --name "$name" </dev/null',
+  'bond catalog check </dev/null',
+  'git add -A',
+  'git commit -qm "bond catalog: $name"',
+].join('\n');
+
+/** The catalog request: its name and where its repo comes from (the hub's rules). */
+export function parseCatalogCreateInput(body: Record<string, unknown>): HubCreateInput {
+  const parsed = parseHubCreateInput({ ...body, base: 'main', repos: [], align: false });
+  return { ...parsed, kind: 'catalog', repos: [], align: false };
+}
+
 /** Push the hub: main (its first commit) and, with gitflow, its base too (the credential helper has the token). */
 export const HUB_PUSH_SCRIPT = 'set -eu; cd "$HOME/hub-new"; git push -q origin refs/heads/main:refs/heads/main; if [ "$1" != main ]; then git push -q origin "refs/heads/$1:refs/heads/$1"; fi';
 
@@ -204,6 +235,8 @@ export type HubJobState = 'running' | 'done' | 'failed';
 
 export interface HubJob {
   id: string;
+  /** What it creates: a hub or a catalog. */
+  kind: 'hub' | 'catalog';
   name: string;
   state: HubJobState;
   /** What it is doing now, for the dialog. */
@@ -285,6 +318,7 @@ export class HubCreator {
     const now = (this.deps.now ?? (() => new Date()))();
     const job: HubJob = {
       id: crypto.randomBytes(6).toString('hex'),
+      kind: input.kind ?? 'hub',
       name: input.name,
       state: 'running',
       step: 'Empezando',
@@ -307,7 +341,7 @@ export class HubCreator {
     if (step) job.step = step;
     for (const l of (line ?? step ?? '').split('\n').map((x) => x.trimEnd()).filter(Boolean)) {
       job.log.push(l);
-      (this.deps.log ?? ((x: string) => console.log(x)))(`[bond-app] hub ${job.name} (${job.id}): ${l}`);
+      (this.deps.log ?? ((x: string) => console.log(x)))(`[bond-app] ${job.kind === 'catalog' ? 'catalog' : 'hub'} ${job.name} (${job.id}): ${l}`);
     }
     if (job.log.length > LOG_MAX) job.log.splice(0, job.log.length - LOG_MAX);
   }
@@ -320,7 +354,7 @@ export class HubCreator {
     try {
       if (input.target.kind !== 'existing') {
         this.note(job, `Creando el repo ${input.target.kind === 'github' ? `${input.target.owner}/${input.target.repo} en GitHub` : `${input.target.project}/${input.target.repo} en Azure DevOps`}`);
-        job.hub_url = await this.deps.createRepo(input.target, `Hub de bond: ${input.name}`);
+        job.hub_url = await this.deps.createRepo(input.target, job.kind === 'catalog' ? `Catálogo de bond: ${input.name}` : `Hub de bond: ${input.name}`);
         job.created_repo = true;
         this.note(job, null, `repo creado: ${job.hub_url}`);
       }
@@ -349,6 +383,22 @@ export class HubCreator {
       const { name, email } = this.deps.identity(hubUrl);
       const setup = await this.deps.docker.injectStdin(container, GIT_SETUP_COMMAND, JSON.stringify({ name, email, branch: input.base, repos: [], creds }), 'runner', 30_000);
       if (setup.exitCode !== 0) throw new HubCreateError(`git en el contenedor: ${redact(setup.stderr || setup.stdout).slice(0, 300)}`);
+
+      if (job.kind === 'catalog') {
+        this.note(job, 'Creando el catálogo');
+        const made = await this.exec(container, ['sh', '-c', CATALOG_CREATE_SCRIPT, 'bond-catalog-create', hubUrl, input.name], 180_000);
+        this.note(job, null, redact(`${made.stdout}\n${made.stderr}`).split('\n').slice(-12).join('\n'));
+        if (made.exitCode !== 0) {
+          const why = redact(made.stderr || made.stdout).trim().split('\n').filter(Boolean).pop() ?? `exit ${made.exitCode}`;
+          throw new HubCreateError(made.exitCode === 20 ? 'El repo del catálogo no está vacío: usa uno sin commits' : `bond catalog: ${why.slice(0, 300)}`);
+        }
+        this.note(job, 'Subiendo la rama main');
+        const pushedCat = await this.exec(container, ['sh', '-c', HUB_PUSH_SCRIPT, 'bond-hub-push', 'main'], 180_000);
+        if (pushedCat.exitCode !== 0) throw new HubCreateError(`push: ${redact(pushedCat.stderr || pushedCat.stdout).trim().split('\n').pop()?.slice(0, 300) ?? `exit ${pushedCat.exitCode}`}`);
+        job.state = 'done';
+        this.note(job, 'Catálogo creado', `catálogo ${input.name} en ${hubUrl}: úsalo en un repo con bond catalog add ${hubUrl}`);
+        return;
+      }
 
       // A repo shared with another hub may have its config PR open already: no second one.
       const prFor = new Map<string, boolean>();
