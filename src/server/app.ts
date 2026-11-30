@@ -609,6 +609,26 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // Plan 2026-11-30 P1: replace a waiting/blocked run's container with the current runner image.
+      const runUpgradeMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/upgrade-container$/);
+      if (runUpgradeMatch && method === 'POST') {
+        const runId = runUpgradeMatch[1];
+        if (!orchestrator.runRepo.get(runId)) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        try {
+          sendJson(200, await orchestrator.upgradeRunContainer(runId));
+        } catch (err: unknown) {
+          if (err instanceof ValidationError) {
+            sendJson(400, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       // «Seguir sin ellos»: start the hub team despite the hub agent's gaps.
       const runProceedMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/hub\/proceed$/);
       if (runProceedMatch && method === 'POST') {

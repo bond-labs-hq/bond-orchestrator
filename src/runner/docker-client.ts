@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import path from 'node:path/posix';
 import { promisify } from 'node:util';
 import type { RunnerImageInfo } from '../types.ts';
 import { parseRunnerManifest, parseRunnerManifestTools } from '../core/setup.ts';
@@ -10,6 +11,7 @@ export interface ContainerStartOptions {
   runId: string;
   ticketId: string;
   instanceId?: string;
+  containerName?: string;
   image: string;
   network?: string;
   cpus?: number;
@@ -56,8 +58,8 @@ export interface ExecStreamHandle {
 }
 
 export class DockerClient {
-  async createNetwork(runId: string, instanceId?: string): Promise<string> {
-    const networkName = `bond-net-${runId}`;
+  async createNetwork(runId: string, instanceId?: string, networkNameOverride?: string): Promise<string> {
+    const networkName = networkNameOverride || `bond-net-${runId}`;
     const args = [
       'network',
       'create',
@@ -149,7 +151,7 @@ export class DockerClient {
   }
 
   buildRunArgs(options: ContainerStartOptions, network: string): string[] {
-    const containerName = `bond-app-${options.runId}`;
+    const containerName = options.containerName || `bond-app-${options.runId}`;
 
     const args: string[] = [
       'run',
@@ -217,7 +219,7 @@ export class DockerClient {
   }
 
   async createAndStartContainer(options: ContainerStartOptions): Promise<ContainerInfo> {
-    const containerName = `bond-app-${options.runId}`;
+    const containerName = options.containerName || `bond-app-${options.runId}`;
     const network = options.network || (await this.createNetwork(options.runId, options.instanceId));
 
     const args = this.buildRunArgs(options, network);
@@ -501,5 +503,89 @@ export class DockerClient {
     } catch {
       return withRecipe({ present: true });
     }
+  }
+
+  /**
+   * Streams a file or directory directly from `fromContainer:fromPath` to `toContainer:toPath`
+   * using `docker exec ... tar` without staging archives on the host disk.
+   */
+  async copyPathBetweenContainers(
+    fromContainer: string,
+    fromPath: string,
+    toContainer: string,
+    toPath: string,
+    opts: { optional?: boolean; user?: string; timeoutMs?: number } = {}
+  ): Promise<boolean> {
+    const user = opts.user ?? 'runner';
+    const timeoutMs = opts.timeoutMs ?? 180_000;
+    if (opts.optional) {
+      const check = await this.exec(fromContainer, ['test', '-e', fromPath], user, 10_000);
+      if (check.exitCode !== 0) return false;
+    }
+
+    const fromClean = path.normalize(fromPath).replace(/\/+$/, '') || '/';
+    const toClean = path.normalize(toPath).replace(/\/+$/, '') || '/';
+    const fromParent = path.dirname(fromClean);
+    const fromBase = path.basename(fromClean);
+    const toParent = path.dirname(toClean);
+
+    const prep = await this.exec(toContainer, ['mkdir', '-p', toParent], user, 10_000);
+    if (prep.exitCode !== 0) {
+      throw new Error(`Failed to prepare destination '${toParent}' in ${toContainer}: ${prep.stderr.trim()}`);
+    }
+
+    const srcArgs = ['exec', '-u', user, fromContainer, 'tar', '-C', fromParent, '-cf', '-', fromBase];
+    const dstArgs = ['exec', '-i', '-u', user, toContainer, 'tar', '-C', toParent, '-xf', '-'];
+
+    await new Promise<void>((resolve, reject) => {
+      const src = spawn('docker', srcArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const dst = spawn('docker', dstArgs, { stdio: ['pipe', 'ignore', 'pipe'] });
+      let srcErr = '';
+      let dstErr = '';
+      let settled = false;
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { src.kill('SIGKILL'); } catch { /* ignore */ }
+        try { dst.kill('SIGKILL'); } catch { /* ignore */ }
+        reject(err);
+      };
+      const timer = setTimeout(() => fail(new Error(`tar copy timed out after ${timeoutMs}ms (${fromPath})`)), timeoutMs);
+
+      src.stderr?.on('data', (d) => { if (srcErr.length < 2000) srcErr += d.toString(); });
+      dst.stderr?.on('data', (d) => { if (dstErr.length < 2000) dstErr += d.toString(); });
+      src.on('error', (err) => fail(err));
+      dst.on('error', (err) => fail(err));
+
+      src.stdout?.pipe(dst.stdin!);
+
+      let srcCode: number | null = null;
+      let dstCode: number | null = null;
+      const maybeDone = () => {
+        if (srcCode === null || dstCode === null || settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (srcCode !== 0) {
+          reject(new Error(`tar read failed (${srcCode}) for ${fromPath}: ${srcErr.trim()}`));
+        } else if (dstCode !== 0) {
+          reject(new Error(`tar write failed (${dstCode}) for ${toPath}: ${dstErr.trim()}`));
+        } else {
+          resolve();
+        }
+      };
+
+      src.on('close', (code) => {
+        srcCode = code ?? 1;
+        if (srcCode !== 0) { try { dst.stdin?.end(); } catch { /* ignore */ } }
+        maybeDone();
+      });
+      dst.on('close', (code) => {
+        dstCode = code ?? 1;
+        maybeDone();
+      });
+    });
+
+    return true;
   }
 }

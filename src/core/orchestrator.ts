@@ -333,6 +333,8 @@ export class Orchestrator {
   private mountFailures = new Map<string, Record<string, string>>();
   // P5 review H1: runs whose fixes are being applied (analyzing, but not stranded).
   private approving = new Set<string>();
+  // Plan 2026-11-30 P1: runs whose container is being replaced with the current runner image.
+  private upgrading = new Set<string>();
   // P5 review M-2: a person's instructions for the hub agent («Desbloquear»), per run.
   private analysisNotes = new Map<string, string>();
   // P7 / D6-rev (2026-11-25): per-run long-lived docker exec FIFO watcher for 'bond-app pr' channel
@@ -2089,7 +2091,7 @@ export class Orchestrator {
         if (!r.hc_machine || !r.container_name) continue;
         // A resume is scheduled (P4): its reason says when; nothing to look at until then.
         if (r.resume_at) continue;
-        if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id) || this.relaunching.has(r.id)) continue;
+        if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id) || this.relaunching.has(r.id) || this.upgrading.has(r.id)) continue;
         let found: { name: string; kind: StuckKind; reason: string; resets?: string | null } | null = null;
         try {
           const terms = (await this.hcClient.getMachineTerminals(r.hc_machine)).filter(
@@ -3087,6 +3089,204 @@ export class Orchestrator {
       return this.runRepo.get(runId)!;
     } finally {
       this.relaunching.delete(runId);
+    }
+  }
+
+  /**
+   * Plan 2026-11-30 P1: replace a waiting/blocked run's container with a fresh one running
+   * `this.config.runnerImage`, preserving `/workspace` and agent sessions with rollback on failure.
+   */
+  async upgradeRunContainer(runId: string): Promise<Run> {
+    if (this.upgrading.has(runId)) {
+      throw new ValidationError('Run container upgrade is already in progress');
+    }
+    if (this.deliveries.has(runId) || this.relaunching.has(runId) || this.approving.has(runId)) {
+      throw new ValidationError('Cannot upgrade container while delivery, relaunch, or hub approval is in progress');
+    }
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    if (run.state !== 'waiting' && run.state !== 'blocked') {
+      throw new ValidationError(`Only a waiting or blocked run can upgrade its container (this one is '${run.state}')`);
+    }
+    if (!run.container_name) {
+      throw new ValidationError(`Run '${runId}' has no container to upgrade`);
+    }
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
+
+    const imgInfo = await this.dockerClient.inspectRunnerImage(this.config.runnerImage);
+    if (!imgInfo.present) {
+      throw new ValidationError(`Runner image '${this.config.runnerImage}' is not built locally`);
+    }
+
+    this.upgrading.add(runId);
+    let newContainer: Awaited<ReturnType<DockerClient['createAndStartContainer']>> | null = null;
+    let newHcMachine: string | null = null;
+    try {
+      const oldContainer = run.container_name;
+      const oldHcMachine = run.hc_machine || machineNameForRun(run.id);
+      const oldInspect = await this.dockerClient.inspectContainer(oldContainer);
+      const oldNetKeys = Object.keys(((oldInspect?.NetworkSettings as Record<string, unknown> | undefined)?.Networks as Record<string, unknown> | undefined) ?? {});
+      const oldNetwork = oldNetKeys[0] || `bond-net-${run.id}`;
+
+      const isHubPreTeam = ticket.mode === 'hub' && run.state === 'blocked' && run.failure_reason === 'hub_incomplete';
+      const leadKind = run.agent_override || ticket.agent || 'pi';
+      const leadModel = run.model_override ?? (leadKind === 'pi' ? ticket.model ?? undefined : undefined);
+
+      let handoffText = '';
+      if (!isHubPreTeam) {
+        const name = ticket.mode === 'hub' ? 'gru' : leadKind;
+        try {
+          handoffText = await this.relaunchHandoff(runId, name, leadKind, 'actualización de imagen del contenedor');
+        } catch {
+          handoffText = 'El contenedor del run se ha actualizado a la nueva imagen manteniendo /workspace y las sesiones. Revisa el estado actual en el workspace y continúa.';
+        }
+      }
+
+      const stamp = Date.now().toString(36).slice(-5);
+      const networkName = await this.dockerClient.createNetwork(run.id, this.config.instanceId, `bond-net-${run.id}-${stamp}`);
+      const extraMounts: string[] = [];
+      if (ticket.host_browser === true) {
+        extraMounts.push(`${this.hostBrowser.prepareRunDownloads(run.id)}:/home/runner/descargas:ro`);
+        extraMounts.push(`${this.hostBrowser.prepareRunCaptures(run.id)}:/home/runner/capturas:ro`);
+      }
+      newContainer = await this.dockerClient.createAndStartContainer({
+        runId: run.id,
+        ticketId: ticket.id,
+        instanceId: this.config.instanceId,
+        containerName: `bond-app-${run.id}-${stamp}`,
+        image: this.config.runnerImage,
+        network: networkName,
+        cpus: this.config.cpus,
+        memory: this.config.memory,
+        pidsLimit: this.config.pidsLimit,
+        docker: ticket.docker === true,
+        extraMounts,
+      });
+
+      const healthy = await this.dockerClient.waitForHealthy(newContainer.containerName);
+      if (!healthy) {
+        throw new Error(`Upgraded container '${newContainer.containerName}' failed healthcheck`);
+      }
+
+      await this.dockerClient.copyPathBetweenContainers(oldContainer, '/workspace', newContainer.containerName, '/workspace');
+      for (const sessionDir of [
+        '/home/runner/.pi/agent/sessions',
+        '/home/runner/.claude/projects',
+        '/home/runner/.codex/sessions',
+        '/home/runner/.copilot',
+      ]) {
+        await this.dockerClient.copyPathBetweenContainers(oldContainer, sessionDir, newContainer.containerName, sessionDir, { optional: true });
+      }
+
+      const shortRun = run.id.replace(/^run-/i, '').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(-18);
+      newHcMachine = `bu-${shortRun}-${stamp}`;
+      await this.hcClient.addMachine(newHcMachine, newContainer.containerName);
+
+      if (isHubPreTeam) {
+        await this.prepareAgentEnv(newContainer.containerName, '/home/runner', false);
+        const session = new HubSession(this.dockerClient, newContainer.containerName);
+        await session.prepare(this.settingsRepo.getGitHubSummary().login);
+        await this.dockerClient.exec(newContainer.containerName, ['sh', '-c', `cd ${HUB_DIR} && bond sync`], 'runner', 60_000);
+        this.runRepo.update(run.id, {
+          container_id: newContainer.containerId,
+          container_name: newContainer.containerName,
+          hc_machine: newHcMachine,
+          hc_terminal: null,
+        });
+      } else {
+        const handoffStamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const handoffPath = `/home/runner/.bond/handoff/${handoffStamp}-upgrade.md`;
+        const wrote = await this.dockerClient.injectStdin(
+          newContainer.containerName,
+          ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', handoffPath],
+          handoffText,
+          'runner'
+        );
+        if (wrote.exitCode !== 0) throw new Error(`Could not write upgrade handoff: ${wrote.stderr.trim()}`);
+
+        await this.injectCredentials(newContainer.containerName, this.allConfiguredAgents());
+        await this.startHeadroomForPi(newContainer.containerName, ticket);
+        await this.injectAzureLogin(newContainer.containerName, ticket);
+        await this.prepareAgentEnv(newContainer.containerName, '/home/runner', true);
+        if (ticket.host_browser === true) {
+          await this.injectHostBrowser(newContainer.containerName, ticket, run.id);
+        }
+
+        const prompt = `El contenedor del run se actualizó a la nueva imagen. Lee el traspaso en ${handoffPath} y continúa desde ahí.`;
+        const inner = this.bareAgentCommand({ ...ticket, agent: leadKind, model: leadModel }, [prompt]);
+        let newHcTerminal: string;
+
+        if (ticket.mode === 'hub') {
+          const analysis = run.hub_analysis;
+          const repos = analysis
+            ? [{ dir: HUB_DIR, base: ticket.hub_base || 'main' }, ...analysis.repos.map((r) => ({ dir: `${HUB_DIR}/${r.path}`, base: r.base }))]
+            : [{ dir: HUB_DIR, base: ticket.hub_base || 'main' }];
+          await this.prepareGit(newContainer.containerName, ticket, { repos, withCredentials: true, runId: run.id });
+          const session = new HubSession(this.dockerClient, newContainer.containerName, this.hcClient, newHcMachine);
+          await session.prepare(this.settingsRepo.getGitHubSummary().login);
+          await this.dockerClient.exec(newContainer.containerName, ['sh', '-c', `cd ${HUB_DIR} && bond sync`], 'runner', 60_000);
+          const argv = [
+            'sh', '-c', 'cd "$1" && export BOND_AGENT="$2" && shift 2 && export BOND_TEAM_ENGINE=hc BOND_TEAM_NO_TABLE=1 && exec "$@"',
+            'bond-upgrade', HUB_DIR, `${leadKind}/gru`, ...inner,
+          ];
+          newHcTerminal = await this.hcClient.startTerminal(newHcMachine, argv, HUB_DIR, 'gru', {
+            'bond.run': run.id,
+            'bond.branch': ticket.target_branch,
+            role: 'orchestrator',
+          });
+        } else {
+          await this.prepareGit(newContainer.containerName, ticket, {
+            repos: [{ dir: '/workspace/repo', base: ticket.base_branch || 'main' }],
+            withCredentials: true,
+            runId: run.id,
+          });
+          await this.syncBondRepo(newContainer.containerName, ticket, run.id);
+          const argv = [
+            'sh', '-c', 'cd "$1" && export BOND_AGENT="$2" && shift 2 && exec "$@"',
+            'bond-upgrade', '/workspace/repo', `${leadKind}/agent`, ...inner,
+          ];
+          newHcTerminal = await this.hcClient.startTerminal(newHcMachine, argv, '/workspace/repo');
+        }
+        await this.hcClient.assertTerminalAlive(newHcTerminal);
+
+        this.runRepo.update(run.id, {
+          container_id: newContainer.containerId,
+          container_name: newContainer.containerName,
+          hc_machine: newHcMachine,
+          hc_terminal: newHcTerminal,
+          state: 'running',
+          failure_reason: null,
+          resume_at: null,
+          resume_agent: null,
+          verify_failures: 0,
+        });
+        this.ticketRepo.updateStatus(ticket.id, 'running');
+      }
+
+      this.stuckByRun.delete(runId);
+      const updated = this.runRepo.get(runId)!;
+      this.agentEvent(updated, 'run.container_upgraded', {
+        from_container: oldContainer,
+        to_container: newContainer.containerName,
+        image: this.config.runnerImage,
+      });
+
+      // Best-effort cleanup of the old container, network, and hc machine after SQLite commit.
+      try { await this.hcClient.removeMachine(oldHcMachine); } catch { /* ignore */ }
+      try { await this.dockerClient.stopAndRemoveContainer(oldContainer, oldNetwork); } catch { /* ignore */ }
+
+      return updated;
+    } catch (err) {
+      if (newHcMachine) {
+        try { await this.hcClient.removeMachine(newHcMachine); } catch { /* ignore */ }
+      }
+      if (newContainer) {
+        try { await this.dockerClient.stopAndRemoveContainer(newContainer.containerName, newContainer.networkName); } catch { /* ignore */ }
+      }
+      throw err;
+    } finally {
+      this.upgrading.delete(runId);
     }
   }
 
