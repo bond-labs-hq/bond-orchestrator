@@ -3285,6 +3285,7 @@ export class Orchestrator {
         const session = new HubSession(this.dockerClient, newContainer.containerName);
         await session.prepare(this.settingsRepo.getGitHubSummary().login);
         await this.dockerClient.exec(newContainer.containerName, ['sh', '-c', `cd ${HUB_DIR} && bond sync`], 'runner', 60_000);
+        this.hostBrowser.detach(run.id);
         this.runRepo.update(run.id, {
           container_id: newContainer.containerId,
           container_name: newContainer.containerName,
@@ -3307,6 +3308,7 @@ export class Orchestrator {
         await this.injectAzureLogin(newContainer.containerName, ticket);
         await this.prepareAgentEnv(newContainer.containerName, '/home/runner', true);
         if (ticket.host_browser === true) {
+          this.hostBrowser.detach(run.id);
           await this.injectHostBrowser(newContainer.containerName, ticket, run.id);
         }
 
