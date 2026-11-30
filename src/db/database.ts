@@ -230,6 +230,10 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!ticketCols.some((c) => c.name === 'docker')) {
     db.exec('ALTER TABLE tickets ADD COLUMN docker INTEGER NOT NULL DEFAULT 0;');
   }
+  // «Navegador del host» (the run's agents drive a Chrome of the host through an MCP; off).
+  if (!ticketCols.some((c) => c.name === 'host_browser')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN host_browser INTEGER NOT NULL DEFAULT 0;');
+  }
   // Issue #4 (P2): «Login de Azure» (the person's Azure session in the run; off) and its subscription.
   if (!ticketCols.some((c) => c.name === 'azure_login')) {
     db.exec('ALTER TABLE tickets ADD COLUMN azure_login INTEGER NOT NULL DEFAULT 0;');

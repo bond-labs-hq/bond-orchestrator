@@ -1373,6 +1373,21 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // «Navegador del host» (Ajustes): estado, y abrir su Chrome para iniciar sesión.
+      if (pathname === '/api/v1/host-browser' && method === 'GET') {
+        sendJson(200, orchestrator.hostBrowser.status());
+        return;
+      }
+      if (pathname === '/api/v1/host-browser/open' && method === 'POST') {
+        try {
+          await orchestrator.hostBrowser.ensureBrowser();
+          sendJson(200, orchestrator.hostBrowser.status());
+        } catch (err: unknown) {
+          sendJson(502, { error: (err as Error).message });
+        }
+        return;
+      }
+
       // «Nuevo hub» (menu Hubs): dónde crear su repo, crearlo y seguir el trabajo.
       if (pathname === '/api/v1/hubs/targets' && method === 'GET') {
         sendJson(200, await orchestrator.hubTargets());

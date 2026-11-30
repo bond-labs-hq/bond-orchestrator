@@ -514,6 +514,8 @@ export function validateNewTicket(form) {
   body.bondify = f.bondify !== undefined ? Boolean(f.bondify) : true;
   // «Docker en el run»: on unless unticked (decision 2026-11-25); always sent explicitly.
   body.docker = f.docker !== false;
+  // «Navegador del host»: only when ticked (the agents drive a Chrome of this machine).
+  if (f.host_browser === true) body.host_browser = true;
   // Issue #4 (P2): «Login de Azure» only when ticked (the form ticks it while there is a session); its subscription when it differs (D4).
   if (f.azure_login) {
     body.azure_login = true;

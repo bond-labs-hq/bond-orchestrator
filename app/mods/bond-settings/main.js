@@ -339,6 +339,10 @@ export default class BondSettings extends View {
       this.loadDoctor(cx);
       this.loadUpdates(cx);
     }
+    if (!this.hbLoaded) {
+      this.hbLoaded = true;
+      this.loadHostBrowser(cx, false);
+    }
     if (!this.loopLoaded) {
       this.loopLoaded = true;
       cx.spawn(async (cx) => {
@@ -424,6 +428,39 @@ export default class BondSettings extends View {
     this.runInSpace(issue ? "bond-app issue" : "bond-app diagnose", diagnoseCommand(issue), issue
       ? "Revisa lo que se va a enviar y contesta en ese espacio si abre la issue."
       : "El zip queda en la carpeta de datos de bond-app; la ruta sale en ese espacio.");
+  }
+
+  /** «Navegador del host»: its state, and «Abrir» (POST) starts its Chrome to sign in. */
+  loadHostBrowser(cx, open) {
+    this.hbBusy = open;
+    this.hbError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.hb = await api(open ? "/host-browser/open" : "/host-browser", open ? { method: "POST", body: {} } : {});
+      } catch (e) {
+        this.hbError = String(e?.message ?? e);
+      }
+      this.hbBusy = false;
+      cx.notify();
+    });
+  }
+
+  hostBrowserBlock() {
+    const t = theme();
+    const hb = this.hb;
+    const state = !hb ? "…"
+      : !hb.chrome ? "No encuentro Chrome, Chromium ni Edge (pon su ruta en BOND_APP_CHROME)"
+      : hb.mcp_running ? `En marcha${hb.relays?.length ? ` · ${hb.relays.length} run${hb.relays.length === 1 ? "" : "s"} conectado${hb.relays.length === 1 ? "" : "s"}` : ""}`
+      : "Parado: arranca cuando un run lo usa, o con «Abrir»";
+    return v_flex().id("host-browser-block").gap(8)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Navegador del host"))
+        .child(this.button("host-browser-open", this.hbBusy ? "Abriendo…" : "Abrir para iniciar sesión", false, (cx) => this.loadHostBrowser(cx, true))))
+      .child(div().text_size(UI.text.small).text_color(t.muted).child(state))
+      .when(Boolean(hb?.error || this.hbError), (el) => el.child(div().text_size(UI.text.small).text_color(t.blocked).child(String(hb?.error || this.hbError))))
+      .child(this.note("Un Chrome de este equipo con su propio perfil de bond-app (no el tuyo de diario). Inicia sesión en él solo en lo que los agentes puedan usar. Los runs con «Navegador del host» lo manejan con Playwright MCP a través de docker exec: sin puertos ni red hacia el equipo."))
+      .when(Boolean(hb?.profile_dir), (el) => el.child(this.note(`Perfil: ${hb.profile_dir}`)));
   }
 
   diagnoseBlock() {
@@ -1471,6 +1508,7 @@ export default class BondSettings extends View {
       .child(this.diagnoseBlock())
       .child(this.loopBlock())
       .child(this.favoritesBlock())
+      .child(this.hostBrowserBlock())
       .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
         this.view = "wizard";
         this.step = 1;

@@ -508,6 +508,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedPr ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
+          host_browser: this.hostBrowser,
           azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: azureChoices(this.azureSession, this.azureTenantSel ?? null, this.azureSub ?? null).subscription,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         })
@@ -521,6 +522,7 @@ export default class BondBoard extends View {
           story: storyText.trim() ? storyText : this.pickedIssue ? "" : undefined,
           bondify: this.bondify,
           docker: this.docker,
+          host_browser: this.hostBrowser,
           azure_login: this.azureLoginOn && Boolean(this.azureSession?.configured), azure_subscription: azureChoices(this.azureSession, this.azureTenantSel ?? null, this.azureSub ?? null).subscription,
           loop: this.loop && this.loopAvailable(), loop_max: v("loopMax"), loop_unlimited: this.loopUnlimited,
         });
@@ -1443,6 +1445,28 @@ export default class BondBoard extends View {
         .child("El contenedor del run va privilegiado: un agente podría tomar este equipo (en Windows y Mac, la VM de Docker Desktop). La imagen necesita el grupo «Docker en el run».")));
   }
 
+  /** «Navegador del host»: the run's agents drive a Chrome of this machine (its bond-app profile). */
+  hostBrowserRow() {
+    const t = theme();
+    return v_flex().gap(2)
+      .child(h_flex()
+        .id("ticket-host-browser")
+        .gap(7).items_center().px(2).py(3).cursor_pointer()
+        .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)
+        .on_click((_e, cx) => {
+          this.hostBrowser = !this.hostBrowser;
+          this.hostBrowserTouched = true;
+          cx.notify();
+        })
+        .child(div().w(13).h(13).rounded(3).border_1()
+          .border_color(this.hostBrowser ? t.accent : t.border)
+          .bg(this.hostBrowser ? t.accent : t.input)
+          .child(div().text_size(10).text_center().text_color(t.chrome).child(this.hostBrowser ? "✓" : "")))
+        .child("Navegador del host (Chrome de este equipo, con sus sesiones)"))
+      .when(this.hostBrowser, (el) => el.child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim)
+        .child("Los agentes navegan como tú en el perfil de bond-app (Ajustes → Navegador del host): inicia sesión ahí solo en lo que puedan usar.")));
+  }
+
   /**
    * Issue #4 (P2): «Login de Azure»: the person's Azure session in the run. Ticked while there is a session;
    * with the risk said in the row; without a session (or expired) it cannot be ticked and says why.
@@ -2159,14 +2183,14 @@ export default class BondBoard extends View {
       rows.push(this.field("Modelo", models.length > 0 ? this.renderModelSelector(models)
         : Input.new(this.fields.model).h(30).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12.5), e.model));
     }
-    const summary = [`bondificar ${this.bondify ? "sí" : "no"}`, `Docker ${this.docker ? "sí" : "no"}`, timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
+    const summary = [`bondificar ${this.bondify ? "sí" : "no"}`, `Docker ${this.docker ? "sí" : "no"}`, ...(this.hostBrowser ? ["navegador del host"] : []), timeoutLabel(String(this.fields.timeout.value() ?? "").trim() || 0)];
     if (this.azureLoginOn && this.azureSession?.configured) summary.push("Azure sí");
     if (this.loop && this.loopAvailable()) summary.push(`loop ${this.loopUnlimited ? "sin límite" : `${String(this.fields.loopMax.value() ?? "").trim()} it.`}`);
     rows.push(h_flex().id("opts-toggle").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.optionsOpen = !this.optionsOpen; cx.notify(); })
       .child(div().text_size(12).text_color(t.muted).child(this.optionsOpen ? "▾ Opciones" : "▸ Opciones"))
       .when(!this.optionsOpen, (el) => el.child(div().text_size(UI.text.small).text_color(t.dim).child(summary.join(" · ")))));
     if (this.optionsOpen) {
-      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow()).child(this.azureLoginRow())
+      const box = v_flex().gap(6).pl(14).child(this.bondifyRow()).child(this.dockerRow()).child(this.hostBrowserRow()).child(this.azureLoginRow())
         .child(this.loopAvailable() ? this.loopRow(e.loop) : this.loopRowDisabled())
         .child(h_flex().gap(10)
           .child(div().w(110).child(this.field("Timeout min (0 = sin)", Input.new(this.fields.timeout).h(30).px(9).rounded(UI.radius).border_1().border_color(e.timeout ? t.blocked : t.input).bg(t.background).text_size(12.5), e.timeout)))

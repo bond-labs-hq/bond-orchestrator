@@ -42,6 +42,7 @@ import { azureRepoUrl, parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl
 import { parseSourceUrl, type PullRequestHit, type SourceHubInfo, type SourceHubRef, type SourceHubRepoStatus, type SourceInfo, type SourceRef } from './pr-source.ts';
 import { UpdateChecker } from './updates.ts';
 import { BOND_CONFIG_PREFIX, HubCreator, HubCreateError, type HubCreateInput, type HubJob } from './hub-create.ts';
+import { HOST_BROWSER_LOGIN_RULE, HOST_BROWSER_MCP_COMMAND, HOST_BROWSER_MCP_NAME, HostBrowser } from './host-browser.ts';
 import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
@@ -422,6 +423,8 @@ export class Orchestrator {
   async start(): Promise<void> {
     await this.reconcile({ boot: true });
     void this.refreshImageAgents();
+    // «Navegador del host»: the relays of the runs that were using it before the restart.
+    if (this.config.dataDir) this.reattachHostBrowsers();
     this.watchdog.start();
     // Periodic reconcile for retry of cleanup_pending and orphan collection (H-A, N3, M3)
     if (this.config.reconcileIntervalMs > 0) {
@@ -454,6 +457,8 @@ export class Orchestrator {
     await this.copilotLoginManager.cancel();
     await this.azureLoginManager.cancel();
     this.updates.stop();
+    await this.hostBrowserImpl?.stop().catch(() => undefined);
+    this.hostBrowserImpl = null;
     for (const [, w] of this.runPrWatchers.entries()) {
       try { w.stop(); } catch {}
     }
@@ -1238,6 +1243,52 @@ export class Orchestrator {
       written.push(dest);
     }
     return written;
+  }
+
+  // ---- «Navegador del host» (host-browser.ts) ------------------------------------------
+
+  private hostBrowserImpl: HostBrowser | null = null;
+
+  /** Chrome of the host with its own profile, behind Playwright MCP, reached by a docker exec relay. */
+  get hostBrowser(): HostBrowser {
+    this.hostBrowserImpl ??= new HostBrowser({
+      dataDir: this.config.dataDir,
+      stillWanted: (runId) => this.hostBrowserRun(runId) !== null,
+    });
+    return this.hostBrowserImpl;
+  }
+
+  /** The container of a live run whose ticket asked for the browser, or null. */
+  private hostBrowserRun(runId: string): string | null {
+    const run = this.runRepo.get(runId);
+    if (!run || !run.container_name || !this.runRepo.listActive().some((r) => r.id === runId)) return null;
+    return this.ticketRepo.get(run.ticket_id)?.host_browser === true ? run.container_name : null;
+  }
+
+  /**
+   * A run with «Navegador del host»: the browser MCP in the user-level configs of pi, Claude
+   * Code and Codex, and its relay (docker exec) open. Never blocks the run: what fails is
+   * logged and the run goes on without the browser.
+   */
+  async injectHostBrowser(containerName: string, ticket: Ticket, runId: string): Promise<boolean> {
+    if (!ticket.host_browser) return false;
+    try {
+      const mcp = await this.dockerClient.injectStdin(containerName, HOST_BROWSER_MCP_COMMAND, JSON.stringify({ name: HOST_BROWSER_MCP_NAME, url: this.hostBrowser.url, loginRule: HOST_BROWSER_LOGIN_RULE }), 'runner', 30_000);
+      if (mcp.exitCode !== 0) throw new Error(`mcp config: ${mcp.stderr.trim().slice(0, 300)}`);
+      this.hostBrowser.attach(runId, containerName);
+      return true;
+    } catch (err) {
+      console.warn(`[bond-app] host browser for run ${runId} skipped: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  /** After a restart: reopen the relays of the live runs that use the browser. */
+  reattachHostBrowsers(): void {
+    for (const r of this.runRepo.listActive()) {
+      const ctr = this.hostBrowserRun(r.id);
+      if (ctr) this.hostBrowser.attach(r.id, ctr);
+    }
   }
 
   async injectCredentials(containerName: string, agents: string[], home = '/home/runner'): Promise<string[]> {
@@ -4041,6 +4092,7 @@ export class Orchestrator {
       // P0 (plan bond-app-azure-jira): the agent credentials arrive with the team too; every
       // bash of the run re-reads them through BASH_ENV.
       await this.prepareAgentEnv(run.container_name!);
+      await this.injectHostBrowser(run.container_name!, ticket, runId);
       // Issue #4 (P2): the person's Azure session, with the team (M-1), when the ticket asks.
       await this.injectAzureLogin(run.container_name!, ticket);
       // Git with the person's identity and credentials for gru (the analysis is over, M-1).
@@ -4671,6 +4723,11 @@ export class Orchestrator {
       assertQueued();
 
       const extraMounts = [...(options.extraMounts ?? [])];
+      // «Navegador del host»: this run's downloads, read-only (its own folder, never shared).
+      if (ticket.host_browser === true) {
+        extraMounts.push(`${this.hostBrowser.prepareRunDownloads(run.id)}:/home/runner/descargas:ro`);
+        extraMounts.push(`${this.hostBrowser.prepareRunCaptures(run.id)}:/home/runner/capturas:ro`);
+      }
 
       // 1. Create dedicated user-defined network per run
       const networkName = await this.dockerClient.createNetwork(run.id, this.config.instanceId);
@@ -4804,6 +4861,8 @@ export class Orchestrator {
       // P0 (plan bond-app-azure-jira): the BASH_ENV script always (the hc core starts with
       // it); the agent credentials too, except in a hub before its team starts (M-1).
       await this.prepareAgentEnv(containerInfo.containerName, '/home/runner', ticket.mode !== 'hub');
+      // «Navegador del host»: a hub gets it with the team (after the analysis), like the rest.
+      if (ticket.mode !== 'hub') await this.injectHostBrowser(containerInfo.containerName, ticket, run.id);
 
       assertQueued();
 
