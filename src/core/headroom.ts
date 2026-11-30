@@ -15,7 +15,9 @@ export const HEADROOM_ENV: Record<string, string> = {
   DO_NOT_TRACK: '1',
 };
 
-export const HEADROOM_BASE_PORT = 8790;
+// Default port of `headroom proxy` and `headroom mcp serve` (`HEADROOM_PROXY_URL`), so the MCP's
+// `headroom_stats` / `headroom_retrieve` tools reach the first provider's proxy out of the box.
+export const HEADROOM_BASE_PORT = 8787;
 
 export interface HeadroomProxyPlan {
   /** pi's models.json with those providers pointing at their proxy. */

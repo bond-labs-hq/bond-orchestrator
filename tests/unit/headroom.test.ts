@@ -20,11 +20,11 @@ describe('headroom: which pi providers go through the proxy', () => {
       other: { baseUrl: 'http://10.0.0.5:8080/v1', api: 'openai-responses', apiKey: 'k2', models: [] },
     }))!;
     assert.deepStrictEqual(plan.proxies, [
-      { provider: 'llamaswap', port: 8790, upstream: 'https://llamaswap.example.org/v1' },
-      { provider: 'other', port: 8791, upstream: 'http://10.0.0.5:8080/v1' },
+      { provider: 'llamaswap', port: 8787, upstream: 'https://llamaswap.example.org/v1' },
+      { provider: 'other', port: 8788, upstream: 'http://10.0.0.5:8080/v1' },
     ]);
     const out = JSON.parse(plan.modelsJson);
-    assert.strictEqual(out.providers.llamaswap.baseUrl, 'http://127.0.0.1:8790/v1');
+    assert.strictEqual(out.providers.llamaswap.baseUrl, 'http://127.0.0.1:8787/v1');
     assert.strictEqual(out.providers.llamaswap.apiKey, 'k1', 'the key stays: the proxy passes it through');
     assert.deepStrictEqual(out.providers.llamaswap.models, [{ id: 'q' }]);
   });
