@@ -1937,9 +1937,14 @@ export class Orchestrator {
    */
   async checkAgentWaiting(): Promise<string[]> {
     const transitioned: string[] = [];
+    const loginBlockedReasons = new Set(Object.values(LOGIN_REQUIRED));
     const candidates = this.runRepo
       .listActive()
-      .filter((r) => r.state === 'running' || r.state === 'waiting');
+      .filter((r) =>
+        r.state === 'running' ||
+        r.state === 'waiting' ||
+        (r.state === 'blocked' && Boolean(r.failure_reason && loginBlockedReasons.has(r.failure_reason)))
+      );
 
     for (const r of candidates) {
       if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id)) {
@@ -2037,7 +2042,7 @@ export class Orchestrator {
           // starts a new one; it must not bounce back to running here.
           if (t.state === 'finished') continue;
           if (t.state === 'live') {
-            if (LOGIN_REQUIRED[ticket.agent]) {
+            if (LOGIN_REQUIRED[ticket.agent] && t.status !== 'working') {
               try {
                 const screen = await this.hcClient.readTerminal(r.hc_terminal);
                 if (signedOutOn(ticket.agent, screen)) {
@@ -2059,9 +2064,10 @@ export class Orchestrator {
       }
 
       const latest = this.runRepo.get(r.id);
-      if (!latest || (latest.state !== 'running' && latest.state !== 'waiting')) continue;
+      if (!latest || (latest.state !== 'running' && latest.state !== 'waiting' && !(latest.state === 'blocked' && latest.failure_reason && loginBlockedReasons.has(latest.failure_reason)))) continue;
 
       if (notSignedInBlocked) {
+        if (latest.state === 'blocked') continue;
         const reason = LOGIN_REQUIRED[ticket.agent] ?? LOGIN_REQUIRED.agy;
         if (this.setState(r.id, latest.state, 'blocked', reason)) {
           this.ticketRepo.updateStatus(r.ticket_id, 'blocked');
@@ -2069,6 +2075,15 @@ export class Orchestrator {
           transitioned.push(r.id);
           continue;
         }
+      } else if (latest.state === 'blocked') {
+        const nextState = isBlocked ? 'waiting' : 'running';
+        const nextReason = isBlocked ? (this.stuckByRun.get(r.id)?.reason ?? `Esperando respuesta: ${waitingAgentName || ticket.agent || 'agente'}`) : null;
+        if (this.setState(r.id, 'blocked', nextState, nextReason)) {
+          this.ticketRepo.updateStatus(r.ticket_id, nextState);
+          this.agentEvent(latest, 'agent.resumed', {});
+          transitioned.push(r.id);
+        }
+        continue;
       }
 
       // The loop is waiting for the person (gru's needs-human, a stall, a negative evaluation):
