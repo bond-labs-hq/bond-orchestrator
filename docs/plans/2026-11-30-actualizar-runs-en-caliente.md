@@ -2,7 +2,7 @@
 name: "2026-11-30-actualizar-runs-en-caliente"
 description: "Actualizar contenedores de runs vivos a la nueva imagen del runner sin perder /workspace ni sesiones de agentes"
 created_at: "2026-11-30T11:18:35Z"
-last_implementation_at: "2026-11-30T12:05:35Z"
+last_implementation_at: "2026-11-30T13:43:40Z"
 has_completed_all_phases: false
 ---
 
@@ -84,9 +84,9 @@ Permitir actualizar un run vivo (en `waiting` o `blocked`) a la imagen actual de
   - Al cancelar/limpiar un run, su volumen `bond-ws-<runId>` se elimina.
   - `upgradeRunContainer` sobre un run con `bond-ws-<runId>` conserva `/workspace` sin copia `tar`.
 - Actions:
-  - [ ] Crear, etiquetar y limpiar el volumen `bond-ws-<runId>` en `docker-client.ts` y `orchestrator.ts`.
-  - [ ] Adaptar `upgradeRunContainer` para reutilizar el volumen exclusivo cuando exista.
-  - [ ] Añadir tests unitarios y de integración (aislamiento entre 2 runs + limpieza tras cancelación).
+  - [x] Crear, etiquetar y limpiar el volumen `bond-ws-<runId>` en `docker-client.ts` y `orchestrator.ts`.
+  - [x] Adaptar `upgradeRunContainer` para reutilizar el volumen exclusivo cuando exista.
+  - [x] Añadir tests unitarios y de integración (aislamiento entre 2 runs + limpieza tras cancelación).
 - Verification: `npm run typecheck && npm test` y test de integración en `tests/integration/`.
 - Risks and recovery: evitar dejar el volumen bloqueado por el contenedor viejo al montarlo en el nuevo (parar el viejo antes de arrancar el nuevo cuando haya volumen exclusivo, guardando respaldo de rollback hasta validar arranque).
 
@@ -114,9 +114,9 @@ Permitir actualizar un run vivo (en `waiting` o `blocked`) a la imagen actual de
 | Phase | Implementation | Verification | Review | Evidence |
 | --- | --- | --- | --- | --- |
 | P1 | implemented | passed | accepted | `npm run typecheck`, `npm test` (639/639), `tests/integration/upgrade-container.test.ts` (1/1) sobre working tree (`f2e065a` + cambios locales) |
-| P2 | pending | not_run | pending | none yet |
+| P2 | implemented | passed | accepted | `npm run typecheck`, `npm test` (640/640), `tests/integration/upgrade-container.test.ts` (1/1) sobre working tree (`5b0a222` + cambios locales) |
 | P3 | pending | not_run | pending | none yet |
 
 ## Next step
 
-Revisar la evidencia de **P1** en [docs/plans/2026-11-30-actualizar-runs-en-caliente.md](docs/plans/2026-11-30-actualizar-runs-en-caliente.md) y elegir una opción de commit antes de pasar a **P2**. Responde **«commit con opción 1»**, **«commit con opción 2»**, **«commit con opción 3»**, **«pedir cambios»** o **«parar»**.
+Ejecutar la última fase (**P3**: detección de imagen desactualizada y acción en la UI) de [docs/plans/2026-11-30-actualizar-runs-en-caliente.md](docs/plans/2026-11-30-actualizar-runs-en-caliente.md). Responde **«ejecutar P3»** para empezar, o **«parar»** si lo dejamos aquí.

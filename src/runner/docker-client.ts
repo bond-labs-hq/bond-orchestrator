@@ -7,6 +7,10 @@ import { LABEL_RECIPE } from './image-builder.ts';
 
 const execFileAsync = promisify(execFile);
 
+export function workspaceVolumeName(runId: string): string {
+  return `bond-ws-${runId}`;
+}
+
 export interface ContainerStartOptions {
   runId: string;
   ticketId: string;
@@ -19,6 +23,8 @@ export interface ContainerStartOptions {
   pidsLimit?: number;
   securityProfile?: boolean;
   extraMounts?: string[];
+  /** Plan 2026-11-30 P2: exclusive named volume mounted at /workspace for this run only. */
+  workspaceVolume?: string;
   /**
    * Plan bond-app-ajustes-imagen P4: «Docker en el run». The container runs --privileged
    * with its own anonymous volume for /var/lib/docker (gone with `docker rm -v`, never
@@ -206,6 +212,10 @@ export class DockerClient {
 
     args.push(`--cpus=${cpus}`, `--memory=${memory}`, `--pids-limit=${pidsLimit}`);
 
+    if (options.workspaceVolume) {
+      args.push('-v', `${options.workspaceVolume}:/workspace`);
+    }
+
     if (options.extraMounts) {
       for (const m of options.extraMounts) {
         args.push('-v', m);
@@ -380,6 +390,107 @@ export class DockerClient {
       kill,
       done,
     };
+  }
+
+  async ensureWorkspaceVolume(runId: string, instanceId?: string): Promise<string> {
+    const name = workspaceVolumeName(runId);
+    const args = [
+      'volume', 'create',
+      '--label', 'bond-app=true',
+      '--label', `bond-app-run-id=${runId}`,
+    ];
+    if (instanceId) args.push('--label', `bond-app-instance=${instanceId}`);
+    args.push(name);
+    await execFileAsync('docker', args);
+    return name;
+  }
+
+  async removeVolume(volumeName: string): Promise<void> {
+    try {
+      await execFileAsync('docker', ['volume', 'rm', '-f', volumeName]);
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string };
+      const msg = (e.stderr || e.message || '').toLowerCase();
+      if (!msg.includes('no such volume') && !msg.includes('not found')) {
+        throw err;
+      }
+    }
+  }
+
+  async listManagedVolumes(instanceId?: string): Promise<Array<{ name: string; runId?: string; instanceId?: string }>> {
+    const args = ['volume', 'ls', '--filter', 'label=bond-app=true'];
+    if (instanceId) args.push('--filter', `label=bond-app-instance=${instanceId}`);
+    args.push('--format', '{{.Name}}\t{{.Labels}}');
+    const { stdout } = await execFileAsync('docker', args);
+    return stdout.trim().split('\n').filter(Boolean).map((line) => {
+      const [name, labelsStr] = line.split('\t');
+      const labels = labelsStr ? labelsStr.split(',') : [];
+      let runId: string | undefined;
+      let instId: string | undefined;
+      for (const l of labels) {
+        if (l.startsWith('bond-app-run-id=')) runId = l.slice('bond-app-run-id='.length);
+        else if (l.startsWith('bond-app-instance=')) instId = l.slice('bond-app-instance='.length);
+      }
+      return { name, runId, instanceId: instId };
+    });
+  }
+
+  async stopContainer(containerName: string): Promise<void> {
+    try {
+      await execFileAsync('docker', ['stop', '-t', '5', containerName]);
+    } catch (err: unknown) {
+      const e = err as { stderr?: string; message?: string };
+      const msg = (e.stderr || e.message || '').toLowerCase();
+      if (!msg.includes('no such container') && !msg.includes('not found')) throw err;
+    }
+  }
+
+  async startContainer(containerName: string): Promise<void> {
+    await execFileAsync('docker', ['start', containerName]);
+  }
+
+  async readArchive(containerName: string, targetPath: string, user = 'runner'): Promise<Buffer | null> {
+    const check = await this.exec(containerName, ['test', '-e', targetPath], user, 10_000);
+    if (check.exitCode !== 0) return null;
+    const clean = path.normalize(targetPath).replace(/\/+$/, '') || '/';
+    const parent = path.dirname(clean);
+    const base = path.basename(clean);
+    return new Promise<Buffer>((resolve, reject) => {
+      const proc = spawn('docker', ['exec', '-u', user, containerName, 'tar', '-C', parent, '-cf', '-', base], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const chunks: Buffer[] = [];
+      let errText = '';
+      proc.stdout?.on('data', (d: Buffer) => chunks.push(d));
+      proc.stderr?.on('data', (d: Buffer) => { if (errText.length < 2000) errText += d.toString(); });
+      proc.on('error', reject);
+      proc.on('close', (code) => {
+        if (code !== 0) reject(new Error(`tar read failed (${code}) for ${targetPath}: ${errText.trim()}`));
+        else resolve(Buffer.concat(chunks));
+      });
+    });
+  }
+
+  async writeArchive(containerName: string, targetPath: string, tarBuffer: Buffer, user = 'runner'): Promise<void> {
+    const clean = path.normalize(targetPath).replace(/\/+$/, '') || '/';
+    const parent = path.dirname(clean);
+    const prep = await this.exec(containerName, ['mkdir', '-p', parent], user, 10_000);
+    if (prep.exitCode !== 0) {
+      throw new Error(`Failed to prepare destination '${parent}' in ${containerName}: ${prep.stderr.trim()}`);
+    }
+    await new Promise<void>((resolve, reject) => {
+      const proc = spawn('docker', ['exec', '-i', '-u', user, containerName, 'tar', '-C', parent, '-xf', '-'], {
+        stdio: ['pipe', 'ignore', 'pipe'],
+      });
+      let errText = '';
+      proc.stderr?.on('data', (d: Buffer) => { if (errText.length < 2000) errText += d.toString(); });
+      proc.on('error', reject);
+      proc.on('close', (code) => {
+        if (code !== 0) reject(new Error(`tar write failed (${code}) for ${targetPath}: ${errText.trim()}`));
+        else resolve();
+      });
+      proc.stdin?.end(tarBuffer);
+    });
   }
 
   async stopAndRemoveContainer(containerName: string, networkName?: string): Promise<number> {

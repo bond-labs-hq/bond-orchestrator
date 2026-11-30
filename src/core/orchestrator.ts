@@ -12,7 +12,7 @@ import { TicketRepository } from '../db/ticket-repo.ts';
 import { RunRepository } from '../db/run-repo.ts';
 import { SettingsRepository, azureSubscriptions } from '../db/settings-repo.ts';
 import { EventBus } from '../sse/event-bus.ts';
-import { DockerClient, type DockerContainerSummary } from '../runner/docker-client.ts';
+import { DockerClient, workspaceVolumeName, type DockerContainerSummary } from '../runner/docker-client.ts';
 import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
 import { HcClient, HcError, machineNameForRun, type HcMachineInfo, type HcTerminalDetails } from '../runner/hc-client.ts';
@@ -1540,6 +1540,19 @@ export class Orchestrator {
         }
 
         await this.sweepOrphanMachines();
+        if (typeof this.dockerClient.listManagedVolumes === 'function') {
+          try {
+            const managedVolumes = await this.dockerClient.listManagedVolumes(this.config.instanceId);
+            for (const v of managedVolumes) {
+              if (v.runId && (activeRunIds.has(v.runId) || this.startingRuns.has(v.runId) || this.inFlightTerminations.has(v.runId) || this.upgrading.has(v.runId))) {
+                continue;
+              }
+              await this.dockerClient.removeVolume(v.name).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
+        }
         await this.reregisterLostMachines();
 
         // 4. Retry any cleanup_pending runs (N3, M3)
@@ -1620,6 +1633,19 @@ export class Orchestrator {
         }
 
         await this.sweepOrphanMachines();
+        if (typeof this.dockerClient.listManagedVolumes === 'function') {
+          try {
+            const managedVolumes = await this.dockerClient.listManagedVolumes(this.config.instanceId);
+            for (const v of managedVolumes) {
+              if (v.runId && (activeRunIds.has(v.runId) || this.startingRuns.has(v.runId) || this.inFlightTerminations.has(v.runId) || this.upgrading.has(v.runId))) {
+                continue;
+              }
+              await this.dockerClient.removeVolume(v.name).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
+        }
         await this.reregisterLostMachines();
         // P4 criterion 6 (M-3): an agent that ended mid-run ends the run's work.
         await this.checkAgentExits();
@@ -3122,12 +3148,16 @@ export class Orchestrator {
     this.upgrading.add(runId);
     let newContainer: Awaited<ReturnType<DockerClient['createAndStartContainer']>> | null = null;
     let newHcMachine: string | null = null;
+    let oldStopped = false;
+    const oldContainer = run.container_name;
     try {
-      const oldContainer = run.container_name;
       const oldHcMachine = run.hc_machine || machineNameForRun(run.id);
       const oldInspect = await this.dockerClient.inspectContainer(oldContainer);
       const oldNetKeys = Object.keys(((oldInspect?.NetworkSettings as Record<string, unknown> | undefined)?.Networks as Record<string, unknown> | undefined) ?? {});
       const oldNetwork = oldNetKeys[0] || `bond-net-${run.id}`;
+      const volName = workspaceVolumeName(run.id);
+      const mounts = Array.isArray(oldInspect?.Mounts) ? (oldInspect.Mounts as Array<{ Type?: string; Name?: string }>) : [];
+      const hasWorkspaceVolume = mounts.some((m) => m?.Type === 'volume' && m?.Name === volName);
 
       const isHubPreTeam = ticket.mode === 'hub' && run.state === 'blocked' && run.failure_reason === 'hub_incomplete';
       const leadKind = run.agent_override || ticket.agent || 'pi';
@@ -3141,6 +3171,24 @@ export class Orchestrator {
         } catch {
           handoffText = 'El contenedor del run se ha actualizado a la nueva imagen manteniendo /workspace y las sesiones. Revisa el estado actual en el workspace y continúa.';
         }
+      }
+
+      const sessionPaths = [
+        '/home/runner/.pi/agent/sessions',
+        '/home/runner/.claude/projects',
+        '/home/runner/.codex/sessions',
+        '/home/runner/.copilot',
+      ];
+      const bufferedSessions: Array<{ path: string; data: Buffer }> = [];
+      if (hasWorkspaceVolume) {
+        if (typeof this.dockerClient.readArchive === 'function') {
+          for (const sp of sessionPaths) {
+            const buf = await this.dockerClient.readArchive(oldContainer, sp);
+            if (buf) bufferedSessions.push({ path: sp, data: buf });
+          }
+        }
+        await this.dockerClient.stopContainer(oldContainer);
+        oldStopped = true;
       }
 
       const stamp = Date.now().toString(36).slice(-5);
@@ -3162,6 +3210,7 @@ export class Orchestrator {
         pidsLimit: this.config.pidsLimit,
         docker: ticket.docker === true,
         extraMounts,
+        ...(hasWorkspaceVolume ? { workspaceVolume: volName } : {}),
       });
 
       const healthy = await this.dockerClient.waitForHealthy(newContainer.containerName);
@@ -3169,14 +3218,17 @@ export class Orchestrator {
         throw new Error(`Upgraded container '${newContainer.containerName}' failed healthcheck`);
       }
 
-      await this.dockerClient.copyPathBetweenContainers(oldContainer, '/workspace', newContainer.containerName, '/workspace');
-      for (const sessionDir of [
-        '/home/runner/.pi/agent/sessions',
-        '/home/runner/.claude/projects',
-        '/home/runner/.codex/sessions',
-        '/home/runner/.copilot',
-      ]) {
-        await this.dockerClient.copyPathBetweenContainers(oldContainer, sessionDir, newContainer.containerName, sessionDir, { optional: true });
+      if (hasWorkspaceVolume) {
+        if (typeof this.dockerClient.writeArchive === 'function') {
+          for (const s of bufferedSessions) {
+            await this.dockerClient.writeArchive(newContainer.containerName, s.path, s.data);
+          }
+        }
+      } else {
+        await this.dockerClient.copyPathBetweenContainers(oldContainer, '/workspace', newContainer.containerName, '/workspace');
+        for (const sessionDir of sessionPaths) {
+          await this.dockerClient.copyPathBetweenContainers(oldContainer, sessionDir, newContainer.containerName, sessionDir, { optional: true });
+        }
       }
 
       const shortRun = run.id.replace(/^run-/i, '').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(-18);
@@ -3283,6 +3335,9 @@ export class Orchestrator {
       }
       if (newContainer) {
         try { await this.dockerClient.stopAndRemoveContainer(newContainer.containerName, newContainer.networkName); } catch { /* ignore */ }
+      }
+      if (oldStopped) {
+        try { await this.dockerClient.startContainer(oldContainer); } catch { /* ignore */ }
       }
       throw err;
     } finally {
@@ -4970,8 +5025,11 @@ export class Orchestrator {
         extraMounts.push(`${this.hostBrowser.prepareRunCaptures(run.id)}:/home/runner/capturas:ro`);
       }
 
-      // 1. Create dedicated user-defined network per run
+      // 1. Create dedicated user-defined network and exclusive workspace volume per run
       const networkName = await this.dockerClient.createNetwork(run.id, this.config.instanceId);
+      const workspaceVolume = typeof this.dockerClient.ensureWorkspaceVolume === 'function'
+        ? await this.dockerClient.ensureWorkspaceVolume(run.id, this.config.instanceId)
+        : undefined;
 
       assertQueued();
 
@@ -4987,6 +5045,7 @@ export class Orchestrator {
         pidsLimit: this.config.pidsLimit,
         extraMounts,
         docker: ticket.docker === true,
+        workspaceVolume,
       });
 
       containerName = containerInfo.containerName;
@@ -5572,6 +5631,9 @@ export class Orchestrator {
 
     try {
       await this.dockerClient.stopAndRemoveContainer(cName, nName);
+      if (typeof this.dockerClient.removeVolume === 'function') {
+        await this.dockerClient.removeVolume(workspaceVolumeName(runId));
+      }
     } catch (err: unknown) {
       const e = err as { stderr?: string; message?: string };
       const msg = (e.stderr || e.message || '').toLowerCase();

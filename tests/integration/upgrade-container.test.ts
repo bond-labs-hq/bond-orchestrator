@@ -9,7 +9,7 @@ import { RunRepository } from '../../src/db/run-repo.ts';
 import { EventRepository } from '../../src/db/event-repo.ts';
 import { SettingsRepository } from '../../src/db/settings-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
-import { DockerClient } from '../../src/runner/docker-client.ts';
+import { DockerClient, workspaceVolumeName } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { loadConfig } from '../../src/config.ts';
 import { useHcSandbox } from '../helpers/hc-sandbox.ts';
@@ -61,6 +61,9 @@ describe('Integration: Plan 2026-11-30 P1 upgradeRunContainer with real Docker',
     assert.strictEqual(started.state, 'running');
     const oldCtr = started.container_name!;
     const oldCid = started.container_id!;
+    const expectedVol = workspaceVolumeName(run.id);
+    const volsBefore = await dockerClient.listManagedVolumes(instanceId);
+    assert.ok(volsBefore.some((v) => v.name === expectedVol && v.runId === run.id), 'exclusive workspace volume created');
 
     // Seed uncommitted workspace state and a pi session file inside the old container.
     const seed = await dockerClient.exec(
@@ -87,5 +90,7 @@ describe('Integration: Plan 2026-11-30 P1 upgradeRunContainer with real Docker',
     await orchestrator.cancelRun(run.id);
     runId = null;
     assert.strictEqual(await dockerClient.inspectContainer(upgraded.container_name!), null);
+    const volsAfter = await dockerClient.listManagedVolumes(instanceId);
+    assert.ok(!volsAfter.some((v) => v.name === expectedVol), 'exclusive workspace volume removed on cancel');
   });
 });

@@ -19,6 +19,7 @@ function makeHarness(opts: {
   imagePresent?: boolean;
   failCopy?: boolean;
   healthy?: boolean;
+  mounts?: Array<{ Type: string; Name: string }>;
 } = {}) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-upgrade-unit-'));
   const db = initDatabase(':memory:');
@@ -38,14 +39,27 @@ function makeHarness(opts: {
       return { present: opts.imagePresent ?? true, agents: ['pi'], tools: ['esenciales'] };
     },
     async inspectContainer(name: string) {
-      return { NetworkSettings: { Networks: { [`bond-net-${name}`]: {} } } };
+      return { NetworkSettings: { Networks: { [`bond-net-${name}`]: {} } }, ...(opts.mounts ? { Mounts: opts.mounts } : {}) };
+    },
+    async stopContainer(name: string) {
+      calls.push(`stopContainer:${name}`);
+    },
+    async startContainer(name: string) {
+      calls.push(`startContainer:${name}`);
+    },
+    async readArchive(_ctr: string, p: string) {
+      calls.push(`readArchive:${p}`);
+      return p.includes('.pi') ? Buffer.from('tar') : null;
+    },
+    async writeArchive(_ctr: string, p: string) {
+      calls.push(`writeArchive:${p}`);
     },
     async createNetwork(_runId: string, _instanceId?: string, netName?: string) {
       calls.push(`createNetwork:${netName}`);
       return netName || 'bond-net-new';
     },
-    async createAndStartContainer(o: { containerName?: string; network?: string }) {
-      calls.push(`createContainer:${o.containerName}`);
+    async createAndStartContainer(o: { containerName?: string; network?: string; workspaceVolume?: string }) {
+      calls.push(`createContainer:${o.containerName}:vol=${o.workspaceVolume ?? 'none'}`);
       return { containerId: 'new-cid-123', containerName: o.containerName || 'new-ctr', networkName: o.network || 'new-net' };
     },
     async waitForHealthy() {
@@ -214,6 +228,44 @@ describe('Plan 2026-11-30 P1: upgradeRunContainer', () => {
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
       h.cleanup();
+    }
+  });
+
+  it('P2: reuses exclusive bond-ws-<runId> volume without tar-copying /workspace, and rolls back on failure', async () => {
+    const h = makeHarness();
+    try {
+      const t2 = h.ticketRepo.create({ title: 'vol', repo_url: 'https://github.com/org/repo.git', bondify: false });
+      const r2 = h.orchestrator.createRun(t2.id);
+      const volName = `bond-ws-${r2.id}`;
+      h.orchestrator['dockerClient'].inspectContainer = async (name: string) => ({
+        NetworkSettings: { Networks: { [`bond-net-${name}`]: {} } },
+        Mounts: [{ Type: 'volume', Name: volName }],
+      });
+      h.runRepo.update(r2.id, { state: 'waiting', container_id: 'old-cid', container_name: `bond-app-${r2.id}`, hc_machine: 'm-old' });
+      const updated = await h.orchestrator.upgradeRunContainer(r2.id);
+      assert.strictEqual(updated.container_id, 'new-cid-123');
+      assert.ok(h.calls.includes(`stopContainer:bond-app-${r2.id}`));
+      assert.ok(h.calls.some((c) => c.endsWith(`:vol=${volName}`)));
+      assert.ok(!h.calls.includes('copy:/workspace'), 'does not tar-copy /workspace when volume is mounted');
+      assert.ok(h.calls.includes('readArchive:/home/runner/.pi/agent/sessions'));
+      assert.ok(h.calls.includes('writeArchive:/home/runner/.pi/agent/sessions'));
+    } finally {
+      h.cleanup();
+    }
+
+    const hFail = makeHarness({ healthy: false });
+    try {
+      const tf = hFail.ticketRepo.create({ title: 'vol-fail', repo_url: 'https://github.com/org/repo.git', bondify: false });
+      const rf = hFail.orchestrator.createRun(tf.id);
+      hFail.orchestrator['dockerClient'].inspectContainer = async (name: string) => ({
+        NetworkSettings: { Networks: { [`bond-net-${name}`]: {} } },
+        Mounts: [{ Type: 'volume', Name: `bond-ws-${rf.id}` }],
+      });
+      hFail.runRepo.update(rf.id, { state: 'waiting', container_id: 'old-cid', container_name: `bond-app-${rf.id}`, hc_machine: 'm-old' });
+      await assert.rejects(() => hFail.orchestrator.upgradeRunContainer(rf.id), /failed healthcheck/);
+      assert.ok(hFail.calls.includes(`startContainer:bond-app-${rf.id}`), 'restarts old container on rollback');
+    } finally {
+      hFail.cleanup();
     }
   });
 });
