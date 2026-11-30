@@ -1,7 +1,7 @@
 ---
 id: "2026-11-27-navegador-del-host-chrome-con-perfil-propio-y-playwright-mcp-en-el-host-alcanzado-por-un-rele-docker-exec"
 title: "Navegador del host: Chrome con perfil propio y Playwright MCP en el host, alcanzado por un relé docker exec"
-status: "proposed"
+status: "accepted"
 date: "2026-11-27"
 decided_by: "agent:claude/dev-claude-2"
 accepted_by: ""

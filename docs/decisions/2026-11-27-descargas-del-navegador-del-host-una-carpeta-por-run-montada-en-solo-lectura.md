@@ -1,7 +1,7 @@
 ---
 id: "2026-11-27-descargas-del-navegador-del-host-una-carpeta-por-run-montada-en-solo-lectura"
 title: "Descargas del navegador del host: una carpeta por run, montada en solo lectura"
-status: "proposed"
+status: "accepted"
 date: "2026-11-27"
 decided_by: "agent:claude/dev-claude-2"
 accepted_by: ""

@@ -1,13 +1,13 @@
 ---
 id: "2026-11-27-nuevo-hub-desde-la-ui-los-repos-se-fijan-en-su-rama-remota-sin-subir-la-config-de-bond"
 title: "Nuevo hub desde la UI: los repos se fijan en su rama remota, sin subir la config de bond"
-status: "proposed"
+status: "superseded"
 date: "2026-11-27"
 decided_by: "agent:claude/dev-claude-2"
 accepted_by: ""
 accepted_via: ""
 supersedes: ""
-superseded_by: ""
+superseded_by: "2026-11-27-nuevo-hub-rama-base-por-repo-con-combo-hub-en-gitflow-con-develop-y-la-config-de-bond-por-pr"
 links:
   - "branch: main"
   - "head: 502e4a6"

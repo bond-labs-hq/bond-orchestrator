@@ -6,7 +6,7 @@ date: "2026-11-27"
 decided_by: "agent:claude/dev-claude-2"
 accepted_by: "si, al crear el hub lo hacemos via PullRequest? a la rama por defecto? y que genere una PR en el resto de submodulos? como lo ves?"
 accepted_via: "user"
-supersedes: ""
+supersedes: "2026-11-27-nuevo-hub-desde-la-ui-los-repos-se-fijan-en-su-rama-remota-sin-subir-la-config-de-bond"
 superseded_by: ""
 links:
   - "branch: main"
