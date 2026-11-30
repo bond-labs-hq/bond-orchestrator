@@ -898,6 +898,21 @@ export function hubJobView(job) {
 }
 
 /**
+ * The «Nuevo ticket» options by kind (decision 2026-11-27, the person's): a hub ticket comes
+ * with Login de Azure (when bond-app has a usable session), Docker en el run, Navegador del
+ * host and Modo loop ticked; a repo ticket with none of them. Bondificar is on for both.
+ */
+export function kindDefaults(hub, usableAzure) {
+  return {
+    bondify: true,
+    docker: Boolean(hub),
+    host_browser: Boolean(hub),
+    azure_login: Boolean(hub && usableAzure),
+    loop: Boolean(hub),
+  };
+}
+
+/**
  * «Nuevo hub»: where its repo can be created, filtered by what is typed: the person's GitHub
  * user, their organizations and the Azure organization's projects. A GitHub organization
  * typed by hand that is not in the list comes last, to be checked (`typed`).

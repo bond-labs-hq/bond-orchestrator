@@ -87,6 +87,21 @@ describe('Nuevo hub: following the job', () => {
   });
 });
 
+describe('Nuevo ticket: the options by kind (decision 2026-11-27)', () => {
+  it('a hub comes with login, Docker, browser and loop; a repo only with Bondificar', () => {
+    assert.deepStrictEqual(model.kindDefaults(true, true), { bondify: true, docker: true, host_browser: true, azure_login: true, loop: true });
+    assert.deepStrictEqual(model.kindDefaults(true, false), { bondify: true, docker: true, host_browser: true, azure_login: false, loop: true }, 'no usable Azure session: no login');
+    assert.deepStrictEqual(model.kindDefaults(false, true), { bondify: true, docker: false, host_browser: false, azure_login: false, loop: false });
+  });
+
+  it('the form applies them on each kind change, keeping what the person touched', () => {
+    const board = fs.readFileSync(path.join(mods, 'bond-board', 'main.js'), 'utf8');
+    assert.match(board, /renderCreate\(p\) \{\n    const t = theme\(\);\n    this\.applyKindDefaults\(\);/);
+    for (const f of ['dockerTouched', 'hostBrowserTouched', 'azureTouched', 'loopTouched']) assert.match(board, new RegExp(`if \\(!this\\.${f}\\)`), f);
+    assert.doesNotMatch(board, /res\?\.devcontainer && !this\.dockerTouched/, 'a devcontainer no longer ticks Docker on a repo');
+  });
+});
+
 describe('Nuevo hub: the dialog in three blocks and a summary', () => {
   const targets = { github: { login: 'jose', orgs: ['agenticsquad', 'Velorum-Labs'] }, azure: { org_url: 'https://dev.azure.com/veltechai', projects: ['NAVIS'] } };
 

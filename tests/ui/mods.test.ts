@@ -353,7 +353,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
         [['      this.initHubNew(cx);\n', '      this.initHubNew(cx); this.hub.targets = { github: { login: "jose", orgs: ["agenticsquad", "Velorum-Labs"] }, azure: { org_url: "https://dev.azure.com/veltechai", projects: ["NAVIS"] }, errors: {} }; this.hub.pick = { kind: "existing", url: "https://github.com/agenticsquad/demohub", label: "agenticsquad/demohub", host: "github", empty: false, error: null }; this.hubFields.name.set_value("demohub"); this.hub.job = { id: "a1b2c3d4e5f6", name: "demohub", state: "done", step: "Hub creado", hub_url: "https://github.com/agenticsquad/demohub", created_repo: false, log: ["Preparando un contenedor", "Creando el hub con 1 repo", "Subiendo la rama main", "Abriendo la PR de config de bond en agenticsquad/front"], prs: [{ repo: "agenticsquad/front", url: "https://github.com/agenticsquad/front/pull/4" }, { repo: "agenticsquad/back", url: "https://github.com/agenticsquad/back/pull/9", reused: true }], pr_problems: ["agenticsquad/api: la config de bond no encaja en develop"] };\n']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo', []],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-repo-docker',
-        [['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']]],
+        [['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true; this.dockerTouched = true;']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-list-errors',
         [['this.mode = "repo";', 'this.mode = "list";'], ['this.errors = {};', 'this.errors = { title: "Pon un título", repos: "Una lista lleva al menos dos repos" };']]],
       ['bond-board', { view: 'create', overlay: 'o1' }, 'create-hub', [['this.mode = "repo";', 'this.mode = "hub";']]],
@@ -807,7 +807,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(plain.includes('Historia (lo que lee el agente; editable)') && plain.includes('el repo no tiene por qué ser el de la issue'));
     assert.ok(!plain.includes('Descripción') && !plain.includes('Encargo') && !plain.includes('Verificación'), 'campos fuera');
     assert.ok(plain.includes('Modelo') && !plain.includes('Tope USD'), 'modelo para pi; tope USD oculto sin costes');
-    assert.ok(!plain.includes('ticket-docker') && plain.includes('bondificar sí · Docker sí · sin timeout'), 'opciones plegadas con su resumen');
+    assert.ok(!plain.includes('ticket-docker') && plain.includes('bondificar sí · Docker no · sin timeout'), 'opciones plegadas con su resumen (un repo: solo Bondificar, decisión 2026-11-27)');
     assert.ok(plain.includes('repo sin elegir') && plain.includes('Ready: no arranca hasta que lo lances'));
 
     // 2. Issues de GitHub asignadas en la lista; elegida, se pliega y precarga su repo (cambiable).
@@ -843,7 +843,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
     assert.ok(hub.includes('list-chip-https___github.com_org_a') && hub.includes('Un hub solo admite repos de GitHub'));
 
     // 6. Opciones abiertas: bondificar, Docker (con el aviso y la marca de devcontainer) y timeout.
-    const opts = spec([['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true;']]);
+    const opts = spec([['this.optionsOpen = false;', 'this.optionsOpen = true;'], ['this.devcontainerRepo = null;', 'this.devcontainerRepo = "o/r"; this.docker = true; this.dockerTouched = true;']]);
     assert.ok(opts.includes('ticket-bondify') && opts.includes('ticket-docker') && opts.includes('va privilegiado') && opts.includes('Timeout min'));
     assert.ok(opts.includes('Este repo trae devcontainer'), 'aviso en Dónde');
 

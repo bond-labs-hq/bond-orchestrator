@@ -27,7 +27,7 @@ import {
   deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
-  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery,
+  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { hubNewMethods } from "./hub-new.js";
@@ -160,12 +160,16 @@ export default class BondBoard extends View {
       this.pickedIssue = null;
       this.carryBody = true; // lleva el cuerpo de la issue a la historia salvo que se desmarque
       this.bondify = true; // bondifica el repo si no lo está salvo que se desmarque (P4, D-U)
-      // «Docker en el run»: marcado por defecto (decisión 2026-11-25: se trabaja casi siempre
-      // con devcontainers); la persona lo desmarca para un ticket concreto.
-      this.docker = true;
+      // Options by ticket kind (decision 2026-11-27, the person's): a hub ticket comes with
+      // «Login de Azure» (when there is a usable session), «Docker en el run», «Navegador del
+      // host» and «Modo loop» ticked; a repo ticket only with «Bondificar». applyKindDefaults()
+      // sets them while the person has not touched them, so switching repo ↔ hub follows.
+      this.docker = false;
       this.dockerTouched = false;
-      // Issue #4 (P2): «Login de Azure», ticked by default when bond-app has a usable Azure session
-      // (decision 2026-11-27, replaces D2); the person unticks it for a ticket.
+      this.hostBrowser = false;
+      this.hostBrowserTouched = false;
+      this.loopTouched = false;
+      this.kindDefaultsFor = null;
       this.azureLoginOn = false;
       this.azureTouched = false;
       this.azureSub = null; // null = the default subscription of Ajustes (D4)
@@ -174,7 +178,7 @@ export default class BondBoard extends View {
       cx.spawn(async (cx) => {
         try {
           this.azureSession = (await api("/settings/azure-login")) ?? { configured: false };
-          if (!this.azureTouched) this.azureLoginOn = Boolean(this.azureSession.configured) && !this.azureSession.expired;
+          this.kindDefaultsFor = null; // the session is known now: re-apply the defaults
         } catch {
           this.azureSession = { configured: false };
         }
@@ -1538,7 +1542,7 @@ export default class BondBoard extends View {
         .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
       .child(label);
     return v_flex().gap(2)
-      .child(box("ticket-loop", this.loop, "Modo loop: gru supervisa al equipo y ejecuta el plan solo", () => { this.loop = !this.loop; }))
+      .child(box("ticket-loop", this.loop, "Modo loop: gru supervisa al equipo y ejecuta el plan solo", () => { this.loop = !this.loop; this.loopTouched = true; }))
       .when(this.loop, (el) => el
         .child(h_flex().pl(22).gap(10).items_center()
           .child(div().text_size(UI.text.tiny).text_color(t.dim).font_family(UI.fontSans).child("Iteraciones"))
@@ -1566,12 +1570,29 @@ export default class BondBoard extends View {
         const res = await api(`/repos/devcontainer?${check.query}`);
         if (key !== this.devcontainerChecked) return;
         this.devcontainerRepo = res?.devcontainer ? check.label : null;
-        if (res?.devcontainer && !this.dockerTouched) this.docker = true;
         this.hubDetected = res?.hub ? (this.repoSel?.url ?? String(this.fields.repo.value() ?? "").trim()) : null;
         this.applyHubMode();
         cx.notify();
       } catch {}
     });
+  }
+
+  /**
+   * The options by ticket kind (decision 2026-11-27): hub → Login de Azure (with a usable
+   * session), Docker, Navegador del host and Modo loop on; repo → all off (Bondificar stays
+   * on in both). Only what the person has not touched, and only when the kind changes.
+   */
+  applyKindDefaults() {
+    const hub = this.loopAvailable();
+    const usableAzure = Boolean(this.azureSession?.configured) && !this.azureSession?.expired;
+    const key = `${hub}:${usableAzure}`;
+    if (this.kindDefaultsFor === key) return;
+    this.kindDefaultsFor = key;
+    const d = kindDefaults(hub, usableAzure);
+    if (!this.dockerTouched) this.docker = d.docker;
+    if (!this.hostBrowserTouched) this.hostBrowser = d.host_browser;
+    if (!this.azureTouched) this.azureLoginOn = d.azure_login;
+    if (!this.loopTouched) this.loop = d.loop;
   }
 
   /** Hub detectado (y no tratado como repo): modo hub con ese repo; si no, un repo. */
@@ -2249,6 +2270,7 @@ export default class BondBoard extends View {
 
   renderCreate(p) {
     const t = theme();
+    this.applyKindDefaults();
     return v_flex().id("bond-dialog").track_focus(this.handle).on_key_down((ev, cx) => this.key(ev, cx))
       .size_full().bg(t.popover).rounded(UI.radiusLg).border_1().border_color(t.border).text_color(t.foreground).font_family("JetBrains Mono")
       .child(h_flex().h(46).flex_none().px(16).items_center().border_b_1().border_color(t.border)
