@@ -51,7 +51,7 @@ export const TOOL_CATALOG: readonly ToolGroup[] = [
     label: 'Ahorro de contexto',
     description: 'rtk (filtra la salida de los comandos de shell; pi, Claude Code, Codex, Copilot y agy) y headroom (MCP para comprimir contexto en pi, Claude Code y Codex; proxy solo para pi con modelo propio); sin telemetría y sin tocar el login de ninguna suscripción',
     default: false,
-    size_mb: 760,
+    size_mb: 1020,
   },
 ];
 

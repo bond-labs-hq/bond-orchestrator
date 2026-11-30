@@ -629,6 +629,12 @@ install_tool_contexto() {
     uv tool install --quiet --python 3.13 "headroom-ai[proxy,mcp]==${HEADROOM_VERSION}" >/dev/null \
     || die "no se pudo instalar headroom-ai ${HEADROOM_VERSION}"
   chmod -R a+rX /opt/uv-tools /opt/uv-python
+  # Pre-descarga Kompress (modelo ONNX + tokenizer ModernBERT, con SHAs fijados en headroom)
+  # para que el proxy funcione en modo offline (HEADROOM_OFFLINE=1) dentro del run.
+  as_runner env HEADROOM_TELEMETRY=off HEADROOM_BEACON=off DO_NOT_TRACK=1 \
+    /opt/uv-tools/headroom-ai/bin/python -c \
+    "from headroom.transforms.kompress_compressor import warm_kompress_model; assert warm_kompress_model(), 'kompress warmup failed'" \
+    >/dev/null || die "no se pudo pre-descargar Kompress"
 }
 
 install_tool_group() {
