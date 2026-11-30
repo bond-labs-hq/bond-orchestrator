@@ -617,8 +617,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           sendJson(404, { error: `Run '${runId}' not found` });
           return;
         }
+        const body = await readJson();
         try {
-          sendJson(200, await orchestrator.upgradeRunContainer(runId));
+          sendJson(200, await orchestrator.upgradeRunContainer(runId, body));
         } catch (err: unknown) {
           if (err instanceof ValidationError) {
             sendJson(400, { error: (err as Error).message });

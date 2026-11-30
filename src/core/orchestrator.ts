@@ -3167,12 +3167,20 @@ export class Orchestrator {
    * Plan 2026-11-30 P1: replace a waiting/blocked run's container with a fresh one running
    * `this.config.runnerImage`, preserving `/workspace` and agent sessions with rollback on failure.
    */
-  async upgradeRunContainer(runId: string): Promise<Run> {
+  async upgradeRunContainer(
+    runId: string,
+    options: { host_browser?: unknown; compress_context?: unknown; docker?: unknown; apply_defaults?: unknown } = {}
+  ): Promise<Run> {
     if (this.upgrading.has(runId)) {
       throw new ValidationError('Run container upgrade is already in progress');
     }
     if (this.deliveries.has(runId) || this.relaunching.has(runId) || this.approving.has(runId)) {
       throw new ValidationError('Cannot upgrade container while delivery, relaunch, or hub approval is in progress');
+    }
+    for (const k of ['host_browser', 'compress_context', 'docker', 'apply_defaults'] as const) {
+      if (options[k] !== undefined && typeof options[k] !== 'boolean') {
+        throw new ValidationError(`Field '${k}' must be a boolean`);
+      }
     }
     const run = this.runRepo.get(runId);
     if (!run) throw new NotFoundError(`Run '${runId}' not found`);
@@ -3182,13 +3190,38 @@ export class Orchestrator {
     if (!run.container_name) {
       throw new ValidationError(`Run '${runId}' has no container to upgrade`);
     }
-    const ticket = this.ticketRepo.get(run.ticket_id);
-    if (!ticket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
+    const baseTicket = this.ticketRepo.get(run.ticket_id);
+    if (!baseTicket) throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
 
     const imgInfo = await this.dockerClient.inspectRunnerImage(this.config.runnerImage);
     if (!imgInfo.present) {
       throw new ValidationError(`Runner image '${this.config.runnerImage}' is not built locally`);
     }
+
+    const applyDefaults = options.apply_defaults === true;
+    const isHub = baseTicket.mode === 'hub';
+    const leadKindPreview = run.agent_override || baseTicket.agent || 'pi';
+    const hasDockerTool = Boolean(imgInfo.tools?.includes('docker'));
+    const hasPiHeadroom = leadKindPreview === 'pi' && this.headroomPiStatus().providers.length > 0;
+
+    const nextHostBrowser =
+      typeof options.host_browser === 'boolean'
+        ? options.host_browser
+        : Boolean(baseTicket.host_browser || (applyDefaults && isHub));
+    const nextDocker =
+      typeof options.docker === 'boolean'
+        ? options.docker
+        : Boolean(baseTicket.docker || (applyDefaults && isHub && hasDockerTool));
+    const nextCompressContext =
+      typeof options.compress_context === 'boolean'
+        ? options.compress_context && hasPiHeadroom
+        : Boolean((baseTicket.compress_context || (applyDefaults && isHub)) && hasPiHeadroom);
+
+    const ticketUpdates: { host_browser?: boolean; docker?: boolean; compress_context?: boolean } = {};
+    if (nextHostBrowser !== Boolean(baseTicket.host_browser)) ticketUpdates.host_browser = nextHostBrowser;
+    if (nextDocker !== Boolean(baseTicket.docker)) ticketUpdates.docker = nextDocker;
+    if (nextCompressContext !== Boolean(baseTicket.compress_context)) ticketUpdates.compress_context = nextCompressContext;
+    const ticket: Ticket = { ...baseTicket, ...ticketUpdates };
 
     this.upgrading.add(runId);
     let newContainer: Awaited<ReturnType<DockerClient['createAndStartContainer']>> | null = null;
@@ -3364,6 +3397,9 @@ export class Orchestrator {
       }
 
       this.stuckByRun.delete(runId);
+      if (Object.keys(ticketUpdates).length > 0) {
+        this.ticketRepo.update(ticket.id, ticketUpdates);
+      }
       this.imageOutdatedCache.set(runId, {
         at: Date.now(),
         containerId: newContainer.containerId,

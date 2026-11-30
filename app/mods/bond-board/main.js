@@ -24,7 +24,7 @@ import { api, hcGet, apiUrl } from "./api.js";
 import { CONFIG } from "./config.js";
 import {
   COLUMNS, POLL_MS, buildCards, groupByColumn, loadBoard, launchTicket, cancelRun, launchSummary,
-  deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, upgradeRunContainer, deleteTicket, getDeletePreview,
+  deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, upgradeRunContainer, upgradeDefaults, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
   searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies,
@@ -679,21 +679,28 @@ export default class BondBoard extends View {
   }
 
   openUpgrade(card) {
+    this.upOpts = upgradeDefaults(card);
     openOverlay({
-      mod: "bond-board", kind: "dialog", modal: true, width: 500,
-      props: { view: "upgrade", runId: card.run.id, title: card.title },
+      mod: "bond-board", kind: "dialog", modal: true, width: 520,
+      props: { view: "upgrade", runId: card.run.id, title: card.title, agent: card.agent || "pi", imageOutdated: Boolean(card.imageOutdated) },
     });
   }
 
   upgrade(cx) {
     if (this.busy) return;
     const p = props();
+    const opts = this.upOpts ?? { host_browser: false, compress_context: false, docker: false };
+    const compressOk = compressApplies(p.agent || "pi", this.headroomPi).applies;
     this.busy = true;
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await upgradeRunContainer(api, p.runId);
+        await upgradeRunContainer(api, p.runId, {
+          host_browser: Boolean(opts.host_browser),
+          compress_context: Boolean(opts.compress_context && compressOk),
+          docker: Boolean(opts.docker),
+        });
         notify({ title: "Contenedor actualizado", body: `${p.title}: sigue en la imagen actual`, level: "success" });
         setShared(REFRESH_KEY, Date.now());
         closeOverlay(p.overlay);
@@ -2622,9 +2629,37 @@ export default class BondBoard extends View {
       ]);
     }
     if (this.view === "upgrade") {
+      if (!this.upOpts) this.upOpts = { host_browser: false, compress_context: false, docker: false };
+      if (this.headroomPi === undefined) {
+        this.headroomPi = null;
+        api("/settings/headroom").then((res) => { this.headroomPi = res ?? { configured: false, providers: [] }; }).catch(() => { this.headroomPi = { configured: false, providers: [] }; });
+      }
+      const comp = compressApplies(p.agent || "pi", this.headroomPi);
+      const toggleRow = (id, label, key, disabledReason = null) => {
+        const on = Boolean(this.upOpts[key]) && !disabledReason;
+        if (disabledReason) {
+          return v_flex().gap(2).opacity(0.6)
+            .child(h_flex().id(id).gap(7).items_center().px(2).py(2).text_color(t.muted).font_family(UI.fontSans).text_size(UI.text.small)
+              .child(div().w(13).h(13).rounded(3).border_1().border_color(t.border).bg(t.input))
+              .child(label))
+            .child(div().pl(22).text_size(UI.text.tiny).font_family(UI.fontSans).text_color(t.dim).child(disabledReason));
+        }
+        return h_flex().id(id).gap(7).items_center().px(2).py(2).cursor_pointer()
+          .text_color(t.foreground).font_family(UI.fontSans).text_size(UI.text.small)
+          .on_click((_e, cx) => { this.upOpts[key] = !this.upOpts[key]; cx.notify(); })
+          .child(div().w(13).h(13).rounded(3).border_1()
+            .border_color(on ? t.accent : t.border).bg(on ? t.accent : t.input)
+            .child(div().text_size(10).text_center().text_color(t.chrome).child(on ? "✓" : "")))
+          .child(label);
+      };
       return this.renderDialog(`Actualizar contenedor «${p.title ?? ""}»`, [
         div().text_size(12.5).text_color(t.muted).child("Reemplaza el contenedor del run por uno nuevo con la imagen actual del runner."),
         div().text_size(11.5).text_color(t.dim).child("Se conservan /workspace (cambios sin commitear y worktrees) y las sesiones de los agentes. Si algo falla antes de completar el cambio, el contenedor anterior sigue intacto."),
+        v_flex().gap(4).pt(4)
+          .child(div().text_size(UI.text.small).font_semibold().text_color(t.muted).child("Capacidades en el nuevo contenedor (pre-marcadas según la versión actual)"))
+          .child(toggleRow("up-browser", "Navegador del host (Playwright MCP)", "host_browser"))
+          .child(toggleRow("up-compress", "Comprimir contexto (headroom)", "compress_context", comp.applies ? null : comp.why))
+          .child(toggleRow("up-docker", "Docker en el run", "docker")),
       ], [
         this.button("dlg-back", "Volver", "plain", () => closeOverlay(p.overlay)),
         this.button("dlg-upgrade", this.busy ? "Actualizando…" : "Actualizar contenedor", "primary", (cx) => this.upgrade(cx)),

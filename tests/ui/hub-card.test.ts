@@ -106,10 +106,14 @@ describe('P5 board: hub cards', () => {
     assert.strictEqual(r.canUpgrade, false, 'running runs cannot upgrade directly');
     const [cur] = model.buildCards([hubTicket], [run({ state: 'waiting', container_name: 'c1', image_outdated: false })]);
     assert.strictEqual(cur.imageOutdated, false);
-    assert.strictEqual(cur.canUpgrade, false);
+    assert.strictEqual(cur.canUpgrade, true, 'waiting runs can upgrade even when image is up to date to enable new capabilities');
+
+    assert.deepStrictEqual(model.upgradeDefaults(cur), { host_browser: true, compress_context: true, docker: true });
+    const [single] = model.buildCards([{ ...hubTicket, hub_url: null, mode: 'single', repo_url: 'https://github.com/o/a.git', host_browser: false, compress_context: false, docker: false }], [run({ state: 'waiting', container_name: 'c2' })]);
+    assert.deepStrictEqual(model.upgradeDefaults(single), { host_browser: false, compress_context: false, docker: false });
 
     const calls: Array<[string, unknown]> = [];
-    await model.upgradeRunContainer(async (p: string, o: unknown) => { calls.push([p, o]); return {}; }, 'r 1');
-    assert.deepStrictEqual(calls, [['/runs/r%201/upgrade-container', { method: 'POST', body: {} }]]);
+    await model.upgradeRunContainer(async (p: string, o: unknown) => { calls.push([p, o]); return {}; }, 'r 1', { host_browser: true });
+    assert.deepStrictEqual(calls, [['/runs/r%201/upgrade-container', { method: 'POST', body: { host_browser: true } }]]);
   });
 });

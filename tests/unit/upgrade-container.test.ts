@@ -302,4 +302,26 @@ describe('Plan 2026-11-30 P1: upgradeRunContainer', () => {
       h.cleanup();
     }
   });
+
+  it('activates default/requested capabilities (host_browser, docker) on the ticket when upgrading', async () => {
+    const h = makeHarness();
+    try {
+      const t = h.ticketRepo.create({
+        title: 'old hub',
+        hub_url: 'https://github.com/org/hub.git',
+        host_browser: false,
+        docker: false,
+        bondify: false,
+      });
+      const r = h.orchestrator.createRun(t.id);
+      h.runRepo.update(r.id, { state: 'waiting', container_id: 'old-cid', container_name: `bond-app-${r.id}`, hc_machine: 'm-old' });
+
+      await h.orchestrator.upgradeRunContainer(r.id, { apply_defaults: true });
+      const updatedTicket = h.ticketRepo.get(t.id)!;
+      assert.strictEqual(updatedTicket.host_browser, true, 'hub defaults enable host_browser (Playwright MCP)');
+      assert.strictEqual(updatedTicket.docker, false, 'docker stays off when runner image lacks docker group');
+    } finally {
+      h.cleanup();
+    }
+  });
 });
