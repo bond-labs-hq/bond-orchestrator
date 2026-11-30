@@ -25,6 +25,7 @@ import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { runDoctor, type DoctorDeps, type DoctorOptions, type DoctorReport } from '../core/doctor.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
+import { HubCreateError, parseHubCreateInput } from '../core/hub-create.ts';
 import {
   isValidAgent,
   isSetupAgent,
@@ -1369,6 +1370,73 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         }
         res.once('finish', () => setImmediate(onRestart));
         sendJson(202, { restarting: true });
+        return;
+      }
+
+      // «Nuevo hub» (menu Hubs): dónde crear su repo, crearlo y seguir el trabajo.
+      if (pathname === '/api/v1/hubs/targets' && method === 'GET') {
+        sendJson(200, await orchestrator.hubTargets());
+        return;
+      }
+      if (pathname === '/api/v1/repos/branches' && method === 'GET') {
+        const url = String(parsedUrl.searchParams.get('url') || '').trim();
+        if (!validateRepoUrl(url)) {
+          sendJson(400, { error: "'url' must be a GitHub or Azure Repos URL" });
+          return;
+        }
+        sendJson(200, await orchestrator.repoBranches(url));
+        return;
+      }
+      if (pathname === '/api/v1/repos/hubs' && method === 'GET') {
+        const url = String(parsedUrl.searchParams.get('url') || '').trim();
+        if (!validateRepoUrl(url)) {
+          sendJson(400, { error: "'url' must be a GitHub or Azure Repos URL" });
+          return;
+        }
+        sendJson(200, { hubs: await orchestrator.hubsUsingRepo(url) });
+        return;
+      }
+      if (pathname === '/api/v1/hubs/empty' && method === 'GET') {
+        const url = String(parsedUrl.searchParams.get('url') || '').trim();
+        if (!validateRepoUrl(url)) {
+          sendJson(400, { error: "'url' must be a GitHub or Azure Repos URL" });
+          return;
+        }
+        sendJson(200, await orchestrator.hubRepoEmpty(url));
+        return;
+      }
+      // «Nuevo hub»: una organización de GitHub escrita a mano (no está en la lista de /hubs/targets).
+      if (pathname === '/api/v1/hubs/owner' && method === 'GET') {
+        const name = String(parsedUrl.searchParams.get('name') || '').trim();
+        const token = orchestrator.settingsRepo.getGitHubToken();
+        if (!token) {
+          sendJson(200, { ok: false, error: 'Sin sesión de GitHub: conéctala en Ajustes' });
+          return;
+        }
+        try {
+          const info = await orchestrator.github.orgInfo(token, name);
+          if (!info.exists) sendJson(200, { ok: false, error: `No encuentro la organización «${name}» en GitHub (o tu sesión no la ve)` });
+          else if (info.member === false) sendJson(200, { ok: false, error: `No eres miembro de «${name}»: no podrás crear el repo ahí` });
+          else sendJson(200, { ok: true, note: info.member === null ? 'Existe; si no tienes permiso para crear repos ahí, GitHub lo dirá al crear el hub' : null });
+        } catch (err: unknown) {
+          sendJson(200, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+      if (pathname === '/api/v1/hubs' && method === 'POST') {
+        try {
+          sendJson(202, orchestrator.createHubFromUi(parseHubCreateInput(await readJson())));
+        } catch (err: unknown) {
+          if (err instanceof HubCreateError) sendJson(err.status, { error: err.message });
+          else throw err;
+        }
+        return;
+      }
+      const hubJob = /^\/api\/v1\/hubs\/jobs\/([0-9a-f]{12})$/.exec(pathname);
+      if (hubJob && method === 'GET') {
+        const job = orchestrator.hubCreator.get(hubJob[1]);
+        if (job) sendJson(200, job);
+        else sendJson(404, { error: 'hub_job_not_found' });
         return;
       }
 

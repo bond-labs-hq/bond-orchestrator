@@ -131,6 +131,64 @@ export class AzureDevOpsClient {
     return out.sort((a, b) => `${a.project}/${a.name}`.localeCompare(`${b.project}/${b.name}`));
   }
 
+  /** «Nuevo hub»: the organization's projects the PAT sees (where a repo can go). */
+  async listProjects(pat: string, orgUrl: string): Promise<string[]> {
+    const res = await this.call(pat, 'GET', `${orgUrl}/_apis/projects?$top=500&${API}`);
+    if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps projects: HTTP ${res.status}`, res.status);
+    const rows = (res.data as { value?: Array<{ name?: unknown }> } | null)?.value ?? [];
+    return rows.map((r) => String(r?.name ?? '')).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  }
+
+  /**
+   * «Nuevo hub»: create an empty repo in a project (needs «Code: Read, write & manage»).
+   * Returns its canonical clone URL.
+   */
+  async createRepository(pat: string, orgUrl: string, project: string, name: string): Promise<{ url: string }> {
+    if (!/^[^/\\?#%*:|"<>]{1,64}$/.test(project) || !/^[A-Za-z0-9_.-]{1,64}$/.test(name)) {
+      throw new AzureDevOpsApiError('Invalid Azure DevOps project or repo name', 400);
+    }
+    const proj = await this.call(pat, 'GET', `${orgUrl}/_apis/projects/${encodeURIComponent(project)}?${API}`);
+    const projectId = (proj.data as { id?: string } | null)?.id;
+    if (proj.status !== 200 || !projectId) throw new AzureDevOpsApiError(`No encuentro el proyecto '${project}' en ${orgUrl} (HTTP ${proj.status})`, proj.status === 200 ? 404 : proj.status);
+    const res = await this.call(pat, 'POST', `${orgUrl}/${encodeURIComponent(project)}/_apis/git/repositories?${API}`, { name, project: { id: projectId } });
+    if (res.status !== 201 && res.status !== 200) {
+      const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+      throw new AzureDevOpsApiError(`Azure DevOps no ha creado el repo: ${msg}`, res.status);
+    }
+    return { url: `${orgUrl}/${encodeURIComponent(project)}/_git/${encodeURIComponent(name)}` };
+  }
+
+  /** «Nuevo hub»: an active PR whose branch starts with `prefix` (another hub's bond config PR), or null. */
+  async findActivePullRequestByHeadPrefix(pat: string, repoUrl: string, prefix: string): Promise<{ url: string; head: string } | null> {
+    const ref = this.ref(repoUrl);
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `/pullrequests?searchCriteria.status=active&$top=100&${API}`));
+    if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps pull requests: HTTP ${res.status}`, res.status);
+    const rows = (res.data as { value?: Array<{ pullRequestId?: number; sourceRefName?: string }> } | null)?.value ?? [];
+    for (const r of rows) {
+      const head = String(r?.sourceRefName ?? '').replace(/^refs\/heads\//, '');
+      if (r?.pullRequestId && head.startsWith(prefix)) return { url: this.pullRequestWebUrl(repoUrl, r.pullRequestId), head };
+    }
+    return null;
+  }
+
+  /** «Nuevo hub»: the repo's branches and its default one, for the base branch combo. */
+  async listBranches(pat: string, repoUrl: string): Promise<{ default_branch: string; branches: string[] }> {
+    const ref = this.ref(repoUrl);
+    const default_branch = await this.getDefaultBranch(pat, repoUrl);
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `/refs?filter=heads/&$top=300&${API}`));
+    if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps branches: HTTP ${res.status}`, res.status);
+    const rows = (res.data as { value?: Array<{ name?: unknown }> } | null)?.value ?? [];
+    return { default_branch, branches: rows.map((r) => String(r?.name ?? '').replace(/^refs\/heads\//, '')).filter(Boolean) };
+  }
+
+  /** «Nuevo hub»: whether the repo has no branches yet (an empty repo). */
+  async isRepoEmpty(pat: string, repoUrl: string): Promise<boolean> {
+    const ref = this.ref(repoUrl);
+    const res = await this.call(pat, 'GET', this.repoApi(ref, `/refs?filter=heads/&$top=1&${API}`));
+    if (res.status !== 200) throw new AzureDevOpsApiError(`Azure DevOps ${ref.project}/${ref.repo}: HTTP ${res.status}`, res.status);
+    return ((res.data as { value?: unknown[] } | null)?.value ?? []).length === 0;
+  }
+
   /** The web URL of a PR (what the user copies from the browser). */
   pullRequestWebUrl(repoUrl: string, id: number): string {
     const ref = this.ref(repoUrl);

@@ -402,6 +402,91 @@ export class GitHubClient {
     return String((res.data as { default_branch?: string }).default_branch || 'main');
   }
 
+  /** «Nuevo hub»: the token's login and the organizations it belongs to (where a repo can go). */
+  async listOwners(token: string): Promise<{ login: string; orgs: string[] }> {
+    const me = await this.call(token, 'GET', '/user');
+    const login = String((me.data as { login?: string } | null)?.login ?? '');
+    if (me.status !== 200 || !login) throw new GitHubApiError(`GitHub /user: HTTP ${me.status}`, me.status);
+    const orgs = await this.call(token, 'GET', '/user/orgs?per_page=100');
+    const list = orgs.status === 200 && Array.isArray(orgs.data) ? (orgs.data as Array<{ login?: unknown }>) : [];
+    return { login, orgs: list.map((o) => String(o?.login ?? '')).filter((o) => /^[A-Za-z0-9-]{1,39}$/.test(o)) };
+  }
+
+  /**
+   * «Nuevo hub»: whether an organization typed by hand exists and the token's user is a
+   * member (null when the token cannot tell: no read:org).
+   */
+  async orgInfo(token: string, org: string): Promise<{ exists: boolean; member: boolean | null }> {
+    if (!/^[A-Za-z0-9-]{1,39}$/.test(org)) return { exists: false, member: null };
+    const o = await this.call(token, 'GET', `/orgs/${org}`);
+    if (o.status === 404) return { exists: false, member: null };
+    if (o.status !== 200) throw new GitHubApiError(`GitHub /orgs/${org}: HTTP ${o.status}`, o.status);
+    const m = await this.call(token, 'GET', `/user/memberships/orgs/${org}`);
+    const state = (m.data as { state?: string } | null)?.state;
+    return { exists: true, member: m.status === 200 ? state === 'active' : m.status === 404 ? false : null };
+  }
+
+  /**
+   * «Nuevo hub»: create an empty repo (no README, so the hub's first commit is bond's) under
+   * the token's user (`owner` = its login) or an organization. Returns its clone URL.
+   */
+  async createRepo(token: string, opts: { owner: string; login: string; name: string; private: boolean; description?: string }): Promise<{ url: string; full_name: string }> {
+    if (!/^[A-Za-z0-9-]{1,39}$/.test(opts.owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(opts.name)) {
+      throw new GitHubApiError('Invalid GitHub owner or repo name', 400);
+    }
+    const path = opts.owner.toLowerCase() === opts.login.toLowerCase() ? '/user/repos' : `/orgs/${opts.owner}/repos`;
+    const res = await this.call(token, 'POST', path, {
+      name: opts.name,
+      private: opts.private,
+      auto_init: false,
+      ...(opts.description ? { description: opts.description } : {}),
+    });
+    if (res.status !== 201) {
+      const data = res.data as { message?: string; errors?: Array<{ message?: string }> } | null;
+      const msg = data?.errors?.[0]?.message || data?.message || `HTTP ${res.status}`;
+      throw new GitHubApiError(`GitHub no ha creado el repo: ${msg}`, res.status);
+    }
+    const full = String((res.data as { full_name?: string }).full_name ?? `${opts.owner}/${opts.name}`);
+    return { url: `https://github.com/${full}.git`, full_name: full };
+  }
+
+  /** «Nuevo hub»: whether the repo has no commits yet (GitHub answers 409 on its commits). */
+  async isRepoEmpty(token: string, owner: string, repo: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new GitHubApiError('Invalid GitHub repo', 400);
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/commits?per_page=1`);
+    if (res.status === 409) return true;
+    if (res.status === 200) return Array.isArray(res.data) && res.data.length === 0;
+    const msg = (res.data as { message?: string } | null)?.message || `HTTP ${res.status}`;
+    throw new GitHubApiError(`GitHub ${owner}/${repo}: ${msg}`, res.status);
+  }
+
+  /** «Nuevo hub»: the repo's branches (up to 300) and its default one, for the base branch combo. */
+  async listBranches(token: string, owner: string, repo: string): Promise<{ default_branch: string; branches: string[] }> {
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new GitHubApiError('Invalid GitHub repo', 400);
+    const default_branch = await this.getDefaultBranch(token, owner, repo);
+    const branches: string[] = [];
+    for (let page = 1; page <= 3; page++) {
+      const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/branches?per_page=100&page=${page}`);
+      if (res.status !== 200 || !Array.isArray(res.data)) break;
+      for (const b of res.data as Array<{ name?: unknown }>) if (typeof b?.name === 'string') branches.push(b.name);
+      if ((res.data as unknown[]).length < 100) break;
+    }
+    return { default_branch, branches };
+  }
+
+  /** «Nuevo hub»: an open PR whose branch starts with `prefix` (another hub's bond config PR), or null. */
+  async findOpenPullRequestByHeadPrefix(token: string, owner: string, repo: string, prefix: string): Promise<{ url: string; head: string } | null> {
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new GitHubApiError('Invalid GitHub repo', 400);
+    const res = await this.call(token, 'GET', `/repos/${owner}/${repo}/pulls?state=open&per_page=100`);
+    if (res.status !== 200 || !Array.isArray(res.data)) throw new GitHubApiError(`GitHub pulls of ${owner}/${repo}: HTTP ${res.status}`, res.status);
+    for (const pr of res.data as Array<{ html_url?: string; head?: { ref?: string; repo?: { full_name?: string } } }>) {
+      const ref = pr?.head?.ref ?? '';
+      // Only branches of the repo itself (a fork's branch with that name is not ours).
+      if (ref.startsWith(prefix) && pr.head?.repo?.full_name?.toLowerCase() === `${owner}/${repo}`.toLowerCase() && pr.html_url) return { url: pr.html_url, head: ref };
+    }
+    return null;
+  }
+
   /** P7: delete a remote branch from GitHub. */
   async deleteRemoteBranch(token: string, owner: string, repo: string, branch: string): Promise<boolean> {
     const res = await this.call(token, 'DELETE', `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`);

@@ -506,11 +506,39 @@ base = "main"
       assert.deepStrictEqual(generated.failures, []);
       assert.strictEqual(generated.warnings.length, 2);
       assert.match(generated.warnings.join('\n'), /config generada por bond/);
-      assert.match(generated.warnings.join('\n'), /solo ficheros que genera bond/);
+      assert.match(generated.warnings.join('\n'), /solo lo que genera bond/);
       const userWork = await make(' M .bond/manifest.json\n M docs/plan.md\n').check();
       assert.deepStrictEqual(userWork.failures, ['hub: cambios: 3 cambio(s) sin commitear'], 'un fichero del usuario sigue bloqueando');
       assert.match(userWork.warnings.join('\n'), /config generada por bond/);
       assert.deepStrictEqual((await make(' M .bond/bond.toml\n').check()).failures.length, 1, 'bond.toml es del usuario');
+    });
+
+    it('check(): a repo of the hub that only moved by bond’s own config commit (the run’s sync gave it bond) is a warning; any other commit or change blocks', async () => {
+      const PIN = 'a'.repeat(40);
+      const make = (sub: { subjects: string; files: string; dirty?: string }) => {
+        class FakeSubDocker extends DockerClient {
+          override async exec(_c: string, cmd: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+            const ok = (stdout: string) => ({ stdout, stderr: '', exitCode: 0 });
+            const git = cmd.indexOf('git');
+            const dir = git >= 0 ? cmd[git + 2] : '';
+            if (cmd.includes('ls-tree')) return ok(`160000 commit ${PIN}\trepos/infra\n`);
+            if (cmd.includes('status')) return ok(dir.endsWith('repos/infra') ? (sub.dirty ?? '') : ' M repos/infra\n');
+            if (cmd.includes('log')) return ok(sub.subjects);
+            if (cmd.includes('diff')) return ok(sub.files);
+            return ok(JSON.stringify({ repos: [{ repo: 'hub', path: '.', checks: [{ check: 'cambios', level: 'fail', detail: '1 cambio(s) sin commitear' }] }] }));
+          }
+        }
+        return new HubSession(new FakeSubDocker(), 'test-ctr');
+      };
+      const bondOnly = await make({ subjects: 'chore: add bond config\n', files: '.bond/bond.toml\n.agents/skills/x/SKILL.md\nAGENTS.md\ndocs/decisions/README.md\n' }).check();
+      assert.deepStrictEqual(bondOnly.failures, []);
+      assert.match(bondOnly.warnings.join('\n'), /chore: add bond config/);
+      const work = await make({ subjects: 'feat: x\n', files: 'src/a.ts\n' }).check();
+      assert.deepStrictEqual(work.failures, ['hub: cambios: 1 cambio(s) sin commitear'], 'a real commit blocks');
+      const sneaky = await make({ subjects: 'chore: add bond config\n', files: 'AGENTS.md\nsrc/a.ts\n' }).check();
+      assert.strictEqual(sneaky.failures.length, 1, 'that commit touching other files blocks');
+      const dirty = await make({ subjects: 'chore: add bond config\n', files: 'AGENTS.md\n', dirty: ' M src/a.ts\n' }).check();
+      assert.strictEqual(dirty.failures.length, 1, 'uncommitted work in the repo blocks');
     });
 
     it('hub analysis agent runs with pi in print mode even when ticket.agent is different', () => {

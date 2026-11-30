@@ -105,6 +105,11 @@ export function createOverlay() {
   return { mod: "bond-board", kind: "dialog", modal: true, width: 820, height: 0.92, props: { view: "create" } };
 }
 
+/** «Nuevo hub» (the title bar's menu → Hubs): a dialog of bond-board, which has the repo search. */
+export function hubNewOverlay() {
+  return { mod: "bond-board", kind: "dialog", modal: true, width: 820, height: 0.92, props: { view: "hub-new" } };
+}
+
 /**
  * Fixed hues bond uses outside the state palette (host badges, the favorite star, the
  * theme button), [light, dark]: readable on either theme, never a hex that only suits one.

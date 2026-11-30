@@ -44,6 +44,17 @@ export function isBondGeneratedPath(p: string): boolean {
     || ['AGENTS.md', 'CLAUDE.md', '.mcp.json', 'opencode.json', '.bond/manifest.json', '.bond/hub.local.toml'].includes(p);
 }
 
+/**
+ * What `bond init` commits in a repo that had no bond ("chore: add bond config"): the
+ * generated files plus its bond.toml, the decisions README and its ignore lines.
+ */
+export function isBondConfigPath(p: string): boolean {
+  return isBondGeneratedPath(p) || /^\.opencode\//.test(p)
+    || ['.bond/bond.toml', 'docs/decisions/README.md', '.crush.json', '.gitignore', '.github/copilot-instructions.md'].includes(p);
+}
+
+export const BOND_CONFIG_COMMIT = 'chore: add bond config';
+
 export class HubMountError extends Error {
   constructor(message: string) {
     super(message);
@@ -326,12 +337,33 @@ export class HubSession {
     }
     // What the run's own `bond hub sync` rewrites when the image's bond is newer than the
     // one the hub was synced with: agent config and catalog copies, not the user's work.
+    // Also a repo of the hub that only moved because the run's sync gave it bond (a repo
+    // without bond gets `bond init` and its config commit): that commit reaches the repo in
+    // the run's branch, reviewed in its PR; it is not someone's uncommitted work.
+    const onlyBondConfigCommits = async (sub: string): Promise<boolean> => {
+      const pinned = await this.runner(['git', '-C', HUB_DIR, 'ls-tree', 'HEAD', '--', sub]);
+      const sha = /^160000 commit ([0-9a-f]{40})\t/.exec(pinned.stdout)?.[1];
+      if (!sha) return false;
+      const dir = `${HUB_DIR}/${sub}`;
+      const dirty = await this.runner(['git', '-C', dir, 'status', '--porcelain']);
+      if (dirty.exitCode !== 0 || dirty.stdout.trim()) return false;
+      const subjects = await this.runner(['git', '-C', dir, 'log', '--format=%s', `${sha}..HEAD`]);
+      const lines = subjects.stdout.split('\n').filter(Boolean);
+      if (subjects.exitCode !== 0 || lines.length === 0 || !lines.every((l) => l === BOND_CONFIG_COMMIT)) return false;
+      const files = await this.runner(['git', '-C', dir, 'diff', '--name-only', sha, 'HEAD']);
+      return files.exitCode === 0 && files.stdout.split('\n').filter(Boolean).every(isBondConfigPath);
+    };
     const hubOnlyGenerated = async (): Promise<boolean> => {
       const st = await this.runner(['git', '-C', HUB_DIR, 'status', '--porcelain', '--untracked-files=all']);
       if (st.exitCode !== 0) return false;
       const paths = st.stdout.split('\n').map((l) => l.slice(3).trim()).filter(Boolean)
         .map((p) => (p.includes(' -> ') ? p.split(' -> ')[1] : p).replace(/^"|"$/g, ''));
-      return paths.length > 0 && paths.every(isBondGeneratedPath);
+      if (paths.length === 0) return false;
+      for (const p of paths) {
+        if (isBondGeneratedPath(p)) continue;
+        if (!(await onlyBondConfigCommits(p))) return false;
+      }
+      return true;
     };
     for (const repo of parsed.repos ?? []) {
       for (const c of repo.checks ?? []) {
@@ -346,7 +378,7 @@ export class HubSession {
           // not a reason to stop the run.
           warnings.push(`bond hub check: ${text} (config generada por bond; no impide trabajar)`);
         } else if (c.check === 'cambios' && repo.path === '.' && (await hubOnlyGenerated())) {
-          warnings.push(`bond hub check: ${text} (solo ficheros que genera bond al sincronizar el hub en el run)`);
+          warnings.push(`bond hub check: ${text} (solo lo que genera bond al sincronizar el hub en el run: su config y, en los repos que no la tenían, su commit «${BOND_CONFIG_COMMIT}», que llega a cada repo en la rama del run)`);
         } else {
           failures.push(text);
         }

@@ -41,6 +41,7 @@ import { AzureDevOpsApiError, AzureDevOpsClient } from '../runner/azure-devops-c
 import { azureRepoUrl, parseAzureRepoUrl, repoHostOf, repoLabel, validateRepoUrl } from './repo-host.ts';
 import { parseSourceUrl, type PullRequestHit, type SourceHubInfo, type SourceHubRef, type SourceHubRepoStatus, type SourceInfo, type SourceRef } from './pr-source.ts';
 import { UpdateChecker } from './updates.ts';
+import { BOND_CONFIG_PREFIX, HubCreator, HubCreateError, type HubCreateInput, type HubJob } from './hub-create.ts';
 import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
@@ -991,6 +992,141 @@ export class Orchestrator {
    * to, else the GitHub login with its noreply address. The delivery signs with it, and the
    * agents' own commits inside the run carry it too (decision 2026-11-25, «mi cuenta»).
    */
+  // ---- «Nuevo hub» (menu Hubs) --------------------------------------------------------
+
+  private hubCreatorImpl: HubCreator | null = null;
+
+  /** Creates hubs from the UI (hub-create.ts); built on first use with this orchestrator's clients. */
+  get hubCreator(): HubCreator {
+    this.hubCreatorImpl ??= new HubCreator({
+      docker: this.dockerClient,
+      image: this.config.runnerImage,
+      instanceId: this.config.instanceId,
+      createRepo: async (target, description) => {
+        if (target.kind === 'github') {
+          const token = this.settingsRepo.getGitHubToken();
+          if (!token) throw new HubCreateError('Sin sesión de GitHub: configúrala en Ajustes', 409);
+          const login = this.settingsRepo.getGitHubSummary().login ?? (await this.github.listOwners(token)).login;
+          return (await this.github.createRepo(token, { owner: target.owner, login, name: target.repo, private: target.private, description })).url;
+        }
+        const az = this.settingsRepo.getAzureDevOpsCredential();
+        if (!az) throw new HubCreateError('Sin PAT de Azure DevOps: configúralo en Ajustes', 409);
+        return (await this.azure.createRepository(az.pat, az.org_url, target.project, target.repo)).url;
+      },
+      tokenFor: (url) => (repoHostOf(url) === 'github' ? this.settingsRepo.getGitHubToken() : this.repoAccessFor(url).token) || null,
+      identity: (url) => this.gitIdentityFor(url),
+      findBondConfigPr: async (url) => {
+        const access = this.repoAccessFor(url);
+        if (!access.token) return null;
+        if (access.host === 'github') {
+          const { owner, repo } = parseGitHubRepo(url);
+          return this.github.findOpenPullRequestByHeadPrefix(access.token, owner, repo, BOND_CONFIG_PREFIX);
+        }
+        return this.azure.findActivePullRequestByHeadPrefix(access.token, url, BOND_CONFIG_PREFIX);
+      },
+      openPullRequest: async (url, pr) => {
+        const access = this.repoAccessFor(url);
+        if (!access.token) throw access.missing();
+        return (await access.openPullRequest(pr)).url;
+      },
+      addFavorite: (url) => {
+        const favs = this.settingsRepo.getFavoriteRepos();
+        if (!favs.some((f) => f.toLowerCase() === url.toLowerCase())) this.settingsRepo.setFavoriteRepos([...favs, url]);
+      },
+    });
+    return this.hubCreatorImpl;
+  }
+
+  /** Where «Nuevo hub» can create the hub's repo: the GitHub user and orgs, the Azure org's projects. */
+  async hubTargets(): Promise<{
+    github: { login: string; orgs: string[] } | null;
+    azure: { org_url: string; projects: string[] } | null;
+    errors: Record<string, string>;
+  }> {
+    const errors: Record<string, string> = {};
+    let github: { login: string; orgs: string[] } | null = null;
+    let azure: { org_url: string; projects: string[] } | null = null;
+    const token = this.settingsRepo.getGitHubToken();
+    const az = this.settingsRepo.getAzureDevOpsCredential();
+    await Promise.all([
+      token
+        ? this.github.listOwners(token).then((o) => { github = o; }, (e: Error) => { errors.github = e.message; })
+        : Promise.resolve(),
+      az
+        ? this.azure.listProjects(az.pat, az.org_url).then((p) => { azure = { org_url: az.org_url, projects: p }; }, (e: Error) => { errors.azure = e.message; })
+        : Promise.resolve(),
+    ]);
+    return { github, azure, errors };
+  }
+
+  /**
+   * «Nuevo hub»: a repo's branches for its base combo, with the default one and whether it
+   * has `develop` (gitflow). Sorted: default first, develop next, then by name.
+   */
+  async repoBranches(url: string): Promise<{ default_branch: string | null; branches: string[]; error?: string }> {
+    try {
+      let res: { default_branch: string; branches: string[] };
+      if (repoHostOf(url) === 'github') {
+        const token = this.settingsRepo.getGitHubToken();
+        if (!token) return { default_branch: null, branches: [], error: 'Sin sesión de GitHub' };
+        const { owner, repo } = parseGitHubRepo(url);
+        res = await this.github.listBranches(token, owner, repo);
+      } else {
+        const token = this.repoAccessFor(url).token;
+        if (!token) return { default_branch: null, branches: [], error: 'Sin PAT de Azure DevOps para esa organización' };
+        res = await this.azure.listBranches(token, url);
+      }
+      const rank = (b: string) => (b === res.default_branch ? 0 : b === 'develop' ? 1 : 2);
+      const branches = [...new Set(res.branches)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+      return { default_branch: res.default_branch, branches };
+    } catch (err) {
+      return { default_branch: null, branches: [], error: (err as Error).message };
+    }
+  }
+
+  /**
+   * «Nuevo hub»: the person's other hubs (the favorites that are hubs) that already hold this
+   * repo, with the base they give it, so a different base can be pointed out. hub.toml is read
+   * from each hub's base (cached 5 min); a hub that cannot be read is skipped.
+   */
+  async hubsUsingRepo(url: string): Promise<Array<{ hub: string; hub_url: string; base: string }>> {
+    const key = this.canonicalRepoKey(url);
+    const out: Array<{ hub: string; hub_url: string; base: string }> = [];
+    await Promise.all(this.settingsRepo.getFavoriteRepos().slice(0, 30).map(async (fav) => {
+      if (this.canonicalRepoKey(fav) === key) return;
+      let toml: HubToml | null = null;
+      try {
+        toml = await this.fetchHubToml(fav);
+      } catch {
+        toml = null;
+      }
+      const r = toml?.repos.find((x) => x.url && this.canonicalRepoKey(x.url) === key);
+      if (toml && r) out.push({ hub: toml.name, hub_url: fav, base: r.base });
+    }));
+    return out.sort((a, b) => a.hub.localeCompare(b.hub));
+  }
+
+  /** «Usar uno vacío»: whether a repo can hold a new hub (no commits), or why it is not known. */
+  async hubRepoEmpty(url: string): Promise<{ empty: boolean | null; error?: string }> {
+    try {
+      if (repoHostOf(url) === 'github') {
+        const token = this.settingsRepo.getGitHubToken();
+        if (!token) return { empty: null, error: 'Sin sesión de GitHub' };
+        const { owner, repo } = parseGitHubRepo(url);
+        return { empty: await this.github.isRepoEmpty(token, owner, repo) };
+      }
+      const token = this.repoAccessFor(url).token;
+      if (!token) return { empty: null, error: 'Sin PAT de Azure DevOps para esa organización' };
+      return { empty: await this.azure.isRepoEmpty(token, url) };
+    } catch (err) {
+      return { empty: null, error: (err as Error).message };
+    }
+  }
+
+  createHubFromUi(input: HubCreateInput): HubJob {
+    return this.hubCreator.start(input);
+  }
+
   gitIdentityFor(repoUrl: string): { name: string; email: string } {
     const login = this.settingsRepo.getGitHubSummary().login;
     const azureAccount = repoHostOf(repoUrl) === 'azure' ? this.settingsRepo.getAzureDevOpsSummary().account : undefined;

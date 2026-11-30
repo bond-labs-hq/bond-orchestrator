@@ -30,6 +30,7 @@ import {
   searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
+import { hubNewMethods } from "./hub-new.js";
 
 /** The Shell button's program: zsh when the run's container has it, else bash (login shells). */
 const SHELL_ARGV = ["sh", "-c", "if command -v zsh >/dev/null 2>&1; then exec zsh -l; else exec bash -l; fi"];
@@ -113,6 +114,10 @@ export default class BondBoard extends View {
       return;
     }
     if (this.view === "pick") return;
+    if (this.view === "hub-new") {
+      this.initHubNew(cx);
+      return;
+    }
     if (this.view === "create") {
       this.mode = "repo";
       this.agent = "pi";
@@ -2353,6 +2358,7 @@ export default class BondBoard extends View {
     const p = props() ?? {};
     if (this.view === "card-menu") return this.renderCardMenu(p);
     if (this.view === "create") return this.renderCreate(p);
+    if (this.view === "hub-new") return this.renderHubNew();
     if (this.view === "pick") return this.renderPick(p);
     if (this.view === "launch") {
       const ticket = p.ticket ?? {};
@@ -2497,3 +2503,6 @@ export default class BondBoard extends View {
     return this.renderBoard();
   }
 }
+
+// «Nuevo hub» (hub-new.js): its methods live in their own file.
+Object.assign(BondBoard.prototype, hubNewMethods);

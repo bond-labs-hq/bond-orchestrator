@@ -815,3 +815,198 @@ export function azureChoices(session, tenantSel = null, subSel = null) {
     : (inTenant.find((x) => x.id === defSub?.id) ?? inTenant[0])?.id ?? null;
   return { tenants, tenant, subs: inTenant, subscription };
 }
+
+// ---- «Nuevo hub» (menu Hubs) ----------------------------------------------------------
+
+/** What the orchestrator accepts as a hub name (hub-create.ts HUB_NAME_RE). */
+export const HUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** A clone URL the hub can hold (GitHub or Azure Repos), as the API checks it. */
+export function isHubRepoUrl(url) {
+  const u = String(url ?? "").trim();
+  return /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(\.git)?\/?$/.test(u)
+    || /^https:\/\/(?:[A-Za-z0-9][A-Za-z0-9_.-]*@)?dev\.azure\.com\/[A-Za-z0-9][A-Za-z0-9_.-]*\/[^/\s]+\/_git\/[^/\s]+\/?$/.test(u);
+}
+
+/**
+ * The «Nuevo hub» form as the POST /hubs body, or the errors by field. `f` is
+ * { name, base, source: "create" | "existing", host: "github" | "azure", owner, project,
+ * repoName, private, url, repos: [{ url, base, description }] }.
+ */
+export function hubCreateBody(f) {
+  const errors = {};
+  const name = String(f?.name ?? "").trim();
+  if (!HUB_NAME_RE.test(name)) errors.name = "Letras, números, «-», «_» o «.» (sin espacios)";
+  const base = String(f?.base ?? "").trim() || "main";
+  if (!/^[A-Za-z0-9_./-]+$/.test(base) || base.includes("..") || base.startsWith("-")) errors.base = "Rama no válida";
+  let target;
+  if (f?.source === "existing") {
+    const url = String(f?.url ?? "").trim();
+    if (!isHubRepoUrl(url)) errors.target = "Pega la URL de un repo vacío de GitHub o Azure Repos";
+    target = { kind: "existing", url };
+  } else {
+    const explicit = String(f?.repoName ?? "").trim();
+    const repo = explicit || name;
+    if (explicit && !/^[A-Za-z0-9_.-]{1,100}$/.test(explicit)) errors.repoName = "Letras, números, «-», «_» o «.»";
+    if (f?.host === "azure") {
+      if (!f?.project) errors.target = "Elige el proyecto de Azure DevOps";
+      target = { kind: "azure", project: String(f?.project ?? ""), repo };
+    } else {
+      if (!f?.owner) errors.target = "Elige dónde crearlo en GitHub";
+      target = { kind: "github", owner: String(f?.owner ?? ""), repo, private: f?.private !== false };
+    }
+  }
+  const repos = (Array.isArray(f?.repos) ? f.repos : []).map((r) => {
+    const description = String(r?.description ?? "").trim().replace(/\s+/g, " ");
+    return { url: r.url, base: r.base || "main", ...(description ? { description } : {}) };
+  });
+  if (repos.some((r) => (r.description ?? "").length > 200)) errors.repos = "Una descripción pasa de 200 caracteres";
+  if (repos.some((r) => !/^[A-Za-z0-9_./-]+$/.test(r.base) || r.base.includes(".."))) errors.repos = "Una rama base no es válida";
+  return Object.keys(errors).length > 0 ? { errors } : { body: { name, base, target, repos, align: f?.align !== false } };
+}
+
+/**
+ * The base branch preselected for a repo of a new hub: with a gitflow hub (base develop) its
+ * `develop` when it has one; otherwise its default branch (main as the last resort). Also
+ * whether it is missing the hub's develop, to say so on its row.
+ */
+export function pickRepoBase(info, hubBase) {
+  const branches = Array.isArray(info?.branches) ? info.branches : [];
+  const def = info?.default_branch || (branches.includes("main") ? "main" : branches[0]) || "main";
+  const gitflow = hubBase === "develop";
+  if (gitflow && branches.includes("develop")) return { base: "develop", noDevelop: false };
+  return { base: def, noDevelop: gitflow && branches.length > 0 };
+}
+
+/** The job (GET /hubs/jobs/:id) as the dialog shows it. */
+export function hubJobView(job) {
+  if (!job) return null;
+  const done = job.state === "done";
+  const failed = job.state === "failed";
+  return {
+    running: job.state === "running",
+    done,
+    failed,
+    title: done ? `Hub ${job.name} creado` : failed ? "No se ha podido crear el hub" : `${job.step ?? "Creando"}…`,
+    detail: done ? `${job.hub_url} · está en tus favoritos: elígelo en «Nuevo ticket»` : failed ? String(job.error ?? "") : null,
+    log: Array.isArray(job.log) ? job.log.slice(-8) : [],
+    prs: Array.isArray(job.prs) ? job.prs : [],
+    prProblems: Array.isArray(job.pr_problems) ? job.pr_problems : [],
+  };
+}
+
+/**
+ * «Nuevo hub»: where its repo can be created, filtered by what is typed: the person's GitHub
+ * user, their organizations and the Azure organization's projects. A GitHub organization
+ * typed by hand that is not in the list comes last, to be checked (`typed`).
+ */
+export function ownerOptions(targets, q = "") {
+  const all = [];
+  const gh = targets?.github;
+  const az = targets?.azure;
+  if (gh?.login) all.push({ key: `gh:${gh.login}`, host: "github", kind: "user", owner: gh.login, label: gh.login });
+  for (const o of gh?.orgs ?? []) all.push({ key: `gh:${o}`, host: "github", kind: "org", owner: o, label: o });
+  for (const p of az?.projects ?? []) all.push({ key: `az:${p}`, host: "azure", kind: "project", project: p, label: p, org: az.org_url });
+  const typed = String(q ?? "").trim();
+  const ql = typed.toLowerCase();
+  const list = ql ? all.filter((x) => x.label.toLowerCase().includes(ql)) : all;
+  if (gh && /^[A-Za-z0-9-]{1,39}$/.test(typed) && !all.some((x) => x.host === "github" && x.label.toLowerCase() === ql)) {
+    list.push({ key: `gh?:${typed}`, host: "github", kind: "typed", owner: typed, label: typed });
+  }
+  return list;
+}
+
+/** The hub's name from its repo: the last part of «owner/repo» or of the URL, if it is a valid name. */
+export function hubNameFromRepo(labelOrUrl) {
+  const last = String(labelOrUrl ?? "").replace(/\.git$/, "").replace(/\/+$/, "").split("/").pop() ?? "";
+  const name = decodeURIComponent(last).replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "");
+  return HUB_NAME_RE.test(name) ? name : "";
+}
+
+/**
+ * «Qué va a pasar» of «Nuevo hub», in plain sentences: `lines` (what will be done), `warnings`
+ * (worth a look, not blocking) and `blockers` (what keeps «Crear hub» off). `s` is the dialog:
+ * { pick: null | { kind: "create", owner: <ownerOptions item>|null, ownerCheck?: { state, error } , private }
+ *        | { kind: "existing", url, label, empty: true|false|null|undefined, error },
+ *   name, hubBase, align, repos: [{ label, base, branches (null = loading), noDevelop, otherHubs, branchError }] }.
+ */
+export function hubPlan(s) {
+  const lines = [];
+  const warnings = [];
+  const blockers = [];
+  const name = String(s?.name ?? "").trim();
+  const pick = s?.pick ?? null;
+  const short = (label) => String(label ?? "").split("/").pop();
+  if (!pick) {
+    blockers.push("Elige el repo del hub, o crea uno nuevo.");
+  } else if (pick.kind === "create") {
+    if (!HUB_NAME_RE.test(name)) blockers.push("El nombre del hub: letras, números, «-», «_» o «.», sin espacios.");
+    const o = pick.owner;
+    if (!o) blockers.push("Elige dónde crear el repo del hub.");
+    else if (o.kind === "typed" && pick.ownerCheck?.state !== "ok") {
+      blockers.push(pick.ownerCheck?.state === "bad" ? pick.ownerCheck.error : `Comprobando la organización «${o.owner}»…`);
+    } else if (o.host === "azure") {
+      lines.push(`Se crea el repo ${name || "…"} en el proyecto ${o.project} de Azure DevOps.`);
+    } else {
+      lines.push(`Se crea el repo ${o.owner}/${name || "…"} en GitHub (${pick.private === false ? "público" : "privado"}).`);
+    }
+    if (o?.kind === "typed" && pick.ownerCheck?.state === "ok" && pick.ownerCheck.note) warnings.push(pick.ownerCheck.note);
+  } else {
+    if (!HUB_NAME_RE.test(name)) blockers.push("El nombre del hub: letras, números, «-», «_» o «.», sin espacios.");
+    if (pick.empty === false) blockers.push(`${pick.label} tiene commits: elige un repo vacío o crea uno nuevo.`);
+    else if (pick.empty === undefined) blockers.push(`Comprobando si ${pick.label} está vacío…`);
+    else {
+      if (pick.empty === null) warnings.push(`No sé si ${pick.label} está vacío${pick.error ? ` (${pick.error})` : ""}: si tiene commits, la creación se parará.`);
+      lines.push(`Se usa el repo ${pick.label}${pick.empty ? " (vacío)" : ""}.`);
+    }
+  }
+  lines.push(s?.hubBase === "develop"
+    ? "El hub trabaja en develop: su primer commit va a main y se suben main y develop."
+    : "El hub trabaja en main.");
+  const repos = Array.isArray(s?.repos) ? s.repos : [];
+  if (repos.length === 0) {
+    lines.push("Sin repos por ahora: se añaden después desde un run o con bond hub add.");
+  } else {
+    const loading = repos.filter((r) => r.branches === null);
+    if (loading.length) blockers.push(`Leyendo las ramas de ${loading.map((r) => short(r.label)).join(", ")}…`);
+    lines.push(`Repos y su rama base: ${repos.map((r) => `${short(r.label)} → ${r.base}`).join(", ")}.`);
+    for (const r of repos) {
+      if (r.branchError) warnings.push(`${short(r.label)}: no pude leer sus ramas (${r.branchError}); entra en ${r.base}.`);
+      else if (r.noDevelop && r.base !== "develop") warnings.push(`${short(r.label)}: no tiene develop; entra en ${r.base}.`);
+      for (const o of r.otherHubs ?? []) {
+        if (r.branches !== null && o.base !== r.base) warnings.push(`${short(r.label)}: en el hub ${o.hub} usa ${o.base}; las PR de cada hub irán a su base.`);
+      }
+    }
+    lines.push(s?.align === false
+      ? "Sin PR de config de bond: cada run la prepara él mismo, con un aviso."
+      : "A los repos que aún no tienen bond se les abre una PR con su config hacia su base (si otro hub ya la abrió, se reutiliza).");
+  }
+  return { lines, warnings, blockers };
+}
+
+const HUB_JOB_STEPS = [
+  { key: "repo", label: "Crear el repo", re: /^Creando el repo/ },
+  { key: "box", label: "Preparar", re: /^Preparando/ },
+  { key: "hub", label: "Montar el hub", re: /^Creando el hub/ },
+  { key: "push", label: "Subir", re: /^Subiendo/ },
+  { key: "prs", label: "PR de config", re: /^Abriendo la PR/ },
+];
+
+/** The job as a list of steps (done, doing, todo, failed); «Crear el repo» only when it creates one. */
+export function hubJobSteps(job) {
+  if (!job) return [];
+  const log = Array.isArray(job.log) ? job.log : [];
+  const seen = (st) => log.some((l) => st.re.test(l)) || st.re.test(String(job.step ?? ""));
+  const steps = HUB_JOB_STEPS.filter((st) => st.key !== "repo" || job.created_repo || seen(st))
+    .filter((st) => st.key !== "prs" || seen(st) || (job.prs ?? []).length > 0);
+  let current = -1;
+  steps.forEach((st, i) => { if (seen(st)) current = i; });
+  return steps.map((st, i) => ({
+    key: st.key,
+    label: st.label,
+    state: job.state === "done" ? "done"
+      : i < current ? "done"
+      : i === current ? (job.state === "failed" ? "failed" : "doing")
+      : "todo",
+  }));
+}
