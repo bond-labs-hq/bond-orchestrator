@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.8 — 2026-11-30
+
+### Novedades
+
+- **«Nuevo hub…» y «Nuevo catálogo…» desde el menú `☰`.** Diálogo guiado para crear el repo en GitHub o Azure (o usar uno vacío), elegir la rama base por repo y abrir las PRs de configuración de `bond` en hubs, o preparar un catálogo (`bond catalog create`).
+- **Ahorro de contexto en la imagen (`rtk` y `headroom`).** Nuevo grupo opcional «Ahorro de contexto» en Ajustes → Imagen: `rtk 1.2.1` (edición OSS) con hooks/plugins en los cinco agentes (`pi`, Claude Code, Codex, Copilot y `agy`), y `headroom 0.45.0` (con su modelo Kompress pre-cacheado para trabajar offline, sin telemetría ni acceso a tokens de suscripción) con su MCP local en `pi`, Claude Code y Codex.
+- **«Comprimir contexto (headroom)» en «Nuevo ticket».** Pasa los proveedores propios de `pi` (API compatible con OpenAI y clave propia) por el proxy de `headroom` en `127.0.0.1:8787`; se desactiva con su motivo cuando el agente usa login de suscripción.
+- **«Navegador del host».** Chrome propio de la máquina para los agentes del run conectado mediante `@playwright/mcp` y relé `docker exec`, con carpetas de descargas y capturas en solo lectura por run.
+- **Menú `☰` y diálogo «Tema…».** Nuevo menú con acceso a Hubs, Catálogos y Tema (modo claro/oscuro, temas instalados y «Más temas» desde terminalcolors.com).
+- **Opciones de «Nuevo ticket» por tipo.** En un hub vienen marcadas por defecto las opciones de equipo (Docker, Navegador del host, Modo loop, Comprimir contexto y Login de Azure si hay sesión); en un repo suelto solo Bondificar.
+
+### Correcciones
+
+- Los diálogos **«Desbloquear»** (`nudge`) y **«Análisis del hub»** ofrecen el botón **«Seguir sin ellos»** cuando los huecos pendientes son solo opinión del agente de hub (`missing_repo`, `agent_not_ready`).
+- «Aprobar arreglos» indica qué arreglos fallaron y por qué; `bond-app diagnose` incluye los últimos runs y los eventos del run más reciente.
+- Ajustes de alineación y disposición en la barra de título y en el diálogo de temas.
+
 ## v0.3.7 — 2026-11-27
 
 ### Cambios
