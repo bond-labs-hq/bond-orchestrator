@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.14 — 2026-12-01
+
+### Correcciones
+
+- **Docker-in-Docker con cgroup v2 (`kind` / `systemd`).** [runner/entrypoint.sh](runner/entrypoint.sh) mueve los procesos iniciales a `/sys/fs/cgroup/init` y habilita los controladores en `cgroup.subtree_control` antes de arrancar `dockerd`, evitando que el cgroup raíz pase a `domain threaded` y permitiendo crear `/init.scope` en nodos `kind` dentro de «Docker en el run».
+
 ## v0.3.13 — 2026-12-01
 
 ### Correcciones
