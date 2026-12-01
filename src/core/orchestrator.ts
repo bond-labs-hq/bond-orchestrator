@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
-import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, compactionFailedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckKind } from './stuck.ts';
+import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, compactionFailedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckFinding, type StuckKind } from './stuck.ts';
+import { ARTIFACTS_DIR, archiveArtifacts, listArtifacts, readArtifact, type ArtifactEntry } from './artifacts.ts';
 import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_LOG_APPEND_SCRIPT, LOOP_PLANS_SCRIPT, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, PLAN_PATH_RE, askMessage, loopEnv, loopLogMessage, loopLogPath, loopLogStart, loopMessageText, loopStartMessage, nextRound, sortPlans, type LoopState } from './loop.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
@@ -75,6 +76,28 @@ import type { AppConfig } from '../config.ts';
 
 /** Gaps that are the hub agent's opinion, which a person may overrule («Seguir sin ellos»). */
 const HUB_OPINION_GAPS = new Set(['missing_repo', 'agent_not_ready']);
+
+/** Sentinel `resume_agent` for runs waiting to retry hub analysis after a budget reset. */
+const ANALYSIS_RESUME_AGENT = 'hub-analysis';
+
+/** Read-only / headless invocation per supported agent for hub analysis (pi first when available). */
+const HEADLESS_ANALYSIS_ARGV: Record<SupportedAgent, string[]> = {
+  pi: ['pi', '-p', '--no-session', '--no-approve', '--tools', 'read,grep,find,ls'],
+  claude: ['claude', '-p', '--dangerously-skip-permissions'],
+  codex: ['codex', 'exec', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust'],
+  agy: ['agy', '-p', '--dangerously-skip-permissions'],
+  copilot: ['copilot', '--yolo', '-p'],
+};
+
+class HubAnalysisBudgetError extends Error {
+  readonly agent: string;
+  readonly finding: StuckFinding;
+  constructor(agent: string, finding: StuckFinding) {
+    super(stuckReason(agent, finding));
+    this.agent = agent;
+    this.finding = finding;
+  }
+}
 
 /** A full context is relaunched on its own once in this window per agent; a second time waits for the person. */
 export const AUTO_RELAUNCH_WINDOW_MS = 30 * 60 * 1000;
@@ -284,6 +307,7 @@ export class Orchestrator {
   /** Issue #3 P3: the stuck-agent sweep, and what it found per run (its waiting reason). */
   private stuckTimer: NodeJS.Timeout | null = null;
   private stuckByRun = new Map<string, { name: string; kind: StuckKind; reason: string; resets?: string | null }>();
+  private budgetCooldowns = new Map<SupportedAgent, { until: Date; reason: string; resets: string | null; runId: string }>();
   private checkingStuck = false;
   private inFlightTerminations = new Set<string>();
   private startingRuns = new Set<string>();
@@ -1387,6 +1411,53 @@ export class Orchestrator {
     return written;
   }
 
+  private async injectArtifactsSkill(containerName: string, home = '/home/runner'): Promise<void> {
+    try {
+      const skillPath = path.resolve(import.meta.dirname, '..', '..', '.agents', 'skills', 'bond-artifacts', 'SKILL.md');
+      if (!fs.existsSync(skillPath)) return;
+      const content = fs.readFileSync(skillPath, 'utf8');
+      const b64 = Buffer.from(content, 'utf8').toString('base64');
+      await this.dockerClient.exec(
+        containerName,
+        [
+          'sh',
+          '-c',
+          'for d in "$1/.agents/skills/bond-artifacts" "$1/.claude/skills/bond-artifacts" "$1/.pi/agent/skills/bond-artifacts"; do mkdir -p "$d" && printf "%s" "$2" | base64 -d > "$d/SKILL.md"; done',
+          '--',
+          home,
+          b64,
+        ],
+        'runner',
+        10_000
+      );
+    } catch {
+      // Best-effort skill injection; never blocks container start.
+    }
+  }
+
+  private requireArtifactContainer(runId: string): { run: Run; containerName: string } {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    if (!run.container_name) throw new ValidationError(`Run '${runId}' has no container`);
+    return { run, containerName: run.container_name };
+  }
+
+  async listRunArtifacts(runId: string): Promise<{ run: Run; dir: string; artifacts: ArtifactEntry[] }> {
+    const { run, containerName } = this.requireArtifactContainer(runId);
+    const artifacts = await listArtifacts(this.dockerClient, containerName);
+    return { run, dir: ARTIFACTS_DIR, artifacts };
+  }
+
+  async readRunArtifact(runId: string, relPath: string): Promise<{ content: Buffer; mime: string; size: number; path: string }> {
+    const { containerName } = this.requireArtifactContainer(runId);
+    return readArtifact(this.dockerClient, containerName, relPath);
+  }
+
+  async archiveRunArtifacts(runId: string): Promise<Buffer> {
+    const { containerName } = this.requireArtifactContainer(runId);
+    return archiveArtifacts(this.dockerClient, containerName);
+  }
+
   /**
    * Criterion 6 & H-A, H3, M6, N3: Reconcile runs, containers, networks and hc machines.
    * - boot: true runs the comprehensive restart reconciliation, resolving stranded runs.
@@ -2118,6 +2189,42 @@ export class Orchestrator {
     return transitioned;
   }
 
+  private recordBudgetCooldown(agent: SupportedAgent | null, finding: StuckFinding, runId: string): Date | null {
+    const when = resumeTimeFrom(finding.resets);
+    const now = Date.now();
+    if (!agent || !when || when.getTime() <= now || when.getTime() > now + 7 * 24 * 3_600_000) return when;
+    this.budgetCooldowns.set(agent, {
+      until: when,
+      reason: finding.detail ?? 'presupuesto agotado',
+      resets: finding.resets ?? null,
+      runId,
+    });
+    return when;
+  }
+
+  isAgentInBudgetCooldown(agent: string, now: Date = new Date()): boolean {
+    if (!isValidAgent(agent)) return false;
+    const entry = this.budgetCooldowns.get(agent);
+    if (!entry) return false;
+    if (entry.until.getTime() <= now.getTime()) {
+      this.budgetCooldowns.delete(agent);
+      return false;
+    }
+    return true;
+  }
+
+  getAgentBudgetCooldowns(now: Date = new Date()): Record<string, { until: string; reason: string; resets: string | null; runId: string }> {
+    const out: Record<string, { until: string; reason: string; resets: string | null; runId: string }> = {};
+    for (const [agent, entry] of this.budgetCooldowns) {
+      if (entry.until.getTime() <= now.getTime()) {
+        this.budgetCooldowns.delete(agent);
+        continue;
+      }
+      out[agent] = { until: entry.until.toISOString(), reason: entry.reason, resets: entry.resets, runId: entry.runId };
+    }
+    return out;
+  }
+
   /**
    * Issue #3 P3: find the run agents that are stuck (a full context with compaction no longer
    * able to help, or an exhausted budget), never asking them anything: the screen and, for pi,
@@ -2149,15 +2256,19 @@ export class Orchestrator {
             } catch {
               screen = '';
             }
-            let finding = budgetExhaustedIn(screen) ?? compactionFailedIn(screen);
-            if (!finding) {
-              let argv: string[] | undefined;
+            let argv: string[] | undefined;
+            const loadArgv = async () => {
+              if (argv !== undefined) return argv;
               try {
                 argv = (await this.hcClient.getTerminal(t.address!)).argv;
               } catch {
-                argv = undefined;
+                argv = [];
               }
-              if (agentKindOfArgv(argv) === 'pi') {
+              return argv;
+            };
+            let finding = budgetExhaustedIn(screen) ?? compactionFailedIn(screen);
+            if (!finding) {
+              if (agentKindOfArgv(await loadArgv()) === 'pi') {
                 const res = await this.dockerClient.exec(r.container_name, ['node', '-e', PI_SESSION_TAIL_SCRIPT, t.cwd || '/workspace/repo'], 'runner', 20_000);
                 let tail: Partial<PiSessionTail> | null = null;
                 try {
@@ -2169,6 +2280,16 @@ export class Orchestrator {
               }
             }
             if (finding) {
+              let kindAgent: SupportedAgent | null = null;
+              if (finding.kind === 'budget') {
+                const parsed = agentKindOfArgv(await loadArgv());
+                if (parsed) kindAgent = parsed;
+                else if (name === 'gru') {
+                  const ticketAgent = this.ticketRepo.get(r.ticket_id)?.agent;
+                  if (ticketAgent && isValidAgent(ticketAgent)) kindAgent = ticketAgent;
+                }
+                this.recordBudgetCooldown(kindAgent, finding, r.id);
+              }
               found = { name, kind: finding.kind, reason: stuckReason(name, finding), resets: finding.resets ?? null };
               break;
             }
@@ -2194,6 +2315,18 @@ export class Orchestrator {
           changed.push(r.id);
         }
         if (previous?.reason !== found.reason) this.agentEvent(latest, 'agent.stuck', { agent: found.name, kind: found.kind, reason: found.reason });
+        if (found.kind === 'budget' && found.resets && !this.runRepo.get(r.id)?.resume_at) {
+          const when = resumeTimeFrom(found.resets);
+          const now = Date.now();
+          if (when && when.getTime() > now && when.getTime() <= now + 7 * 24 * 3_600_000) {
+            try {
+              await this.scheduleResume(r.id, found.name, when.toISOString());
+              if (!changed.includes(r.id)) changed.push(r.id);
+            } catch {
+              // If auto-scheduling fails, the run remains waiting for manual action.
+            }
+          }
+        }
         // A full context (or a compaction that failed) is relaunched with a handoff on its own,
         // with the same kind; twice in AUTO_RELAUNCH_WINDOW_MS for the same agent waits for the person.
         if (found.kind === 'context' && this.config.autoRelaunchContext !== false) {
@@ -2260,6 +2393,16 @@ export class Orchestrator {
       const name = r.resume_agent || 'gru';
       this.runRepo.update(r.id, { resume_at: null, resume_agent: null });
       this.stuckByRun.delete(r.id);
+      if (name === ANALYSIS_RESUME_AGENT) {
+        const latest = this.runRepo.get(r.id)!;
+        this.agentEvent(latest, 'agent.resumed', { agent: name, after: 'budget' });
+        if (latest.state === 'waiting' && this.setState(r.id, 'waiting', 'analyzing', null)) {
+          this.ticketRepo.updateStatus(r.ticket_id, 'analyzing');
+          this.startAnalysis(r.id);
+        }
+        resumed.push(r.id);
+        continue;
+      }
       let address: string | undefined;
       try {
         address = (await this.hcClient.getMachineTerminals(r.hc_machine!)).find((t) => t.name === name && t.state === 'live')?.address;
@@ -2999,7 +3142,7 @@ export class Orchestrator {
     name: string;
     from: string;
     cwd: string;
-    agents: Array<{ agent: string; available: boolean; reason?: string }>;
+    agents: Array<{ agent: string; available: boolean; reason?: string; cooldown?: { until: string; reason: string; resets: string | null; runId: string } | null }>;
     default_model: string | null;
   }> {
     const t = await this.relaunchTarget(runId, name);
@@ -3010,10 +3153,11 @@ export class Orchestrator {
     } catch {
       installed = null;
     }
+    const cooldowns = this.getAgentBudgetCooldowns();
     const agents = SUPPORTED_AGENTS.map((agent) => {
       if (installed && !installed.includes(agent)) return { agent, available: false, reason: 'no está en la imagen del run' };
       if (!this.settingsRepo.getCredential(agent)) return { agent, available: false, reason: 'sin credenciales: configúralo en Ajustes' };
-      return { agent, available: true };
+      return { agent, available: true, cooldown: cooldowns[agent] ?? null };
     });
     return { name, from: t.fromKind, cwd: t.cwd, agents, default_model: this.settingsRepo?.getSetupSelection?.()?.default_model ?? null };
   }
@@ -3359,6 +3503,7 @@ export class Orchestrator {
           this.hostBrowser.detach(run.id);
           await this.injectHostBrowser(newContainer.containerName, ticket, run.id);
         }
+        await this.injectArtifactsSkill(newContainer.containerName);
 
         const prompt = `El contenedor del run se actualizó a la nueva imagen. Lee el traspaso en ${handoffPath} y continúa desde ahí.`;
         const inner = this.bareAgentCommand({ ...ticket, agent: leadKind, model: leadModel }, [prompt]);
@@ -4356,6 +4501,7 @@ export class Orchestrator {
     let agentSummary: string | null = null;
     const argv = this.analysisArgv(ticket);
     if (argv) {
+      const analysisAgent = isValidAgent(argv[0]) ? argv[0] : null;
       // Review M-1: the hub agent reads untrusted hub content. It runs with a throwaway HOME
       // holding only its own provider config, before any team credential is in the
       // container, and that HOME is removed right after.
@@ -4363,7 +4509,7 @@ export class Orchestrator {
       await session.makePrivateDir(home);
       let res: { stdout: string; stderr: string; exitCode: number };
       try {
-        if (argv[0] === 'pi') await this.injectCredentials(run.container_name!, ['pi'], home);
+        if (analysisAgent) await this.injectCredentials(run.container_name!, [analysisAgent], home);
         const note = this.analysisNotes.get(runId);
         this.analysisNotes.delete(runId);
         res = await session.runAgent(argv, analysisPrompt(ticket, hub, note), this.config.analysisTimeoutMs, home);
@@ -4375,6 +4521,11 @@ export class Orchestrator {
         agentSummary = answer.summary || (answer.ready ? 'El hub cubre la historia' : null);
         gaps.push(...agentGaps(answer, hub, gaps.length));
       } else {
+        const budget = budgetExhaustedIn(`${res.stdout}\n${res.stderr}`);
+        if (budget) {
+          this.recordBudgetCooldown(analysisAgent, budget, runId);
+          throw new HubAnalysisBudgetError(analysisAgent ?? argv[0] ?? 'agente', budget);
+        }
         const why = res.exitCode === 0 ? 'no dio una respuesta en JSON' : `salió con código ${res.exitCode}`;
         // P7 (Criterion 2, fixes P5 debt): hub analysis agent failure must fail closed (Waiting)
         gaps.push({
@@ -4397,17 +4548,31 @@ export class Orchestrator {
     return buildAnalysis({ hub, created: !ticket.hub_url, gaps, warnings, agentSummary });
   }
 
-  /** The hub agent's command: the override, or pi in print mode, read-only. */
+  /** Pick an available agent for headless hub analysis without assuming every user configures pi. */
+  private pickAnalysisAgent(ticket: Ticket): SupportedAgent {
+    const configured = this.allConfiguredAgents().filter((a): a is SupportedAgent => isValidAgent(a));
+    if (configured.length === 0) return 'pi';
+    if (configured.includes('pi') && !this.isAgentInBudgetCooldown('pi')) return 'pi';
+    const candidates = [
+      ...(isValidAgent(ticket.agent) && configured.includes(ticket.agent) ? [ticket.agent] : []),
+      ...configured,
+    ].filter((a, i, arr) => arr.indexOf(a) === i);
+    return candidates.find((a) => !this.isAgentInBudgetCooldown(a)) ?? candidates[0] ?? 'pi';
+  }
+
+  /** The hub agent's command: the override, or a configured agent in read-only/print mode. */
   private analysisArgv(ticket: Ticket): string[] | null {
     const cmd = this.config.analysisCommand;
     if (cmd === 'off') return null;
     if (cmd) return [...cmd];
-    // Hub agent runs read-only pi in print mode regardless of the ticket's agent (P3 criterion 5)
-    const argv = ['pi', '-p', '--no-session', '--no-approve', '--tools', 'read,grep,find,ls'];
-    // Review L-4 / M-4: pass model only when ticket.agent is pi; default_model applies if ticket has no model (D-M1)
-    const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
-    const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
-    if (model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(model)) argv.push('--model', model);
+    const agent = this.pickAnalysisAgent(ticket);
+    const argv = [...HEADLESS_ANALYSIS_ARGV[agent]];
+    // Review L-4 / M-4: pass model only when ticket.agent matches the chosen analysis agent.
+    const defaultModel = agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
+    const model = ticket.agent === agent ? (ticket.model || defaultModel) : null;
+    if ((agent === 'pi' || agent === 'claude') && model && /^[A-Za-z0-9_./:@-]{1,120}$/.test(model)) {
+      argv.push('--model', model);
+    }
     return argv;
   }
 
@@ -4419,6 +4584,27 @@ export class Orchestrator {
       analysis = await this.analyzeHub(runId);
     } catch (err) {
       if (!stillAnalyzing()) return current();
+      if (err instanceof HubAnalysisBudgetError) {
+        const run = current();
+        const when = resumeTimeFrom(err.finding.resets);
+        const now = Date.now();
+        let reason = err.message;
+        let resumeAt: string | null = null;
+        if (when && when.getTime() > now && when.getTime() <= now + 7 * 24 * 3_600_000) {
+          const hhmm = when.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+          reason = `${reason.replace(/ Relánzalo[^]*$/, '')} Se reanudará a las ${hhmm}.`;
+          resumeAt = when.toISOString();
+        }
+        if (this.setState(runId, 'analyzing', 'waiting', reason)) {
+          this.ticketRepo.updateStatus(run.ticket_id, 'waiting');
+          if (resumeAt) this.runRepo.update(runId, { resume_at: resumeAt, resume_agent: ANALYSIS_RESUME_AGENT });
+        }
+        this.agentEvent(run, 'agent.stuck', { agent: err.agent, kind: 'budget', reason, phase: 'analyzing' });
+        if (resumeAt) {
+          this.agentEvent(run, 'agent.resume_scheduled', { agent: ANALYSIS_RESUME_AGENT, at: resumeAt });
+        }
+        return current();
+      }
       const message = String((err as Error).message || err).slice(0, 300);
       const run = current();
       this.agentEvent(run, 'hub.analysis_failed', { error: message });
@@ -4533,6 +4719,7 @@ export class Orchestrator {
       return this.terminateRun(runId, 'failed', `team_launch_failed: ${message}`);
     }
     if (!this.setState(runId, 'analyzing', 'running', null)) return current();
+    void this.injectArtifactsSkill(run.container_name!);
     this.agentEvent(run, 'team.started', {
       branch: ticket.target_branch,
       repos: analysis.repos.map((r) => ({ name: r.name, agent: teamAgentFor(ticket, r.name) })),
@@ -5267,7 +5454,10 @@ export class Orchestrator {
       // it); the agent credentials too, except in a hub before its team starts (M-1).
       await this.prepareAgentEnv(containerInfo.containerName, '/home/runner', ticket.mode !== 'hub');
       // «Navegador del host»: a hub gets it with the team (after the analysis), like the rest.
-      if (ticket.mode !== 'hub') await this.injectHostBrowser(containerInfo.containerName, ticket, run.id);
+      if (ticket.mode !== 'hub') {
+        await this.injectHostBrowser(containerInfo.containerName, ticket, run.id);
+        await this.injectArtifactsSkill(containerInfo.containerName);
+      }
 
       assertQueued();
 

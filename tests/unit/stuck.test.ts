@@ -266,3 +266,106 @@ describe('«Reanudar al restablecerse» (issue #3 P4)', () => {
     assert.match(String(run.failure_reason), /^gru: no se pudo reanudar, el agente ya no está\. Relánzalo con resumen\./);
   });
 });
+
+describe('dated weekly budget limits & agent-agnostic hub analysis', () => {
+  it('detects weekly limit with month/day reset and parses target UTC instant', () => {
+    const screen = "some work\n\n  ⎿  You've hit your weekly limit · resets Dec 1, 1pm (Europe/Madrid)\n\n> ";
+    const finding = budgetExhaustedIn(screen);
+    assert.deepStrictEqual(finding, {
+      kind: 'budget',
+      detail: 'se restablece a las Dec 1, 1pm (Europe/Madrid)',
+      resets: 'Dec 1, 1pm (Europe/Madrid)',
+    });
+    const now = new Date('2026-11-30T19:20:00Z');
+    assert.strictEqual(resumeTimeFrom(finding!.resets, now)?.toISOString(), '2026-12-01T12:01:00.000Z');
+    assert.strictEqual(resumeTimeFrom('1 Dec, 13:00 (UTC)', now)?.toISOString(), '2026-12-01T13:01:00.000Z');
+    assert.strictEqual(resumeTimeFrom('Jan 2, 1pm (UTC)', new Date('2026-12-30T10:00:00Z'))?.toISOString(), '2027-01-02T13:01:00.000Z');
+    assert.strictEqual(resumeTimeFrom('Feb 30, 1pm (UTC)', now), null);
+  });
+
+  it('auto-schedules resume_at and records agent budget cooldown on checkStuckAgents', async () => {
+    const { o, hc, runId, main } = await setup();
+    hc.terminalStates.set(main.address, { state: 'live', status: 'idle', turn: 3, name: 'gru' });
+    hc.terminalScreens.set(main.address, "You've hit your usage limit. Try again in 2 hours.\n> ");
+    await o.checkStuckAgents();
+    const run = o.runRepo.get(runId)!;
+    assert.strictEqual(run.state, 'waiting');
+    assert.ok(run.resume_at, 'auto-schedules resume_at');
+    assert.strictEqual(run.resume_agent, 'gru');
+    assert.match(String(run.failure_reason), /Se reanudará a las \d\d:\d\d\.$/);
+    assert.strictEqual(o.isAgentInBudgetCooldown('pi'), true);
+    assert.ok(o.getAgentBudgetCooldowns().pi);
+  });
+
+  it('picks a configured non-pi agent for hub analysis and falls back on pi cooldown', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-analysis-agent-'));
+    cleanups.push(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+    const db = initDatabase(':memory:');
+    const settings = new SettingsRepository(db);
+    settings.setGitHubCredential('gho_' + 'z'.repeat(36), 'octo');
+    settings.setCredential('claude', '{"oauth":"tok"}');
+    const o = new Orchestrator(
+      new TicketRepository(db), new RunRepository(db), settings, new EventBus(new EventRepository(db)), new StuckDocker(),
+      loadConfig({ dataDir: tempDir, dbPath: ':memory:', reconcileIntervalMs: 0, analysisCommand: undefined }), undefined, new FakeHcClient()
+    );
+    const ticket = o.ticketRepo.create({ id: 'tk-claude', title: 'Hub', repos: [{ url: 'https://github.com/o/r.git' }], agent: 'claude', model: 'claude-sonnet-4-5' });
+    const argv = (o as unknown as { analysisArgv: (t: typeof ticket) => string[] }).analysisArgv(ticket);
+    assert.strictEqual(argv[0], 'claude');
+    assert.ok(argv.includes('-p'));
+    assert.ok(argv.includes('--model'));
+
+    // If pi IS configured, pi is preferred unless pi is in budget cooldown.
+    settings.setCredential('pi', '{"providers":{}}');
+    const piArgv = (o as unknown as { analysisArgv: (t: typeof ticket) => string[] }).analysisArgv(ticket);
+    assert.strictEqual(piArgv[0], 'pi');
+    (o as unknown as { recordBudgetCooldown: (a: 'pi', f: { kind: 'budget'; detail: string; resets: string }, id: string) => void })
+      .recordBudgetCooldown('pi', { kind: 'budget', detail: 'se restablece a las 2 hours', resets: 'in 2 hours' }, 'run-x');
+    const fallbackArgv = (o as unknown as { analysisArgv: (t: typeof ticket) => string[] }).analysisArgv(ticket);
+    assert.strictEqual(fallbackArgv[0], 'claude');
+  });
+
+  it('waits and auto-resumes analyzing runs when headless analysis hits a budget limit', async () => {
+    let retried = false;
+    const hubDocker = new StuckDocker();
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-test-hub-budget-'));
+    cleanups.push(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+    const db = initDatabase(':memory:');
+    const settings = new SettingsRepository(db);
+    settings.setGitHubCredential('gho_' + 'z'.repeat(36), 'octo');
+    settings.setCredential('claude', '{"oauth":"tok"}');
+    const orch = new Orchestrator(
+      new TicketRepository(db, { imageAgents: ['pi', 'claude'] }), new RunRepository(db), settings, new EventBus(new EventRepository(db)), hubDocker,
+      loadConfig({ dataDir: tempDir, dbPath: ':memory:', reconcileIntervalMs: 0, analysisCommand: undefined }), undefined, new FakeHcClient()
+    );
+    const tk = orch.ticketRepo.create({ id: 'tk-hub', title: 'Hub budget', hub_url: 'https://github.com/o/hub.git', agent: 'claude' });
+    const r = orch.createRun(tk.id);
+    orch.runRepo.update(r.id, { state: 'analyzing', container_name: 'ctr-1', hc_machine: 'm-1' });
+    const anyOrch = orch as unknown as Record<string, unknown>;
+    anyOrch.hubSessionOf = () => ({
+      sync: async () => null,
+      check: async () => ({ warnings: [], failures: [] }),
+      readHubToml: async () => ({ repos: [] }),
+      runner: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
+      missingAgents: async () => [],
+      makePrivateDir: async () => {},
+      removeDir: async () => {},
+      runAgent: async () => ({ stdout: "You've hit your weekly limit · resets in 2 hours", stderr: '', exitCode: 1 }),
+    });
+    await (orch as unknown as { runAnalysis: (id: string) => Promise<unknown> }).runAnalysis(r.id);
+    const waitingRun = orch.runRepo.get(r.id)!;
+    assert.strictEqual(waitingRun.state, 'waiting');
+    assert.strictEqual(waitingRun.resume_agent, 'hub-analysis');
+    assert.ok(waitingRun.resume_at);
+    assert.match(String(waitingRun.failure_reason), /^claude: presupuesto agotado.*Se reanudará a las \d\d:\d\d\.$/);
+    assert.strictEqual(orch.isAgentInBudgetCooldown('claude'), true);
+
+    anyOrch.startAnalysis = () => {
+      retried = true;
+      return Promise.resolve(orch.runRepo.get(r.id)!);
+    };
+    const due = new Date(new Date(waitingRun.resume_at!).getTime() + 1_000);
+    assert.deepStrictEqual(await orch.runScheduledResumes(due), [r.id]);
+    assert.strictEqual(retried, true);
+    assert.strictEqual(orch.runRepo.get(r.id)!.state, 'analyzing');
+  });
+});

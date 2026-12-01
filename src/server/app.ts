@@ -1,7 +1,14 @@
 import { AZURE_TENANT_RE } from '../core/agy-login.ts';
 import http, { IncomingMessage, ServerResponse, Server } from 'node:http';
+import path from 'node:path';
 import { URL } from 'node:url';
 import crypto from 'node:crypto';
+import {
+  ArtifactNotFoundError,
+  ArtifactTooLargeError,
+  ArtifactValidationError,
+  renderArtifactsPage,
+} from '../core/artifacts.ts';
 import {
   Orchestrator,
   ValidationError,
@@ -49,6 +56,19 @@ export interface ServerHooks {
 }
 
 export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}): Server {
+  const artifactSessions = new Map<string, { runId: string; expiresAt: number }>();
+  const artifactCookies = new Map<string, { runId: string; expiresAt: number }>();
+  const ARTIFACT_TTL_MS = 60 * 60 * 1000;
+  const parseCookies = (raw: string | undefined): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (!raw) return out;
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    }
+    return out;
+  };
   return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const sendJson = (statusCode: number, data: unknown) => {
       res.writeHead(statusCode, { 'Content-Type': 'application/json' });
@@ -81,7 +101,36 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
 
     // N6: Deny-by-default authentication: only GET /health is unauthenticated
     const isHealthEndpoint = (pathname === '/health' || pathname === '/api/v1/health') && method === 'GET';
-    if (!isHealthEndpoint) {
+    const artifactWebMatch = method === 'GET' ? pathname.match(/^\/runs\/([^/]+)\/artifacts(?:\/(.*))?$/) : null;
+    if (artifactWebMatch && !parsedUrl.searchParams.has('token')) {
+      const artRunId = decodeURIComponent(artifactWebMatch[1]);
+      const artSub = artifactWebMatch[2] ?? '';
+      const authHeader = req.headers.authorization;
+      const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+      const bearerOk = Boolean(bearer && safeCompare(bearer, orchestrator.config.authToken));
+      const sid = parseCookies(req.headers.cookie).bond_artifacts_sid;
+      const cookieEntry = sid ? artifactCookies.get(sid) : undefined;
+      const cookieOk = Boolean(cookieEntry && cookieEntry.runId === artRunId && cookieEntry.expiresAt > Date.now());
+      const code = parsedUrl.searchParams.get('s');
+      if (code && (!artSub || artSub === '')) {
+        const entry = artifactSessions.get(code);
+        artifactSessions.delete(code);
+        if (entry && entry.runId === artRunId && entry.expiresAt > Date.now()) {
+          const newSid = crypto.randomBytes(24).toString('hex');
+          artifactCookies.set(newSid, { runId: artRunId, expiresAt: Date.now() + ARTIFACT_TTL_MS });
+          res.writeHead(302, {
+            'Set-Cookie': `bond_artifacts_sid=${newSid}; HttpOnly; SameSite=Strict; Path=/runs/${encodeURIComponent(artRunId)}/artifacts`,
+            Location: `/runs/${encodeURIComponent(artRunId)}/artifacts/`,
+          });
+          res.end();
+          return;
+        }
+      }
+      if (!bearerOk && !cookieOk) {
+        sendJson(401, { error: 'Unauthorized: valid session or Bearer token required' });
+        return;
+      }
+    } else if (!isHealthEndpoint) {
       const authHeader = req.headers.authorization;
       const tokenFromHeader = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
@@ -768,6 +817,101 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // Artifacts API & web viewer for container reports (/workspace/artifacts)
+      const artifactsApiMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/artifacts$/);
+      if (artifactsApiMatch && method === 'GET') {
+        const runId = decodeURIComponent(artifactsApiMatch[1]);
+        try {
+          const listed = await orchestrator.listRunArtifacts(runId);
+          sendJson(200, { run_id: runId, dir: listed.dir, artifacts: listed.artifacts });
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) { sendJson(404, { error: err.message }); return; }
+          if (err instanceof ValidationError) { sendJson(400, { error: err.message }); return; }
+          throw err;
+        }
+        return;
+      }
+
+      const artifactsSessionMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/artifacts\/session$/);
+      if (artifactsSessionMatch && method === 'POST') {
+        const runId = decodeURIComponent(artifactsSessionMatch[1]);
+        const run = orchestrator.runRepo.get(runId);
+        if (!run) {
+          sendJson(404, { error: `Run '${runId}' not found` });
+          return;
+        }
+        const now = Date.now();
+        for (const [k, v] of artifactSessions) if (v.expiresAt <= now) artifactSessions.delete(k);
+        for (const [k, v] of artifactCookies) if (v.expiresAt <= now) artifactCookies.delete(k);
+        const code = crypto.randomBytes(18).toString('hex');
+        artifactSessions.set(code, { runId, expiresAt: now + 5 * 60 * 1000 });
+        sendJson(200, { url: `http://${host}/runs/${encodeURIComponent(runId)}/artifacts/?s=${code}` });
+        return;
+      }
+
+      if (artifactWebMatch && method === 'GET') {
+        const runId = decodeURIComponent(artifactWebMatch[1]);
+        const sub = artifactWebMatch[2] ?? '';
+        if (pathname === `/runs/${artifactWebMatch[1]}/artifacts`) {
+          res.writeHead(302, { Location: `/runs/${encodeURIComponent(runId)}/artifacts/` });
+          res.end();
+          return;
+        }
+        try {
+          if (sub === '' || sub === 'index.html') {
+            const listed = await orchestrator.listRunArtifacts(runId);
+            const ticket = orchestrator.ticketRepo.get(listed.run.ticket_id);
+            const html = renderArtifactsPage({
+              runId,
+              title: ticket?.title || runId,
+              artifacts: listed.artifacts,
+            });
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(html);
+            return;
+          }
+          if (sub === 'archive.tar.gz') {
+            const tarGz = await orchestrator.archiveRunArtifacts(runId);
+            res.writeHead(200, {
+              'Content-Type': 'application/gzip',
+              'Content-Disposition': `attachment; filename="${runId.replace(/[^A-Za-z0-9_.-]/g, '_')}-artifacts.tar.gz"`,
+              'Content-Length': String(tarGz.length),
+            });
+            res.end(tarGz);
+            return;
+          }
+          if (sub.startsWith('raw/')) {
+            const relPath = sub.slice(4);
+            const file = await orchestrator.readRunArtifact(runId, relPath);
+            const download = parsedUrl.searchParams.get('download') === '1';
+            const filename = path.posix.basename(file.path).replace(/"/g, '_');
+            res.writeHead(200, {
+              'Content-Type': file.mime,
+              'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${filename}"`,
+              'Content-Length': String(file.size),
+            });
+            res.end(file.content);
+            return;
+          }
+          sendJson(404, { error: 'Not found' });
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError || err instanceof ArtifactNotFoundError) {
+            sendJson(404, { error: err.message });
+            return;
+          }
+          if (err instanceof ValidationError || err instanceof ArtifactValidationError) {
+            sendJson(400, { error: err.message });
+            return;
+          }
+          if (err instanceof ArtifactTooLargeError) {
+            sendJson(413, { error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       // Issue #3 «Relanzar con resumen»: GET the options and the handoff preview for one agent of
       // the run; POST relaunches it (same kind or another) from that handoff.
       const relaunchMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/agents\/([^/]+)\/relaunch$/);
@@ -954,7 +1098,11 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       // 6. Settings / Agent Credentials (D13: returns summary only)
       if (pathname === '/api/v1/settings/credentials') {
         if (method === 'GET') {
-          const summaries = orchestrator.settingsRepo.listSummaries();
+          const cooldowns = orchestrator.getAgentBudgetCooldowns();
+          const summaries = orchestrator.settingsRepo.listSummaries().map((s) => ({
+            ...s,
+            cooldown: cooldowns[s.agent] ?? null,
+          }));
           sendJson(200, summaries);
           return;
         }
@@ -1276,7 +1424,8 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
 
       if (pathname === '/api/v1/setup') {
         if (method === 'GET') {
-          sendJson(200, await orchestrator.getSetupState());
+          const setup = await orchestrator.getSetupState();
+          sendJson(200, { ...setup, cooldowns: orchestrator.getAgentBudgetCooldowns() });
           return;
         }
         if (method === 'PUT') {

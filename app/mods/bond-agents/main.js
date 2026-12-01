@@ -6,7 +6,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input } from "gpui
 import { theme, run, shared, setShared, panes, spaces, terminals, props, openOverlay, closeOverlay, notify } from "herdr";
 import { api } from "./api.js";
 import { UI, stateColor } from "./brand.js";
-import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces } from "./model.js";
+import { RELAUNCH_REASONS, relaunchPath, relaunchBody, relaunchNameOf, closedNotShown, stuckAgentOf, resumePath, loopStripOf, LOOP_ACTIONS, loopActionPath, loopStartBody, loopMessageBody, LOOP_TEXT_MAX, analysisWarnings, preparingNotice, cooldownNotice, POLL_MS, SELECTED_RUN_KEY, SELECTED_TICKET_KEY, REFRESH_KEY, LIVE_STATES, buildAgentsSections, isAgentTerminal, runAgentAddrs, HIDDEN_KEY, INIT_TAB, INIT_ARGV, agentIcon, isLeaderRow, rowName, rowRole, rowStats, attentionOf, machineOf, runMachine, readHidden, pruneHidden, planTabs, planPanels, panelBuildSteps, initTabToClose, runSpaceOf, strayInitSpaces } from "./model.js";
 
 // Per-run view mode, shared: { runId: true } for PANELES (E2: one tab of the run's space
 // split in up to MAX_PANELS agents); absent is PESTAÑAS (one tab per agent). The layout
@@ -739,8 +739,11 @@ export default class BondAgents extends View {
         ? `Ahora: ${opts.from} en ${opts.cwd}. Se cierra desde fuera y el nuevo arranca con el mismo nombre leyendo este traspaso (sin secretos).`
         : "Leyendo la sesión, git y las decisiones del agente…"))
       .child(v_flex().gap(4).child(label("Agente"))
-        .child(h_flex().gap(6).flex_wrap().children((opts?.agents ?? []).map((a) =>
-          choice(`rl-agent-${a.agent}`, a.agent, rl.agent === a.agent, a.available, a.available ? null : a.reason, (cx) => this.pick("agent", a.agent, cx))))))
+        .child(h_flex().gap(6).flex_wrap().children((opts?.agents ?? []).map((a) => {
+          const cd = a.available ? cooldownNotice(a.agent, a.cooldown) : null;
+          const text = cd ? `${a.agent} (${cd.chip})` : a.agent;
+          return choice(`rl-agent-${a.agent}`, text, rl.agent === a.agent, a.available, a.available ? null : a.reason, (cx) => this.pick("agent", a.agent, cx));
+        }))))
       .when(rl.agent === "pi", (el) => el.child(v_flex().gap(4).child(label("Modelo"))
         .child(Input.new(this.model).h(28).px(9).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12))))
       .child(v_flex().gap(4).child(label("Motivo"))
@@ -748,6 +751,9 @@ export default class BondAgents extends View {
           choice(`rl-reason-${r.id}`, r.label, rl.reason === r.id, true, null, (cx) => this.pick("reason", r.id, cx))))))
       .when(sameBudget, (el) => el.child(div().text_size(UI.text.small).text_color(t.waiting ?? t.blocked)
         .child("Con el mismo agente el presupuesto seguirá agotado: elige otro.")))
+      .when(!sameBudget && Boolean(cooldownNotice(rl.agent, (opts?.agents ?? []).find((a) => a.agent === rl.agent)?.cooldown)), (el) =>
+        el.child(div().text_size(UI.text.small).text_color(t.waiting ?? t.blocked)
+          .child(`⚠ ${cooldownNotice(rl.agent, (opts?.agents ?? []).find((a) => a.agent === rl.agent)?.cooldown).message}`)))
       .child(v_flex().gap(4)
         .child(h_flex().items_center().gap(8)
           .child(div().flex_1().child(label(edited ? "Traspaso (editado: no se regenera)" : "Traspaso")))

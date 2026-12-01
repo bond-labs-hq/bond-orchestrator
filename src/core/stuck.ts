@@ -26,9 +26,9 @@ export interface StuckFinding {
 /** Messages agents print when their plan or quota is used up (lower-cased match). */
 const BUDGET_PATTERNS: RegExp[] = [
   /usage limit/i,
-  /hit your (usage )?limit/i,
-  /(5-hour|weekly|daily|monthly) limit reached/i,
-  /limit reached\b.*\bresets?\b/i,
+  /hit your (?:(?:usage|weekly|daily|monthly|5-hour|session)\s+)?limit/i,
+  /(5-hour|weekly|daily|monthly) limit (?:reached|hit)/i,
+  /(?:5-hour|weekly|daily|monthly)?\s*limit(?:\s+reached)?\b.*\bresets?\b/i,
   /quota (exceeded|exhausted|reached)/i,
   /exceeded your (current )?quota/i,
   /out of (credits|tokens)/i,
@@ -36,10 +36,13 @@ const BUDGET_PATTERNS: RegExp[] = [
   /rate limit exceeded.*(plan|upgrade)/i,
 ];
 
-/** When the screen says the budget comes back («resets 3pm», «resets at 15:00», «try again in 2h»). */
+const MONTH_NAME = 'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?';
+const DATE_PREFIX = `(?:(?:${MONTH_NAME})\\s+\\d{1,2}|\\d{1,2}\\s+(?:${MONTH_NAME}))(?:\\s*,|\\s+at)?\\s+`;
+
+/** When the screen says the budget comes back («resets 3pm», «resets Dec 1, 1pm (Europe/Madrid)», «try again in 2h»). */
 const RESET_PATTERNS: RegExp[] = [
-  /resets?\s+(?:at\s+)?([0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)?(?:\s*\([^)]{1,40}\))?)/i,
-  /try again (?:in|at)\s+([^.\n]{1,30})/i,
+  new RegExp(`resets?\\s+(?:at\\s+)?((?:${DATE_PREFIX})?[0-9]{1,2}(?::[0-9]{2})?\\s*(?:am|pm)?(?:\\s*\\([^)]{1,40}\\))?)`, 'i'),
+  /(?:try again|resets?)\s+(?:in|at)\s+([^.\n]{1,30})/i,
 ];
 
 /**
@@ -86,9 +89,31 @@ function zoneOffsetMs(at: Date, timeZone: string): number | null {
   }
 }
 
+const MONTHS: Record<string, number> = {
+  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
+  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+};
+
+function wallTimeToUtc(year: number, month0: number, day: number, hour: number, minute: number, zone?: string): Date | null {
+  if (!zone) {
+    const d = new Date(year, month0, day, hour, minute);
+    return d.getFullYear() === year && d.getMonth() === month0 && d.getDate() === day ? d : null;
+  }
+  const off = zoneOffsetMs(new Date(Date.UTC(year, month0, day, hour, minute)), zone);
+  if (off === null) return null;
+  const guess = Date.UTC(year, month0, day, hour, minute);
+  const off2 = zoneOffsetMs(new Date(guess - off), zone) ?? off;
+  const target = new Date(guess - off2);
+  // Reject invalid calendar dates like Feb 30 that rolled into March.
+  const check = new Date(target.getTime() + off2);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month0 || check.getUTCDate() !== day) return null;
+  return target;
+}
+
 /**
  * P4: the moment an exhausted budget comes back, from the screen's words: «2 hours», «30 min»
- * (from now), or a clock time «3pm», «15:00», «3:30pm (Europe/Madrid)» (the next one after
+ * (from now), or a clock time «3pm», «15:00», «Dec 1, 1pm (Europe/Madrid)» (the next one after
  * `now`, in that zone or the machine's). A minute later, so the limit is surely gone. Null when
  * it cannot be told.
  */
@@ -101,28 +126,49 @@ export function resumeTimeFrom(resets: string | null | undefined, now: Date = ne
     const ms = /^h/i.test(rel[2]) ? n * 3_600_000 : n * 60_000;
     return new Date(now.getTime() + ms + 60_000);
   }
-  const clock = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?/i.exec(text);
-  if (!clock) return null;
-  let hour = Number(clock[1]);
-  const minute = Number(clock[2] ?? 0);
-  const ampm = clock[3]?.toLowerCase();
+  const dated = new RegExp(
+    `^(?:(${MONTH_NAME})\\s+(\\d{1,2})|(\\d{1,2})\\s+(${MONTH_NAME}))(?:\\s*,|\\s+at)?\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?(?:\\s*\\(([^)]+)\\))?`,
+    'i'
+  ).exec(text);
+  const clock = dated ? null : /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?/i.exec(text);
+  if (!dated && !clock) return null;
+
+  let hour = Number(dated ? dated[5] : clock![1]);
+  const minute = Number((dated ? dated[6] : clock![2]) ?? 0);
+  const ampm = (dated ? dated[7] : clock![3])?.toLowerCase();
   if (ampm === 'pm' && hour < 12) hour += 12;
   if (ampm === 'am' && hour === 12) hour = 0;
   if (hour > 23 || minute > 59) return null;
-  const zone = clock[4]?.trim();
+  const zone = (dated ? dated[8] : clock![4])?.trim();
+
+  if (dated) {
+    const monthName = (dated[1] || dated[4]).toLowerCase();
+    const month0 = MONTHS[monthName];
+    const day = Number(dated[2] || dated[3]);
+    if (month0 === undefined || day < 1 || day > 31) return null;
+    const off = zone ? zoneOffsetMs(now, zone) : 0;
+    if (off === null) return null;
+    const refYear = zone ? new Date(now.getTime() + off).getUTCFullYear() : now.getFullYear();
+    for (const year of [refYear, refYear + 1]) {
+      const target = wallTimeToUtc(year, month0, day, hour, minute, zone);
+      if (target && target.getTime() > now.getTime()) return new Date(target.getTime() + 60_000);
+    }
+    return null;
+  }
+
   for (let day = 0; day <= 1; day++) {
-    let target: Date;
+    let target: Date | null;
     if (zone) {
       const off = zoneOffsetMs(now, zone);
       if (off === null) return null;
       const wallNow = new Date(now.getTime() + off);
-      const guess = Date.UTC(wallNow.getUTCFullYear(), wallNow.getUTCMonth(), wallNow.getUTCDate() + day, hour, minute);
-      const off2 = zoneOffsetMs(new Date(guess - off), zone) ?? off;
-      target = new Date(guess - off2);
+      const base = new Date(Date.UTC(wallNow.getUTCFullYear(), wallNow.getUTCMonth(), wallNow.getUTCDate() + day));
+      target = wallTimeToUtc(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hour, minute, zone);
     } else {
-      target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hour, minute);
+      const base = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day);
+      target = wallTimeToUtc(base.getFullYear(), base.getMonth(), base.getDate(), hour, minute);
     }
-    if (target.getTime() > now.getTime()) return new Date(target.getTime() + 60_000);
+    if (target && target.getTime() > now.getTime()) return new Date(target.getTime() + 60_000);
   }
   return null;
 }

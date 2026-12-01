@@ -137,3 +137,21 @@ describe('the leader row', () => {
     assert.ok(rows.some(([name, role]: string[]) => name === 'kevin' && role === 'codex · delegado'), JSON.stringify(rows));
   });
 });
+
+describe('agent budget cooldown notice', () => {
+  it('formats active cooldowns and ignores expired ones in both board and agents models', async () => {
+    const agentsModel: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-agents', 'model.js'));
+    const boardModel: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
+    const now = Date.parse('2026-12-01T07:30:00.000Z');
+    const until = '2026-12-01T12:01:00.000Z';
+    const bNotice = boardModel.cooldownNotice('claude', { until }, now);
+    const aNotice = agentsModel.cooldownNotice('claude', { until }, now);
+    assert.ok(bNotice);
+    assert.ok(aNotice);
+    assert.match(bNotice.chip, /^congelado · \d\d:\d\d$/);
+    assert.match(bNotice.message, /claude tiene el presupuesto congelado/);
+    assert.match(aNotice.message, /claude tiene el presupuesto congelado/);
+    assert.strictEqual(boardModel.cooldownNotice('claude', { until: '2026-12-01T07:00:00.000Z' }, now), null);
+    assert.strictEqual(agentsModel.cooldownNotice('claude', null, now), null);
+  });
+});

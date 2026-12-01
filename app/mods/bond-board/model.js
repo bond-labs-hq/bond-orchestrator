@@ -1092,3 +1092,19 @@ export function catalogCreateBody(f) {
   const { name, target } = res.body;
   return { body: { name, target } };
 }
+
+/** Format an active agent budget cooldown for «Nuevo ticket» and «Lanzar run», or null if expired. */
+export function cooldownNotice(agent, cooldown, now = Date.now()) {
+  if (!cooldown?.until) return null;
+  const ms = Date.parse(cooldown.until);
+  if (!Number.isFinite(ms) || ms <= now) return null;
+  const d = new Date(ms);
+  const hhmm = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  const sameDay = d.toDateString() === new Date(now).toDateString();
+  const when = sameDay ? hhmm : `${d.toLocaleDateString("es-ES", { day: "numeric", month: "short" })} a las ${hhmm}`;
+  return {
+    chip: `congelado · ${hhmm}`,
+    when,
+    message: `${agent || "Este agente"} tiene el presupuesto congelado hasta ${sameDay ? `las ${hhmm}` : `el ${when}`} (si lo lanzas ahora quedará en espera hasta entonces, o elige otro agente).`,
+  };
+}

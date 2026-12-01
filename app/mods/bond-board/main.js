@@ -27,7 +27,7 @@ import {
   deliverRun, nudgeRun, finishRun, approveHubFixes, proceedHub, upgradeRunContainer, upgradeDefaults, deleteTicket, getDeletePreview,
   columnCounts, filterOptions, filterCards, issueChip, validateNewTicket, createTicket, AGENTS, TICKET_MODES, TEAM_ENGINES,
   cleanRepoChips, listAssignedIssues, issueTicketId, searchRepos, listRepoIssues, searchJiraIssues, resetIssueProviderState, needsWizard, timeoutLabel,
-  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies,
+  searchPullRequests, resolvePullRequest, parsePrSearchInput, formatSourceError, INIT_ARGV, azureChoices, repoCheckQuery, kindDefaults, compressApplies, cooldownNotice,
 } from "./model.js";
 import { stateColor, UI, settingsOverlay, createOverlay, markColor } from "./brand.js";
 import { hubNewMethods } from "./hub-new.js";
@@ -84,9 +84,16 @@ export default class BondBoard extends View {
       // D20: the clone uses the GitHub credential stored in Ajustes (the user's gh
       // session); the dialog never asks for a token. Without one, it says so.
       this.github = null;
+      this.agentCooldown = null;
       cx.spawn(async (cx) => {
         try {
-          this.github = (await api("/settings/github")) ?? { configured: false };
+          const [gh, creds] = await Promise.all([
+            api("/settings/github"),
+            api("/settings/credentials").catch(() => []),
+          ]);
+          this.github = gh ?? { configured: false };
+          const match = Array.isArray(creds) ? creds.find((c) => c.agent === p.ticket?.agent) : null;
+          this.agentCooldown = match?.cooldown ?? null;
         } catch (e) {
           this.github = { configured: false };
           this.error = String(e?.message ?? e);
@@ -725,6 +732,24 @@ export default class BondBoard extends View {
     if (!card.prUrl) return;
     exec("xdg-open", [card.prUrl]).catch(() => {
       notify({ title: `PR #${card.prNumber}`, body: card.prUrl, level: "info" });
+    });
+  }
+
+  openArtifacts(card, cx) {
+    const runId = card?.run?.id;
+    if (!runId) return;
+    const spawnFn = cx && typeof cx.spawn === "function" ? cx.spawn.bind(cx) : (fn) => fn(cx);
+    spawnFn(async () => {
+      try {
+        const res = await api(`/runs/${encodeURIComponent(runId)}/artifacts/session`, { method: "POST" });
+        if (res?.url) {
+          await exec("xdg-open", [res.url]).catch(() => {
+            notify({ title: "Artefactos", body: res.url, level: "info" });
+          });
+        }
+      } catch (e) {
+        notify({ title: "Artefactos", body: String(e?.message ?? e), level: "error" });
+      }
     });
   }
 
@@ -2284,13 +2309,19 @@ export default class BondBoard extends View {
     const agentChip = (a) => {
       const on = this.agent === a;
       const ic = icons[a];
+      const cd = cooldownNotice(a, this.setup?.cooldowns?.[a]);
       return h_flex().id(`agent-${a}`).flex_none().h(26).px(10).gap(6).items_center().rounded(UI.radius).border_1()
-        .border_color(on ? t.accent : t.input).bg(on ? t.selected : t.surface).text_size(12).text_color(on ? t.foreground : t.muted)
+        .border_color(on ? t.accent : cd ? (t.waiting ?? t.blocked) : t.input).bg(on ? t.selected : t.surface).text_size(12).text_color(on ? t.foreground : t.muted)
         .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.agent = a; cx.notify(); })
         .when(Boolean(ic), (el) => el.child(ic[1] ? svg(ic[0]).size(13).text_color(t.foreground) : image(ic[0]).w(13).h(13)))
-        .child(a);
+        .child(a)
+        .when(Boolean(cd), (el) => el.child(div().text_size(10.5).text_color(t.waiting ?? t.blocked).child(`· ${cd.chip}`)));
     };
     const rows = [h_flex().gap(6).flex_wrap().children(AGENTS.map(agentChip))];
+    const selectedCooldown = cooldownNotice(this.agent, this.setup?.cooldowns?.[this.agent]);
+    if (selectedCooldown) {
+      rows.push(div().text_size(11.5).text_color(t.waiting ?? t.blocked).child(`⚠ ${selectedCooldown.message}`));
+    }
     if (this.agent === "pi") {
       const models = Array.isArray(this.setup?.models) ? this.setup.models : [];
       rows.push(this.field("Modelo", models.length > 0 ? this.renderModelSelector(models)
@@ -2455,6 +2486,9 @@ export default class BondBoard extends View {
       .when(Boolean(card.canShell) && !inSession, (el) =>
         el.child(item(`menu-shell-${card.id}`, "Shell del contenedor", "", false, (cx) => this.openContainerShell(card, cx)))
       )
+      .when(Boolean(card.canShell), (el) =>
+        el.child(item(`menu-artifacts-${card.id}`, "Artefactos…", "📄", false, (cx) => this.openArtifacts(card, cx)))
+      )
       .when(Boolean(card.canLaunch) && shown !== "launch", (el) =>
         el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card), true))
       )
@@ -2513,8 +2547,10 @@ export default class BondBoard extends View {
           div().text_size(11.5).text_color(t.muted).child(`• ${d.name}: ${d.url || "(sin remoto)"} (base ${d.base})`)
         ),
       ] : [];
+      const launchCooldown = cooldownNotice(ticket.agent, this.agentCooldown);
       return this.renderDialog(`Lanzar «${ticket.title ?? ""}»`, [
         div().text_size(12.5).text_color(t.muted).child(launchSummary(ticket)),
+        ...(launchCooldown ? [div().text_size(11.5).text_color(t.waiting ?? t.blocked).child(`⚠ ${launchCooldown.message}`)] : []),
         ...destLines,
         ghLine,
       ], [
