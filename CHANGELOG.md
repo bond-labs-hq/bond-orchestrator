@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.11 — 2026-12-01
+
+### Novedades
+
+- **Visor web de artefactos y skill `bond-artifacts`.** Nueva acción **«Artefactos…»** en el menú de tarjetas y sesión (`POST /api/v1/runs/:id/artifacts/session`, `GET /api/v1/runs/:id/artifacts` y visor web `/runs/:id/artifacts/`) que lista, previsualiza (para ver o imprimir reportes HTML, capturas, PDFs y logs), descarga individualmente o empaqueta en `.tar.gz` los ficheros de `/workspace/artifacts` vía `docker exec`, sin abrir puertos en Docker. La skill `bond-artifacts` se inyecta automáticamente en el contenedor al arrancar (`startRun` / `launchHubTeam`) y al recargarlo con una nueva imagen (`upgradeRunContainer`).
+- **Detección de límites semanales con fecha, auto-reanudación y avisos de cooldown.** `stuck.ts` detecta frases como *«hit your weekly limit»* y parsea fechas con mes, día y zona horaria (`Dec 1, 1pm (Europe/Madrid)`). `checkStuckAgents()` programa `resume_at` automáticamente, registra el cooldown por agente y la UI avisa en **Nuevo ticket**, **Lanzar run** y **Relanzar con resumen** sin bloquear el lanzamiento.
+- **Análisis de hub agnóstico de agente.** `analyzeHub` elige un agente configurado disponible (`pi`, `claude`, `codex`, `agy`, `copilot`) sin asumir que todo usuario tiene `pi`, inyecta sus credenciales en el `HOME` temporal y, si falla por límite de presupuesto, deja el run en `waiting` con `resume_at` programado para reintentar el análisis.
+
 ## v0.3.10 — 2026-11-30
 
 ### Novedades
