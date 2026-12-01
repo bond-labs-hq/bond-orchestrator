@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.12 — 2026-12-01
+
+### Correcciones
+
+- Incluida `.agents/skills/bond-artifacts/SKILL.md` en el paquete npm (`package.json`) para que la inyección automática de la skill funcione también al instalar vía `npm`.
+
 ## v0.3.11 — 2026-12-01
 
 ### Novedades
