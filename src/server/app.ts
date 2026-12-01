@@ -817,6 +817,19 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      const vscodeMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/vscode$/);
+      if (vscodeMatch && method === 'POST') {
+        const runId = decodeURIComponent(vscodeMatch[1]);
+        try {
+          sendJson(200, orchestrator.prepareRunVsCode(runId));
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) { sendJson(404, { error: err.message }); return; }
+          if (err instanceof ValidationError) { sendJson(400, { error: err.message }); return; }
+          throw err;
+        }
+        return;
+      }
+
       // Artifacts API & web viewer for container reports (/workspace/artifacts)
       const artifactsApiMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/artifacts$/);
       if (artifactsApiMatch && method === 'GET') {

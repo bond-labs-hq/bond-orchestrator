@@ -4,6 +4,7 @@ import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
 import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, compactionFailedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckFinding, type StuckKind } from './stuck.ts';
 import { ARTIFACTS_DIR, archiveArtifacts, listArtifacts, readArtifact, type ArtifactEntry } from './artifacts.ts';
+import { attachedContainerUri, ensureAttachedContainerRunnerConfig } from './vscode.ts';
 import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_LOG_APPEND_SCRIPT, LOOP_PLANS_SCRIPT, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, PLAN_PATH_RE, askMessage, loopEnv, loopLogMessage, loopLogPath, loopLogStart, loopMessageText, loopStartMessage, nextRound, sortPlans, type LoopState } from './loop.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
@@ -1456,6 +1457,22 @@ export class Orchestrator {
   async archiveRunArtifacts(runId: string): Promise<Buffer> {
     const { containerName } = this.requireArtifactContainer(runId);
     return archiveArtifacts(this.dockerClient, containerName);
+  }
+
+  prepareRunVsCode(runId: string, configDir?: string): { uri: string; folder: string; container_name: string } {
+    const { run, containerName } = this.requireArtifactContainer(runId);
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    const folder = ticket?.mode === 'hub' ? '/workspace/hub' : '/workspace/repo';
+    try {
+      ensureAttachedContainerRunnerConfig(containerName, configDir);
+    } catch {
+      // Best-effort: opening VS Code still works even if host config dir is unwritable.
+    }
+    return {
+      uri: attachedContainerUri(containerName, folder),
+      folder,
+      container_name: containerName,
+    };
   }
 
   /**

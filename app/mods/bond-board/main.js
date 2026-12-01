@@ -753,6 +753,28 @@ export default class BondBoard extends View {
       });
   }
 
+  openVsCode(card, overlay) {
+    const runId = card?.run?.id;
+    if (!runId) return;
+    api(`/runs/${encodeURIComponent(runId)}/vscode`, { method: "POST" })
+      .then((res) => {
+        if (overlay) closeOverlay(overlay);
+        if (res?.uri) {
+          return exec("code", ["--folder-uri", res.uri]).catch(() => {
+            notify({
+              title: "VS Code",
+              body: `No se pudo abrir 'code' (instala VS Code y la extensión Dev Containers). URI: ${res.uri}`,
+              level: "warning",
+            });
+          });
+        }
+      })
+      .catch((e) => {
+        if (overlay) closeOverlay(overlay);
+        notify({ title: "VS Code", body: String(e?.message ?? e), level: "error" });
+      });
+  }
+
   openDelete(card) {
     openOverlay({
       mod: "bond-board", kind: "dialog", modal: true, width: 480,
@@ -1183,9 +1205,10 @@ export default class BondBoard extends View {
           .child(svg("mods/bond-board/branch.svg").size(12).flex_none())
           .child(div().min_w(0).truncate().font_family("JetBrains Mono").text_size(UI.text.tiny).child(String(card.branch).replace(/^feat\//, "")))))
       )
-      // Actions: Shell, the state's main action, «⋯»
+      // Actions: Shell, VS Code, the state's main action, «⋯»
       .child(h_flex().flex_none().items_center().gap(6)
         .when(Boolean(card.canShell), (el) => el.child(this.button(`session-shell-${card.id}`, "Shell", "plain", (cx) => this.openContainerShell(card, cx), true)))
+        .when(Boolean(card.canShell), (el) => el.child(this.button(`session-vscode-${card.id}`, "VS Code", "plain", () => this.openVsCode(card), true)))
         .when(Boolean(primary), (el) => el.child(this.button(`session-${primary[0]}-${card.id}`, primary[1], "primary", () => primary[2](), true)))
         .child(iconBtn(`session-more-${card.id}`, "⋯", "Más acciones", () => openOverlay({
           mod: "bond-board", kind: "popup", width: 220,
@@ -2485,6 +2508,9 @@ export default class BondBoard extends View {
       )
       .when(Boolean(card.canShell) && !inSession, (el) =>
         el.child(item(`menu-shell-${card.id}`, "Shell del contenedor", "", false, (cx) => this.openContainerShell(card, cx)))
+      )
+      .when(Boolean(card.canShell), (el) =>
+        el.child(item(`menu-vscode-${card.id}`, "Abrir en VS Code", "</>", false, () => this.openVsCode(card, p.overlay), true))
       )
       .when(Boolean(card.canShell), (el) =>
         el.child(item(`menu-artifacts-${card.id}`, "Artefactos…", "📄", false, () => this.openArtifacts(card, p.overlay), true))
