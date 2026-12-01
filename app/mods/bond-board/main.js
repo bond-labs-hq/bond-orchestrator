@@ -735,22 +735,22 @@ export default class BondBoard extends View {
     });
   }
 
-  openArtifacts(card, cx) {
+  openArtifacts(card, overlay) {
     const runId = card?.run?.id;
     if (!runId) return;
-    const spawnFn = cx && typeof cx.spawn === "function" ? cx.spawn.bind(cx) : (fn) => fn(cx);
-    spawnFn(async () => {
-      try {
-        const res = await api(`/runs/${encodeURIComponent(runId)}/artifacts/session`, { method: "POST" });
+    api(`/runs/${encodeURIComponent(runId)}/artifacts/session`, { method: "POST" })
+      .then((res) => {
+        if (overlay) closeOverlay(overlay);
         if (res?.url) {
-          await exec("xdg-open", [res.url]).catch(() => {
+          return exec("xdg-open", [res.url]).catch(() => {
             notify({ title: "Artefactos", body: res.url, level: "info" });
           });
         }
-      } catch (e) {
+      })
+      .catch((e) => {
+        if (overlay) closeOverlay(overlay);
         notify({ title: "Artefactos", body: String(e?.message ?? e), level: "error" });
-      }
-    });
+      });
   }
 
   openDelete(card) {
@@ -2487,7 +2487,7 @@ export default class BondBoard extends View {
         el.child(item(`menu-shell-${card.id}`, "Shell del contenedor", "", false, (cx) => this.openContainerShell(card, cx)))
       )
       .when(Boolean(card.canShell), (el) =>
-        el.child(item(`menu-artifacts-${card.id}`, "Artefactos…", "📄", false, (cx) => this.openArtifacts(card, cx)))
+        el.child(item(`menu-artifacts-${card.id}`, "Artefactos…", "📄", false, () => this.openArtifacts(card, p.overlay), true))
       )
       .when(Boolean(card.canLaunch) && shown !== "launch", (el) =>
         el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card), true))

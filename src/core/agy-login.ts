@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import http from 'node:http';
 import type { AgyLoginSessionState, AgyLoginStatus } from '../types.ts';
 import { azureSubscriptions, credentialAccount, type AzureLoginDoc } from '../db/settings-repo.ts';
 import { restrictPathSync } from './permissions.ts';
+import { CONTAINER_PTY_SCRIPT, mapKeyToPtyBytes } from './login-pty.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -25,6 +26,8 @@ export interface AgyLoginDriver {
 }
 
 export class DefaultAgyLoginDriver implements AgyLoginDriver {
+  private containerPtys = new Map<string, { containerName: string; dir: string }>();
+
   async spawnContainer(containerName: string, image: string): Promise<void> {
     // The runner image is built on this machine (Ajustes → Imagen), never pulled: without it,
     // `docker run` went to Docker Hub and failed with «pull access denied».
@@ -61,17 +64,38 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
   }
 
   async startTmuxSession(sessionName: string, containerName: string, command = 'agy'): Promise<void> {
-    await execFileAsync('tmux', [
-      'new-session',
-      '-d',
-      '-x',
-      '512',
-      '-y',
-      '60',
-      '-s',
-      sessionName,
-      `docker exec -it -u runner ${containerName} ${command}`,
-    ]);
+    try {
+      await execFileAsync('tmux', [
+        'new-session',
+        '-d',
+        '-x',
+        '512',
+        '-y',
+        '60',
+        '-s',
+        sessionName,
+        `docker exec -it -u runner ${containerName} ${command}`,
+      ]);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      // Host has no tmux (e.g. macOS): run a 512x60 PTY daemon inside the container (python3).
+      const safe = sessionName.replace(/[^A-Za-z0-9_-]/g, '_');
+      const dir = `/tmp/bond-login-${safe}`;
+      await execFileAsync('docker', [
+        'exec', '-d', '-u', 'runner', containerName,
+        'python3', '-c', CONTAINER_PTY_SCRIPT, dir, command,
+      ]);
+      this.containerPtys.set(sessionName, { containerName, dir });
+      for (let i = 0; i < 40; i++) {
+        try {
+          await execFileAsync('docker', ['exec', '-u', 'runner', containerName, 'test', '-f', `${dir}/screen.txt`]);
+          break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+      return;
+    }
     try {
       await execFileAsync('tmux', ['set-option', '-t', sessionName, 'window-size', 'manual']);
     } catch {
@@ -85,6 +109,17 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
   }
 
   async captureTmuxPane(sessionName: string): Promise<string> {
+    const ptyInfo = this.containerPtys.get(sessionName);
+    if (ptyInfo) {
+      try {
+        const { stdout } = await execFileAsync('docker', [
+          'exec', '-u', 'runner', ptyInfo.containerName, 'cat', `${ptyInfo.dir}/screen.txt`,
+        ]);
+        return stdout;
+      } catch {
+        return '';
+      }
+    }
     try {
       const { stdout } = await execFileAsync('tmux', [
         'capture-pane',
@@ -101,6 +136,25 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
   }
 
   async sendTmuxKeys(sessionName: string, keys: string, literal = false): Promise<void> {
+    const ptyInfo = this.containerPtys.get(sessionName);
+    if (ptyInfo) {
+      const payload = mapKeyToPtyBytes(keys, literal);
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn('docker', [
+          'exec', '-i', '-u', 'runner', ptyInfo.containerName,
+          'sh', '-c', 'cat > "$1"', '--', `${ptyInfo.dir}/in.fifo`,
+        ], { stdio: ['pipe', 'ignore', 'pipe'] });
+        let stderr = '';
+        child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`PTY key send failed (${code}): ${stderr.trim()}`));
+        });
+        child.stdin?.end(payload);
+      });
+      return;
+    }
     const args = ['send-keys', '-t', sessionName];
     if (literal) {
       args.push('-l', keys);
@@ -111,6 +165,20 @@ export class DefaultAgyLoginDriver implements AgyLoginDriver {
   }
 
   async killTmuxSession(sessionName: string): Promise<void> {
+    const ptyInfo = this.containerPtys.get(sessionName);
+    if (ptyInfo) {
+      this.containerPtys.delete(sessionName);
+      try {
+        await execFileAsync('docker', [
+          'exec', '-u', 'runner', ptyInfo.containerName,
+          'sh', '-c', 'if [ -f "$1/pid" ]; then kill "$(cat "$1/pid")" 2>/dev/null || true; fi; rm -rf -- "$1"',
+          '--', ptyInfo.dir,
+        ]);
+      } catch {
+        // Ignore if container is already gone
+      }
+      return;
+    }
     try {
       await execFileAsync('tmux', ['kill-session', '-t', sessionName]);
     } catch {
