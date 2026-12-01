@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.13 — 2026-12-01
+
+### Correcciones
+
+- **Login de agentes sin `tmux` en el host (macOS, #10).** Cuando `tmux` no está instalado (`spawn tmux ENOENT`), `DefaultAgyLoginDriver` arranca un demonio PTY `512x60` con `python3` dentro del propio contenedor de login (`src/core/login-pty.ts`), enviando teclas y códigos OAuth por `stdin` al FIFO para que funcionen `claude`, `agy`, `codex`, `copilot` y `az login` sin instalar `tmux` en el equipo.
+- **Abrir «Artefactos…» desde el menú.** `openArtifacts()` mantiene vivo el cierre del overlay hasta completar `POST /api/v1/runs/:id/artifacts/session` para abrir el navegador sin cancelar la petición.
+
 ## v0.3.12 — 2026-12-01
 
 ### Correcciones
