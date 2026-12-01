@@ -9,6 +9,19 @@
 set -euo pipefail
 cd /workspace
 if [ "${BOND_DIND:-0}" = "1" ]; then
+  # cgroup v2 DinD (docker:dind pattern): move initial processes (PID 1, entrypoint) out of
+  # the root cgroup into /init before starting dockerd so the root cgroup stays a `domain`
+  # (not `domain threaded`) and child containers like kind/systemd can create /init.scope.
+  if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+    mkdir -p /sys/fs/cgroup/init
+    echo $$ > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || :
+    for pid in $(cat /sys/fs/cgroup/cgroup.procs); do
+      echo "$pid" > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || :
+    done
+    for ctrl in $(cat /sys/fs/cgroup/cgroup.controllers); do
+      echo "+$ctrl" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || :
+    done
+  fi
   if command -v dockerd >/dev/null 2>&1; then
     dockerd >/var/log/dockerd.log 2>&1 &
     for _ in $(seq 1 60); do
