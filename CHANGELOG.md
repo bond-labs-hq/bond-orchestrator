@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.15 — 2026-12-01
+
+### Novedades
+
+- **Abrir contenedor en VS Code.** Nuevo botón **«VS Code»** junto a `Shell` en la cabecera de sesión y opción **«Abrir en VS Code»** en el menú de tarjetas/`⋯` (`POST /api/v1/runs/:id/vscode`). Configura `remoteUser: "runner"` en Dev Containers (`nameConfigs/<containerName>.json`) para conservar los permisos de los agentes y abre `code --folder-uri vscode-remote://attached-container+...` directamente sobre `/workspace/hub` o `/workspace/repo`.
+
 ## v0.3.14 — 2026-12-01
 
 ### Correcciones
