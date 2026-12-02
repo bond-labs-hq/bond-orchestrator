@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.17 — 2026-12-02
+
+### Correcciones
+
+- **Arranque del servicio y logs del orquestador en Windows (#11).** `defaultNpmGlobalRoot()` en [src/core/service.ts](src/core/service.ts) pasa `shell: true` al invocar `npm.cmd root -g` en `win32` para que la tarea programada de `schtasks` apunte al paquete global en lugar de la caché efímera de `_npx`, y [src/cli.ts](src/cli.ts) copia también la salida a `orchestrator.log` cuando el servicio corre en Windows con `--as-service`.
+
 ## v0.3.16 — 2026-12-02
 
 ### Correcciones

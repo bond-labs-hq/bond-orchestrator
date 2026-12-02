@@ -371,10 +371,10 @@ export async function handleStart(
     }
   }
 
-  // Started by hand (not the service, whose output launchd/systemd already send to the log):
-  // copy what the orchestrator says to <data dir>/orchestrator.log too, so bond-app diagnose
-  // sees it (issue #8: the errors were only on the terminal that ran `bond-app start`).
-  if (!asService && bootstrapFn === bootstrap) teeConsoleToLog(startDataDir);
+  // Started by hand — or as a Windows scheduled task (unlike launchd/systemd, schtasks does not
+  // capture stdout/stderr into orchestrator.log): copy output to <data dir>/orchestrator.log
+  // so bond-app diagnose sees it (issue #8, #11).
+  if ((!asService || process.platform === 'win32') && bootstrapFn === bootstrap) teeConsoleToLog(startDataDir);
 
   return new Promise<number>((resolve, reject) => {
     let shuttingDown = false;

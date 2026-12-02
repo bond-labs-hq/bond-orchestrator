@@ -31,7 +31,13 @@ export function stableBinPath(current: string, npmGlobalRoot: () => string | nul
 
 function defaultNpmGlobalRoot(): string | null {
   try {
-    return execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['root', '-g'], { encoding: 'utf8', timeout: 15_000 }).trim() || null;
+    return (
+      execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['root', '-g'], {
+        encoding: 'utf8',
+        timeout: 15_000,
+        shell: process.platform === 'win32',
+      }).trim() || null
+    );
   } catch {
     return null;
   }
