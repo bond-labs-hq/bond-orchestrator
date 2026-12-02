@@ -1,6 +1,6 @@
 {
   "name": "@jmanuelcorral/bond-app",
-  "version": "0.3.15",
+  "version": "0.3.16",
   "description": "Local orchestrator and hub-container runner for multi-agent tickets",
   "license": "MIT",
   "publishConfig": {

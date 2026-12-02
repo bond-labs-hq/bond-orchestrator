@@ -11,6 +11,7 @@ import {
   HERDR_APP_MANIFEST_URL,
   HERDR_CORE_MANIFEST_URL,
   NPM_PUBLIC_REGISTRY_ARG,
+  addDirToWindowsUserPath,
   readSetupRecord,
   runSetup,
   runUninstall,
@@ -738,5 +739,62 @@ describe('bond-app setup (P2)', () => {
       assert.strictEqual(res.status, 0, res.stderr);
       assert.match(res.stdout, pattern);
     }
+  });
+
+  it('addDirToWindowsUserPath runs powershell with escaped directory and returns command status', async () => {
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const ok = await addDirToWindowsUserPath("C:\\Users\\O'Brien\\AppData\\Local\\Programs\\bond", async (cmd, args) => {
+      calls.push({ cmd, args });
+      return okCmd('');
+    });
+    assert.strictEqual(ok, true);
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].cmd, 'powershell');
+    assert.strictEqual(calls[0].args[0], '-NoProfile');
+    assert.strictEqual(calls[0].args[1], '-NonInteractive');
+    assert.strictEqual(calls[0].args[2], '-Command');
+    assert.match(calls[0].args[3], /O''Brien\\AppData\\Local\\Programs\\bond/);
+    assert.match(calls[0].args[3], /\[Environment\]::SetEnvironmentVariable\('Path', \$newPath, 'User'\)/);
+
+    const fail = await addDirToWindowsUserPath('C:\\Programs\\bond', async () => failCmd('denied'));
+    assert.strictEqual(fail, false);
+  });
+
+  it('adds localBinDir to Windows user PATH during setup (and previews in dry-run)', async () => {
+    const psCalls: string[] = [];
+    const winBin = path.join(tmpDir, 'AppData', 'Local', 'Programs', 'bond');
+    const deps = (dryRun: boolean, logs: string[]): SetupDeps =>
+      baseDeps({
+        platform: 'win32',
+        localBinDir: winBin,
+        pathEnv: 'C:\\Windows\\System32',
+        log: (m) => logs.push(m),
+        runCommand: async (cmd, args) => {
+          if (cmd === 'powershell' && args.some((a) => a.includes("SetEnvironmentVariable('Path'"))) {
+            psCalls.push(args.join(' '));
+            return okCmd('');
+          }
+          if (cmd === 'docker') return okCmd('27.0.0');
+          if (cmd === 'herdr-app') return okCmd('0.1.50');
+          if (cmd === 'hc') return okCmd('0.1.50');
+          if (cmd === 'bond') return okCmd(BOND_PIN);
+          if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
+          if (cmd === 'schtasks') return okCmd('');
+          return okCmd('');
+        },
+        openHerdrApp: async () => {},
+      });
+
+    const dryLogs: string[] = [];
+    const dryRes = await runSetup({ dryRun: true, yes: true, noLauncher: true, deps: deps(true, dryLogs) });
+    assert.strictEqual(dryRes.ok, true);
+    assert.strictEqual(psCalls.length, 0);
+    assert.ok(dryLogs.some((l) => l.includes('would add') && l.includes('user PATH')));
+
+    const realLogs: string[] = [];
+    const realRes = await runSetup({ yes: true, noLauncher: true, noService: true, deps: deps(false, realLogs) });
+    assert.strictEqual(realRes.ok, true);
+    assert.strictEqual(psCalls.length, 1);
+    assert.ok(realLogs.some((l) => l.includes('added') && l.includes('user PATH')));
   });
 });

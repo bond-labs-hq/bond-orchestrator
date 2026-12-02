@@ -223,6 +223,26 @@ function isDirInPath(dir: string, pathEnv: string, platform: NodeJS.Platform = p
     });
 }
 
+/** Append `dir` to the Windows user `PATH` environment variable if not already present. */
+export async function addDirToWindowsUserPath(
+  dir: string,
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>
+): Promise<boolean> {
+  const esc = dir.replace(/'/g, "''");
+  const script = [
+    `$dir = '${esc}'`,
+    `$norm = $dir.TrimEnd('\\')`,
+    `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')`,
+    `$entries = if ($cur) { $cur -split ';' | Where-Object { $_ } } else { @() }`,
+    `if (-not ($entries | Where-Object { $_.TrimEnd('\\') -ieq $norm })) {`,
+    `  $newPath = if ($cur) { "$($cur.TrimEnd(';'));$dir" } else { $dir }`,
+    `  [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')`,
+    `}`,
+  ].join('; ');
+  const res = await runCommand('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], 15_000);
+  return res.ok;
+}
+
 async function detectBinaryVersion(
   name: string,
   localBinDir: string,
@@ -733,14 +753,28 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   }
 
   if (!isDirInPath(localBinDir, pathEnv, platform)) {
-    logStep(
-      '!',
-      'PATH',
-      `${localBinDir} is not in PATH`,
-      normPlatform === 'windows'
-        ? `Add ${localBinDir} to your user PATH`
-        : `Add to your shell profile: export PATH="$HOME/.local/bin:$PATH"`
-    );
+    if (normPlatform === 'windows') {
+      if (dryRun) {
+        logStep('✓', 'PATH', `would add ${localBinDir} to user PATH`);
+      } else {
+        const added = await addDirToWindowsUserPath(localBinDir, runCommand);
+        if (added) {
+          if (deps.pathEnv === undefined && !isDirInPath(localBinDir, process.env.PATH ?? '', platform)) {
+            process.env.PATH = process.env.PATH ? `${localBinDir}${path.delimiter}${process.env.PATH}` : localBinDir;
+          }
+          logStep('✓', 'PATH', `added ${localBinDir} to user PATH (open a new terminal to use it)`);
+        } else {
+          logStep('!', 'PATH', `${localBinDir} is not in PATH`, `Add ${localBinDir} to your user PATH`);
+        }
+      }
+    } else {
+      logStep(
+        '!',
+        'PATH',
+        `${localBinDir} is not in PATH`,
+        `Add to your shell profile: export PATH="$HOME/.local/bin:$PATH"`
+      );
+    }
   }
 
   // Step 3: bond CLI and bond-app global npm packages (only if missing or below minimum)

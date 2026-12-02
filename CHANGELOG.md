@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.16 — 2026-12-02
+
+### Correcciones
+
+- **Añadir `%LOCALAPPDATA%\Programs\bond` al `PATH` de usuario en Windows.** `bond-app setup` registra automáticamente la carpeta de binarios (`herdr-app.exe`, `hc.exe`, `herdr-core.exe`) en el `PATH` de usuario de Windows mediante PowerShell (`[Environment]::SetEnvironmentVariable('Path', ..., 'User')`) cuando aún no está presente, evitando que falle al ejecutar `herdr-app` o `hc` tras la instalación.
+
 ## v0.3.15 — 2026-12-01
 
 ### Novedades
