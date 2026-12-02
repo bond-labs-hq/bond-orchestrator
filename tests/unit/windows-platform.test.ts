@@ -95,7 +95,7 @@ describe('P5 Windows platform support', () => {
 
       assert.strictEqual(
         defaultHerdrAppHome({ platform: 'win32', homeDir: home, env: { APPDATA: appData } }),
-        path.join(appData, 'herdr-app')
+        path.join(home, '.config', 'herdr-app')
       );
       assert.strictEqual(
         defaultHerdrAppHome({ platform: 'win32', homeDir: home, env: { APPDATA: appData, HERDR_APP_HOME: path.join(tmpDir, 'custom-herdr') } }),
@@ -334,7 +334,7 @@ describe('P5 Windows platform support', () => {
     it('extracts .zip archives via Expand-Archive, copies .exe without symlinks, and applies icacls', async () => {
       const winHome = path.join(tmpDir, 'Users', 'jose');
       const dataDir = path.join(winHome, '.bond-app');
-      const herdrHome = path.join(winHome, 'AppData', 'Roaming', 'herdr-app');
+      const herdrHome = path.join(winHome, '.config', 'herdr-app');
       const appData = path.join(winHome, 'AppData', 'Roaming');
       const localBinDir = path.join(winHome, 'AppData', 'Local', 'Programs', 'bond');
       const herdrInstallDir = path.join(localBinDir, 'herdr-app');

@@ -416,7 +416,7 @@ npx -y @jmanuelcorral/bond-app@latest setup
 1. Comprueba Node `>=22.15.0` y Docker usable sin `sudo` (si faltan, para con el comando exacto; nunca usa `sudo`).
 2. Si `herdr-app` o `hc` faltan o están por debajo del mínimo, los descarga de sus manifiestos oficiales (`releases.herdr.dev`), verifica el `sha256` antes de extraer e instala en `~/.local/share/herdr-app/` y `~/.local/bin/` (sin sustituir versiones iguales o superiores).
 3. Instala `@jmanuelcorral/bond` y `@jmanuelcorral/bond-app` globales por `npm` con `--@jmanuelcorral:registry=https://registry.npmjs.org/` si faltan o están por debajo.
-4. Instala el layout `bond`, los mods y los temas en la carpeta de `herdr-app` (`~/.config/herdr-app` en Linux/macOS; `%APPDATA%\herdr-app` por defecto en Windows o `$HERDR_APP_HOME` si difiere — la ruta exacta del binario de Windows queda pendiente de confirmar en Windows) (preguntando por el lanzador opcional).
+4. Instala el layout `bond`, los mods y los temas en la carpeta de `herdr-app` (`~/.config/herdr-app` en Linux/macOS y `%USERPROFILE%\.config\herdr-app` en Windows, o `$HERDR_APP_HOME` si difiere) (preguntando por el lanzador opcional).
 5. Prepara `~/.bond-app` (`%USERPROFILE%\.bond-app` en Windows) y el token (`0700`/`0600` en Linux/macOS; ACL solo del usuario con `icacls` en Windows).
 6. Comprueba la imagen runner (se construye después desde el asistente de la app, no en `setup`).
 7. Instala el orquestador como servicio de usuario (`systemd --user` en Linux o `launchd` en macOS, salvo `--no-service` o si no hay `systemd --user`) y espera a que la API responda.

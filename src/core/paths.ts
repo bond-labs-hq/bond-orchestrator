@@ -28,21 +28,13 @@ export function defaultDataDir(ctx: PathEnv = {}): string {
 }
 
 /**
- * Default herdr-app configuration directory.
- *
- * - Linux / macOS: `~/.config/herdr-app`
- * - Windows: `%APPDATA%\herdr-app` (unconfirmed from the Windows binary; `herdr-app` on Linux reports
- *   `~/.config/herdr-app (HERDR_APP_HOME picks another)`). If your Windows installation uses
- *   `%USERPROFILE%\.config\herdr-app`, set `HERDR_APP_HOME` or pass `--home`.
+ * Default herdr-app configuration directory (`~/.config/herdr-app` on Linux, macOS, and Windows).
+ * Overridden by `HERDR_APP_HOME`.
  */
 export function defaultHerdrAppHome(ctx: PathEnv = {}): string {
-  const { platform, homeDir, env } = resolveCtx(ctx);
+  const { homeDir, env } = resolveCtx(ctx);
   if (env.HERDR_APP_HOME) {
     return env.HERDR_APP_HOME;
-  }
-  if (platform === 'win32') {
-    const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
-    return path.join(appData, 'herdr-app');
   }
   return path.join(homeDir, '.config', 'herdr-app');
 }

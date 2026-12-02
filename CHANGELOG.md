@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.20 — 2026-12-02
+
+### Correcciones
+
+- **Ruta de `herdr-app` en Windows (`~/.config/herdr-app`).** Confirmado en Windows 11 que `herdr-app.exe` guarda su socket, layouts y mods en `%USERPROFILE%\.config\herdr-app` (como en Linux/macOS) y no en `%APPDATA%\herdr-app`. Actualizado `defaultHerdrAppHome()` en [src/core/paths.ts](src/core/paths.ts) y [README.md](README.md) para instalar y abrir el layout `bond` en la ruta real.
+
 ## v0.3.19 — 2026-12-02
 
 ### Correcciones
