@@ -32,6 +32,7 @@ import {
   defaultDataDir,
   defaultHerdrAppHome,
   defaultLauncherDataHome,
+  defaultLocalBinDir,
   windowsStartMenuShortcutPath,
 } from '../src/core/paths.ts';
 
@@ -526,8 +527,11 @@ function checkLauncher(dataDir: string, force: boolean, platform: NodeJS.Platfor
 /** herdr-app's absolute path on PATH, so the launcher works from a desktop session's PATH. */
 function herdrAppPath(platform: NodeJS.Platform = process.platform): string {
   const exe = platform === 'win32' ? 'herdr-app.exe' : 'herdr-app';
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    if (!path.isAbsolute(dir)) continue; // a relative entry would resolve against the session's cwd
+  const searchDirs = [
+    ...(process.env.PATH || '').split(path.delimiter).filter((dir) => path.isAbsolute(dir)),
+    defaultLocalBinDir({ platform }),
+  ];
+  for (const dir of searchDirs) {
     const candidate = path.join(dir, exe);
     try {
       fs.accessSync(candidate, platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK);

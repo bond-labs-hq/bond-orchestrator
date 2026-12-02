@@ -37,7 +37,7 @@ import {
   type ServiceAction,
   type ServiceDeps,
 } from './core/service.ts';
-import { defaultDataDir, defaultHerdrAppHome, defaultLauncherDataHome } from './core/paths.ts';
+import { defaultDataDir, defaultHerdrAppHome, defaultLauncherDataHome, defaultLocalBinDir } from './core/paths.ts';
 import { restrictPathSync } from './core/permissions.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -125,7 +125,10 @@ export async function openHerdrApp(opts: OpenOptions = {}): Promise<void> {
   if (opts.home) {
     env.HERDR_APP_HOME = opts.home;
   }
-  const herdrApp = opts.herdrAppBin || findExecutable('herdr-app');
+  const herdrApp =
+    opts.herdrAppBin ||
+    findExecutable('herdr-app') ||
+    findExecutable('herdr-app', defaultLocalBinDir());
   if (!herdrApp) {
     throw new Error('herdr-app not found on PATH');
   }

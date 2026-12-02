@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.19 — 2026-12-02
+
+### Correcciones
+
+- **Resolver `herdr-app` en `defaultLocalBinDir()` aunque no esté en `PATH`.** `openHerdrApp()` ([src/cli.ts](src/cli.ts)) y `herdrAppPath()` ([scripts/app-install.ts](scripts/app-install.ts)) buscan ahora en `%LOCALAPPDATA%\Programs\bond` (Windows) / `~/.local/bin` (POSIX) como fallback cuando `herdr-app` aún no figura en el `PATH` de la sesión actual.
+
 ## v0.3.18 — 2026-12-02
 
 ### Correcciones
