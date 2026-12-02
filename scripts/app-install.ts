@@ -433,7 +433,7 @@ export function launcherPaths(dataDir: string, platform: NodeJS.Platform = proce
   if (platform === 'win32') {
     return {
       desktop: windowsStartMenuShortcutPath({ env: { APPDATA: dataDir } }),
-      icon: path.join(dataDir, 'bond-app', 'bond-app.svg'),
+      icon: path.join(dataDir, 'bond-app', 'bond-app.ico'),
       script: path.join(dataDir, 'bond-app', 'bond-launch.cmd'),
     };
   }
@@ -605,12 +605,13 @@ function windowsLaunchScript(herdrApp: string, home: string | null): string {
   ].join('\r\n');
 }
 
-export function buildWindowsShortcutPs(lnkPath: string, targetPath: string): string {
+export function buildWindowsShortcutPs(lnkPath: string, targetPath: string, iconPath?: string): string {
   return [
     '$ws = New-Object -ComObject WScript.Shell',
     `$s = $ws.CreateShortcut(${psQuote(lnkPath)})`,
     `$s.TargetPath = ${psQuote(targetPath)}`,
     `$s.WorkingDirectory = ${psQuote(path.dirname(targetPath))}`,
+    ...(iconPath ? [`$s.IconLocation = ${psQuote(`${iconPath},0`)}`] : []),
     '$s.WindowStyle = 7',
     "$s.Description = 'bond-app: tickets en hub-contenedores con agentes de código (herdr-app, layout bond)'",
     '$s.Save()',
@@ -621,11 +622,11 @@ function writeLauncher(opts: InstallOptions): LauncherPaths {
   const platform = opts.platform ?? process.platform;
   const p = launcherPaths(opts.dataHome, platform);
   for (const f of [p.desktop, p.icon, p.script]) fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.copyFileSync(path.join(appDir, 'brand', 'bond-app.svg'), p.icon);
+  fs.copyFileSync(path.join(appDir, 'brand', platform === 'win32' ? 'bond-app.ico' : 'bond-app.svg'), p.icon);
   const herdrBin = herdrAppPath(platform);
   if (platform === 'win32') {
     fs.writeFileSync(p.script, windowsLaunchScript(herdrBin, opts.customHome ? opts.home : null), 'utf8');
-    const psScript = buildWindowsShortcutPs(p.desktop, p.script);
+    const psScript = buildWindowsShortcutPs(p.desktop, p.script, p.icon);
     const run = opts.runCommand ?? ((cmd: string, args: string[]) => execFileSync(cmd, args, { stdio: 'pipe', timeout: 15_000 }));
     run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript]);
   } else {

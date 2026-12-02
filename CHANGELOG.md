@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.18 — 2026-12-02
+
+### Correcciones
+
+- **Icono de `bond` en el lanzador de Windows (`bond.lnk`).** Añadido [app/brand/bond-app.ico](app/brand/bond-app.ico) (16/32/48/256 px) y configurado `$s.IconLocation` en [scripts/app-install.ts](scripts/app-install.ts) para que el acceso directo del menú Inicio en Windows muestre el icono de `bond` en lugar del icono genérico de `.cmd`.
+
 ## v0.3.17 — 2026-12-02
 
 ### Correcciones

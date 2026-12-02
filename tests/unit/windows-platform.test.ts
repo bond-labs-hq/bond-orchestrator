@@ -303,18 +303,24 @@ describe('P5 Windows platform support', () => {
 
       const expected = launcherPaths(appData, 'win32');
       assert.strictEqual(expected.desktop, path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'bond.lnk'));
+      assert.strictEqual(expected.icon, path.join(appData, 'bond-app', 'bond-app.ico'));
       assert.ok(res.launcher);
       assert.strictEqual(res.launcher!.desktop, expected.desktop);
       assert.ok(fs.existsSync(expected.desktop));
+      assert.ok(fs.existsSync(expected.icon));
       assert.ok(fs.existsSync(expected.script));
       assert.ok(fs.readFileSync(expected.script, 'utf8').includes(`set "HERDR_APP_HOME=${home}"`));
       assert.strictEqual(psCalls.length, 1);
       assert.strictEqual(psCalls[0].cmd, 'powershell');
       assert.ok(psCalls[0].args.join(' ').includes('WScript.Shell'));
       assert.ok(psCalls[0].args.join(' ').includes('bond.lnk'));
+      assert.ok(psCalls[0].args.join(' ').includes('IconLocation'));
+      assert.ok(psCalls[0].args.join(' ').includes('bond-app.ico,0'));
 
-      const ps = buildWindowsShortcutPs(expected.desktop, expected.script);
+      const ps = buildWindowsShortcutPs(expected.desktop, expected.script, expected.icon);
       assert.ok(ps.includes('CreateShortcut'));
+      assert.ok(ps.includes('$s.IconLocation'));
+      assert.ok(ps.includes('bond-app.ico,0'));
 
       const removed = removeLauncher(appData, { platform: 'win32' });
       assert.ok(removed.removed.includes(expected.desktop));
