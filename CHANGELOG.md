@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.21 — 2026-12-02
+
+### Correcciones
+
+- **Reintentos en descargas del build de la imagen runner (#12).** `fetch_verified()` en [runner/setup.sh](runner/setup.sh) añade `--retry 4 --retry-delay 2 --retry-all-errors` a `curl` para absorber errores transitorios del CDN de GitHub (p. ej. HTTP `618`) al construir `bond-app-runner:p5`.
+
 ## v0.3.20 — 2026-12-02
 
 ### Correcciones

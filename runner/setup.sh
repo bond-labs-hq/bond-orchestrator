@@ -507,7 +507,7 @@ arch_pick() { if [ "$IMAGE_ARCH" = arm64 ]; then printf '%s' "$2"; else printf '
 # Descarga $1 en $2 y comprueba su sha256 ($3); nunca deja un fichero sin verificar.
 fetch_verified() {
   local url="$1" dest="$2" sum="$3"
-  curl -fsSL -o "$dest" "$url" || die "no se pudo descargar $url"
+  curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors -o "$dest" "$url" || die "no se pudo descargar $url"
   echo "$sum  $dest" | sha256sum -c - >/dev/null 2>&1 || { rm -f "$dest"; die "sha256 no coincide: $url"; }
 }
 
