@@ -35,7 +35,7 @@ export const TOOL_CATALOG: readonly ToolGroup[] = [
   { id: 'go', label: 'Go', description: 'toolchain de Go fijado', default: false, size_mb: 250 },
   { id: 'rust', label: 'Rust', description: 'rustup + toolchain estable (perfil mínimo)', default: false, size_mb: 600 },
   { id: 'java', label: 'Java', description: 'Temurin 21 y Maven', default: false, size_mb: 400 },
-  { id: 'dotnet', label: '.NET', description: 'SDK 8', default: false, size_mb: 750 },
+  { id: 'dotnet', label: '.NET', description: 'SDK 10', default: false, size_mb: 750 },
   { id: 'js', label: 'JS extra', description: 'pnpm y yarn (corepack) y bun', default: false, size_mb: 100 },
   { id: 'db', label: 'Clientes de bases de datos', description: 'postgresql-client y redis-tools', default: false, size_mb: 30 },
   { id: 'cloud', label: 'Cloud', description: 'azure-cli, kubectl y terraform', default: false, size_mb: 1200 },

@@ -81,21 +81,25 @@ export default class BondBoard extends View {
       } catch {}
     }
     if (this.view === "launch") {
-      // D20: the clone uses the GitHub credential stored in Ajustes (the user's gh
-      // session); the dialog never asks for a token. Without one, it says so.
+      // D20 / azure-jira P1: the clone uses the credential of the ticket's host(s) stored in
+      // Ajustes (GitHub gh session and/or Azure DevOps PAT); the dialog never asks for a token.
       this.github = null;
+      this.azureDevops = null;
       this.agentCooldown = null;
       cx.spawn(async (cx) => {
         try {
-          const [gh, creds] = await Promise.all([
+          const [gh, az, creds] = await Promise.all([
             api("/settings/github"),
+            api("/settings/azure-devops").catch(() => ({ configured: false })),
             api("/settings/credentials").catch(() => []),
           ]);
           this.github = gh ?? { configured: false };
+          this.azureDevops = az ?? { configured: false };
           const match = Array.isArray(creds) ? creds.find((c) => c.agent === p.ticket?.agent) : null;
           this.agentCooldown = match?.cooldown ?? null;
         } catch (e) {
           this.github = { configured: false };
+          this.azureDevops = { configured: false };
           this.error = String(e?.message ?? e);
         }
         cx.notify();
@@ -2561,12 +2565,27 @@ export default class BondBoard extends View {
     if (this.view === "launch") {
       const ticket = p.ticket ?? {};
       const gh = this.github;
-      const ready = Boolean(gh?.configured);
-      const ghLine = gh === null
-        ? div().text_size(11.5).text_color(t.dim).child("Comprobando la credencial de GitHub…")
-        : ready
-          ? div().text_size(11.5).text_color(t.dim).child(`El clon usa la sesión de GitHub${gh.login ? ` de ${gh.login}` : ""} guardada en Ajustes; llega al contenedor por stdin.`)
-          : div().text_size(12).text_color(t.blocked).child("No hay credencial de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y vuelve a lanzar.");
+      const az = this.azureDevops;
+      const isAzureUrl = (u) => /^https:\/\/(?:[^@]+@)?(?:dev\.azure\.com|[^/]+\.visualstudio\.com)\//i.test(String(u ?? ""));
+      const urls = [ticket.repo_url, ticket.hub_url, ...(ticket.hub_repos ?? []).map((r) => r?.url)].filter(Boolean);
+      const needsGithub = urls.length === 0 || urls.some((u) => !isAzureUrl(u));
+      const needsAzure = urls.some((u) => isAzureUrl(u));
+      const loading = (needsGithub && gh === null) || (needsAzure && az === null);
+      const ghOk = !needsGithub || Boolean(gh?.configured);
+      const azOk = !needsAzure || Boolean(az?.configured);
+      const ready = !loading && ghOk && azOk;
+      const credNote = () => {
+        if (needsGithub && needsAzure) return "El clon usa las credenciales de GitHub y Azure DevOps guardadas en Ajustes; llegan al contenedor por stdin.";
+        if (needsAzure) return `El clon usa la credencial de Azure DevOps${az?.org_url ? ` (${az.org_url})` : ""} guardada en Ajustes; llega al contenedor por stdin.`;
+        return `El clon usa la sesión de GitHub${gh?.login ? ` de ${gh.login}` : ""} guardada en Ajustes; llega al contenedor por stdin.`;
+      };
+      const ghLine = loading
+        ? div().text_size(11.5).text_color(t.dim).child("Comprobando credenciales…")
+        : !ghOk
+          ? div().text_size(12).text_color(t.blocked).child("No hay credencial de GitHub: conéctala en Ajustes («Usar mi sesión de gh») y vuelve a lanzar.")
+          : !azOk
+            ? div().text_size(12).text_color(t.blocked).child("No hay credencial de Azure DevOps: añádela en Ajustes → Azure DevOps y vuelve a lanzar.")
+            : div().text_size(11.5).text_color(t.dim).child(credNote());
       const destLines = (p.destinations?.length || 0) > 0 ? [
         div().text_size(11.5).text_color(t.dim).child("Destinos de push (hub.toml):"),
         ...p.destinations.map((d) =>

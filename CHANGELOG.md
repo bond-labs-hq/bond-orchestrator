@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.28 — 2026-12-03
+
+### Cambios
+
+- **SDK de .NET 10 en el runner.** `install_tool_dotnet()` en [runner/setup.sh](runner/setup.sh) instala `dotnet-sdk-10.0` (actualizada también su descripción en [src/runner/tool-catalog.ts](src/runner/tool-catalog.ts)).
+
+### Correcciones
+
+- **Lanzar tickets de Azure Repos sin credencial de GitHub.** El diálogo de lanzamiento en [app/mods/bond-board/main.js](app/mods/bond-board/main.js) ahora comprueba las credenciales según los hosts reales del ticket (`github.com` y/o `dev.azure.com` / `*.visualstudio.com`) en lugar de exigir siempre GitHub.
+
 ## v0.3.27 — 2026-12-03
 
 ### Novedades

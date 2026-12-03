@@ -592,7 +592,7 @@ install_tool_dotnet() {
   # shellcheck disable=SC1091
   . /etc/os-release
   echo "deb [arch=${IMAGE_ARCH} signed-by=$keyring] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/microsoft-prod.list
-  apt-get update -qq && apt-get install -y -qq --no-install-recommends dotnet-sdk-8.0 >/dev/null
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends dotnet-sdk-10.0 >/dev/null
 }
 
 # Docker en el run (plan bond-app-ajustes-imagen P4): el motor y sus plugins del repo apt
