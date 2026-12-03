@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.26 — 2026-12-03
+
+### Correcciones
+
+- **Importar `window as win` en `app/mods/*/api.js`.** `bondAppCommand()` comprobaba `win()?.platform === "windows"` sin haber importado `window as win` desde `"herdr"`, por lo que en Windows seguía cayendo en `sh -c` al pulsar *actualizar* o *diagnóstico* desde la app.
+
 ## v0.3.25 — 2026-12-03
 
 ### Novedades

@@ -34,5 +34,14 @@ describe('update notice and bond-app commands from the app', () => {
     assert.strictEqual(issue.at(-1), '--issue');
     assert.deepStrictEqual(issue.slice(-3, -1), ['--data-dir', '/d'], 'the orchestrator’s data dir');
     assert.ok(!api.diagnoseCommand(false).includes('--issue'));
+
+    // On Windows (win().platform === "windows"), bondAppCommand uses PowerShell instead of sh -c.
+    const winSrc = fs.readFileSync(path.join(mods, 'bond-settings', 'api.js'), 'utf8')
+      .replace(/^import \{[^}]*\} from "herdr";$/m, 'const readTextFile = () => ""; const home = () => "C:\\\\Users\\\\a"; const hc = () => null; const win = () => ({ platform: "windows" });')
+      .replace(/^import \{ CONFIG \} from "\.\/config\.js";$/m, 'const CONFIG = { api: "http://127.0.0.1:3000/api/v1", start: ["C:\\\\node.exe", "C:\\\\bond-app.js", "start"] };');
+    const winApi: any = await import(`data:text/javascript;base64,${Buffer.from(winSrc).toString('base64')}`);
+    const winUp = winApi.updateCommand();
+    assert.deepStrictEqual(winUp.slice(0, 4), ['powershell', '-NoProfile', '-NoExit', '-Command']);
+    assert.match(winUp[4], /'update'/);
   });
 });

@@ -1,7 +1,7 @@
 // bond-app API client for the bond-* mods (same file in each mod: mods cannot import
 // from another mod's folder). It reads the D13 token from its file, never stores it on
 // disk, and calls the orchestrator's local API with `Authorization: Bearer`.
-import { readTextFile, home, hc } from "herdr";
+import { readTextFile, home, hc, window as win } from "herdr";
 import { CONFIG } from "./config.js";
 
 let token = null;
