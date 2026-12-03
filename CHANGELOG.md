@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.27 — 2026-12-03
+
+### Novedades
+
+- **Limpieza de recursos huérfanos (`Ajustes → Avanzado` y `bond-app clean`).** Añadidos `GET/POST /api/v1/cleanup`, el bloque **Limpieza** en [app/mods/bond-settings/main.js](app/mods/bond-settings/main.js) y el subcomando `bond-app clean` (`--dry-run`, `--images`, `--all-instances`, `--json`) en [src/cli.ts](src/cli.ts) para detectar y eliminar contenedores, volúmenes colgantes (`bond-ws-run-*`), redes, máquinas `hc`, capturas antiguas e imágenes `<none>` de runs ya cerrados sin tocar runs activos.
+
+### Correcciones
+
+- **Navegador del host (Playwright MCP) en Windows (#15).** `ensureFfmpeg()` y `startRunMcp()` en [src/core/host-browser.ts](src/core/host-browser.ts) pasan `shell: process.platform === 'win32'` (entrecomillando argumentos con espacios) al lanzar `npx.cmd` para evitar el error `spawn EINVAL` en Node 22 sobre Windows.
+
 ## v0.3.26 — 2026-12-03
 
 ### Correcciones

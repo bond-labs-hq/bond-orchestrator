@@ -417,9 +417,10 @@ export class DockerClient {
     }
   }
 
-  async listManagedVolumes(instanceId?: string): Promise<Array<{ name: string; runId?: string; instanceId?: string }>> {
+  async listManagedVolumes(instanceId?: string, danglingOnly = false): Promise<Array<{ name: string; runId?: string; instanceId?: string }>> {
     const args = ['volume', 'ls', '--filter', 'label=bond-app=true'];
     if (instanceId) args.push('--filter', `label=bond-app-instance=${instanceId}`);
+    if (danglingOnly) args.push('--filter', 'dangling=true');
     args.push('--format', '{{.Name}}\t{{.Labels}}');
     const { stdout } = await execFileAsync('docker', args);
     return stdout.trim().split('\n').filter(Boolean).map((line) => {
@@ -433,6 +434,19 @@ export class DockerClient {
       }
       return { name, runId, instanceId: instId };
     });
+  }
+
+  async listDanglingImages(): Promise<string[]> {
+    const { stdout } = await execFileAsync('docker', ['image', 'ls', '--filter', 'dangling=true', '-q']);
+    return stdout.trim().split('\n').filter(Boolean);
+  }
+
+  async pruneDanglingImages(): Promise<number> {
+    const before = await this.listDanglingImages();
+    if (before.length === 0) return 0;
+    await execFileAsync('docker', ['image', 'prune', '-f']);
+    const after = await this.listDanglingImages();
+    return Math.max(0, before.length - after.length);
   }
 
   async stopContainer(containerName: string): Promise<void> {

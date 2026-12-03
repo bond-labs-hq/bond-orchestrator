@@ -1556,6 +1556,20 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      // «Limpieza» (Ajustes → Avanzado): inspect and remove orphaned bond-app resources.
+      if (pathname === '/api/v1/cleanup' && method === 'GET') {
+        const allInstances = parsedUrl.searchParams.get('all_instances') === '1' || parsedUrl.searchParams.get('all_instances') === 'true';
+        sendJson(200, await orchestrator.inspectCleanup({ allInstances }));
+        return;
+      }
+      if (pathname === '/api/v1/cleanup' && method === 'POST') {
+        const body = await readJson(4 * 1024);
+        const includeDanglingImages = Boolean(body?.include_dangling_images);
+        const allInstances = Boolean(body?.all_instances);
+        sendJson(200, await orchestrator.runCleanup({ includeDanglingImages, allInstances }));
+        return;
+      }
+
       // «Navegador del host» (Ajustes): estado, y abrir su Chrome para iniciar sesión.
       if (pathname === '/api/v1/host-browser' && method === 'GET') {
         sendJson(200, orchestrator.hostBrowser.status());

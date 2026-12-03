@@ -46,6 +46,7 @@ import { UpdateChecker } from './updates.ts';
 import { BOND_CONFIG_PREFIX, HubCreator, HubCreateError, type HubCreateInput, type HubJob } from './hub-create.ts';
 import { HEADROOM_PROXY_SCRIPT, planHeadroomForPi } from './headroom.ts';
 import { HOST_BROWSER_LOGIN_RULE, HOST_BROWSER_MCP_COMMAND, HOST_BROWSER_MCP_NAME, HostBrowser } from './host-browser.ts';
+import { inspectCleanup, runCleanup, type CleanupReport, type CleanupResult } from './cleanup.ts';
 import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
@@ -6434,6 +6435,39 @@ export class Orchestrator {
     } catch {
       return undefined;
     }
+  }
+
+  private protectedRunIds(): Set<string> {
+    return new Set<string>([
+      ...this.runRepo.listActive().map((r) => r.id),
+      ...this.startingRuns,
+      ...this.inFlightTerminations,
+      ...this.upgrading,
+    ]);
+  }
+
+  /** Inspect orphaned bond-app resources (containers, dangling volumes, networks, captures, dangling images). */
+  async inspectCleanup(opts?: { allInstances?: boolean }): Promise<CleanupReport> {
+    return inspectCleanup({
+      dockerClient: this.dockerClient,
+      dataDir: this.config.dataDir,
+      instanceId: this.config.instanceId,
+      protectedRunIds: this.protectedRunIds(),
+      allInstances: opts?.allInstances,
+    });
+  }
+
+  /** Remove orphaned bond-app resources (and optionally dangling Docker images), never touching active runs. */
+  async runCleanup(opts?: { includeDanglingImages?: boolean; allInstances?: boolean }): Promise<CleanupResult> {
+    return runCleanup({
+      dockerClient: this.dockerClient,
+      dataDir: this.config.dataDir,
+      instanceId: this.config.instanceId,
+      protectedRunIds: this.protectedRunIds(),
+      allInstances: opts?.allInstances,
+      includeDanglingImages: opts?.includeDanglingImages,
+      sweepMachines: () => this.sweepOrphanMachines(),
+    });
   }
 
   /** W-P1: persists the wizard's selection; only the given fields change (validated by the API). */

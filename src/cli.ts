@@ -19,6 +19,8 @@ import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
 import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
 import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
 import { collectDiagnosis, ISSUE_REPO } from './core/diagnose.ts';
+import { inspectCleanup, runCleanup, type CleanupReport, type CleanupResult } from './core/cleanup.ts';
+import { DockerClient } from './runner/docker-client.ts';
 import {
   maybeHandleFirstRun,
   runSetup,
@@ -712,6 +714,121 @@ drag the zip into the issue.`);
   return 0;
 }
 
+export async function handleClean(args: string[]): Promise<number> {
+  let dryRun = false;
+  let includeDanglingImages = false;
+  let allInstances = false;
+  let json = false;
+  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let host = process.env.BOND_APP_HOST || '127.0.0.1';
+  let dataDir = process.env.BOND_APP_DATA_DIR ? path.resolve(process.env.BOND_APP_DATA_DIR) : defaultDataDir();
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const value = () => {
+      const v = args[++i];
+      if (!v || v.startsWith('--')) throw new Error(`${arg} requires a value`);
+      return v;
+    };
+    if (arg === '--dry-run' || arg === '-n') dryRun = true;
+    else if (arg === '--images') includeDanglingImages = true;
+    else if (arg === '--all-instances') allInstances = true;
+    else if (arg === '--json') json = true;
+    else if (arg === '--port') port = parseInt(value(), 10);
+    else if (arg === '--host') host = value();
+    else if (arg === '--data-dir') dataDir = path.resolve(value());
+    else if (arg === '-h' || arg === '--help') {
+      printCleanHelp();
+      return 0;
+    } else {
+      throw new Error(`unknown option '${arg}' for clean`);
+    }
+  }
+
+  let token: string | null = null;
+  try {
+    token = fs.readFileSync(path.join(dataDir, 'api.token'), 'utf8').trim() || null;
+  } catch {
+    token = null;
+  }
+
+  let report: CleanupReport | null = null;
+  let result: CleanupResult | null = null;
+  let viaOrchestrator = false;
+
+  if (token) {
+    try {
+      const url = dryRun
+        ? `http://${host}:${port}/api/v1/cleanup?all_instances=${allInstances ? '1' : '0'}`
+        : `http://${host}:${port}/api/v1/cleanup`;
+      const res = await fetch(url, {
+        method: dryRun ? 'GET' : 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: dryRun ? undefined : JSON.stringify({ include_dangling_images: includeDanglingImages, all_instances: allInstances }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (dryRun) report = data as CleanupReport;
+        else result = data as CleanupResult;
+        viaOrchestrator = true;
+      }
+    } catch {
+      // Orchestrator not reachable; fall back to standalone Docker/dataDir cleanup.
+    }
+  }
+
+  if (!viaOrchestrator) {
+    const dockerClient = new DockerClient();
+    const ctx = {
+      dockerClient,
+      dataDir,
+      protectedRunIds: new Set<string>(),
+      allInstances,
+    };
+    if (dryRun) {
+      report = await inspectCleanup(ctx);
+    } else {
+      result = await runCleanup({ ...ctx, includeDanglingImages });
+    }
+  }
+
+  if (json) {
+    console.log(JSON.stringify(dryRun ? report : result, null, 2));
+    return result && result.errors.length > 0 ? 1 : 0;
+  }
+
+  if (dryRun && report) {
+    console.log('bond-app clean (dry-run)');
+    console.log(`  contenedores huérfanos: ${report.containers.length}`);
+    console.log(`  volúmenes huérfanos:    ${report.volumes.length}`);
+    console.log(`  redes huérfanas:        ${report.networks.length}`);
+    console.log(`  capturas de runs:       ${report.captures.length}`);
+    console.log(`  imágenes <none>:        ${report.dangling_images}`);
+    return 0;
+  }
+
+  if (result) {
+    const r = result.removed;
+    console.log('bond-app clean');
+    console.log(`  contenedores eliminados: ${r.containers}`);
+    console.log(`  volúmenes eliminados:    ${r.volumes}`);
+    console.log(`  redes eliminadas:        ${r.networks}`);
+    console.log(`  máquinas hc eliminadas:  ${r.machines}`);
+    console.log(`  capturas eliminadas:     ${r.captures}`);
+    if (includeDanglingImages) {
+      console.log(`  imágenes <none> pruned:  ${r.dangling_images}`);
+    }
+    if (result.errors.length > 0) {
+      for (const e of result.errors) console.error(`  error: ${e}`);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<number> {
   let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
@@ -1022,6 +1139,7 @@ Commands:
   open      Open herdr-app and switch to the bond layout
   status    Check the status of the orchestrator and herdr-app integration
   doctor    Diagnose requirements, binaries, mods, data dir, orchestrator and image
+  clean     Remove orphaned bond-app containers, volumes, networks and captures
   diagnose  Zip logs and diagnostics (no secrets) to report a problem; --issue opens a GitHub issue
 
 Options:
@@ -1086,6 +1204,23 @@ Options:
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
   --json             Output status in JSON format (always exits 0 if query succeeds)
+  -h, --help         Show this help
+`);
+}
+
+function printCleanHelp(): void {
+  console.log(`Usage: bond-app clean [options]
+
+Remove orphaned bond-app Docker containers, dangling volumes, networks and old captures.
+
+Options:
+  -n, --dry-run      Show what would be removed without deleting anything
+  --images           Also prune dangling (<none>) Docker images
+  --all-instances    Also clean resources from other bond-app instances
+  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
+  --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
+  --json             Output JSON
   -h, --help         Show this help
 `);
 }
@@ -1222,6 +1357,8 @@ export async function runCli(argv: string[], setupDeps?: SetupDeps): Promise<num
       return await handleStatus(rest);
     case 'doctor':
       return await handleDoctor(rest);
+    case 'clean':
+      return await handleClean(rest);
     case 'diagnose':
       return await handleDiagnose(rest);
     default:

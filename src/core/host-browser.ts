@@ -414,8 +414,12 @@ export class HostBrowser {
   private ensureFfmpeg(): void {
     if (this.ffmpegAsked) return;
     this.ffmpegAsked = true;
-    const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-    const child = spawn(npx, ['-y', HOST_BROWSER_MCP_PACKAGE, 'install-browser', 'ffmpeg'], { stdio: 'ignore' });
+    const isWin = process.platform === 'win32';
+    const npx = isWin ? 'npx.cmd' : 'npx';
+    const child = spawn(npx, ['-y', HOST_BROWSER_MCP_PACKAGE, 'install-browser', 'ffmpeg'], {
+      stdio: 'ignore',
+      shell: isWin,
+    });
     child.on('exit', (code) => {
       if (code) this.log(`ffmpeg for videos not installed (exit ${code}): browser_start_video will say so`);
     });
@@ -426,12 +430,22 @@ export class HostBrowser {
     this.ensureFfmpeg();
     const port = await freeLoopbackPort();
     const outputDir = this.prepareRunCaptures(runId);
-    const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+    const isWin = process.platform === 'win32';
+    const npx = isWin ? 'npx.cmd' : 'npx';
+    const rawArgs = mcpArgs(port, this.cdpPort, outputDir, this.mcpPort);
+    const args = isWin ? rawArgs.map((a) => (/\s/.test(a) ? `"${a}"` : a)) : rawArgs;
     // Its files (screenshots, traces) go to the run's folder, never to bond-app's cwd.
-    const child = spawn(npx, mcpArgs(port, this.cdpPort, outputDir, this.mcpPort), { cwd: outputDir, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(npx, args, {
+      cwd: outputDir,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      shell: isWin,
+    });
     let err = '';
     child.stderr?.on('data', (d) => {
       err = (err + String(d)).slice(-2000);
+    });
+    child.on('error', (e) => {
+      this.log(`playwright mcp of ${runId} failed to spawn: ${e.message}`);
     });
     child.on('exit', (code) => {
       if (this.mcps.get(runId)?.child === child) this.mcps.delete(runId);

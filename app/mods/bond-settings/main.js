@@ -310,6 +310,10 @@ export default class BondSettings extends View {
     this.doctorBusy = false;
     this.doctorError = null;
     this.doctorLoaded = false;
+    this.cleanup = null;
+    this.cleanupBusy = false;
+    this.cleanupMsg = null;
+    this.cleanupLoaded = false;
     // Every piece of progress lives in the orchestrator (selection, credentials, gh), so
     // Esc never loses anything: the dialog reopens showing the real state (D-W2).
     this.wizSelection = null; // the selection while its PUT /setup is in flight
@@ -342,6 +346,10 @@ export default class BondSettings extends View {
     if (!this.hbLoaded) {
       this.hbLoaded = true;
       this.loadHostBrowser(cx, false);
+    }
+    if (!this.cleanupLoaded) {
+      this.cleanupLoaded = true;
+      this.loadCleanup(cx);
     }
     if (!this.loopLoaded) {
       this.loopLoaded = true;
@@ -444,6 +452,78 @@ export default class BondSettings extends View {
       this.hbBusy = false;
       cx.notify();
     });
+  }
+
+  loadCleanup(cx) {
+    if (this.cleanupBusy) return;
+    this.cleanupBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.cleanup = (await api("/cleanup")) ?? null;
+      } catch (e) {
+        this.cleanupMsg = { text: String(e?.message ?? e), error: true };
+      } finally {
+        this.cleanupBusy = false;
+      }
+      cx.notify();
+    });
+  }
+
+  runCleanupNow(cx, includeDanglingImages) {
+    if (this.cleanupBusy) return;
+    this.cleanupBusy = true;
+    this.cleanupMsg = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api("/cleanup", {
+          method: "POST",
+          body: { include_dangling_images: Boolean(includeDanglingImages) },
+        });
+        const r = res?.removed ?? {};
+        const parts = [];
+        if (r.containers) parts.push(`${r.containers} contenedores`);
+        if (r.volumes) parts.push(`${r.volumes} volúmenes`);
+        if (r.networks) parts.push(`${r.networks} redes`);
+        if (r.machines) parts.push(`${r.machines} máquinas hc`);
+        if (r.captures) parts.push(`${r.captures} capturas`);
+        if (r.dangling_images) parts.push(`${r.dangling_images} imágenes`);
+        const errSuffix = res?.errors?.length ? ` (${res.errors.length} errores)` : "";
+        this.cleanupMsg = {
+          text: (parts.length ? `Eliminado: ${parts.join(", ")}` : "Nada que limpiar.") + errSuffix,
+          error: Boolean(res?.errors?.length),
+        };
+        this.cleanup = (await api("/cleanup")) ?? null;
+      } catch (e) {
+        this.cleanupMsg = { text: String(e?.message ?? e), error: true };
+      } finally {
+        this.cleanupBusy = false;
+      }
+      cx.notify();
+    });
+  }
+
+  cleanupBlock() {
+    const t = theme();
+    const c = this.cleanup;
+    const totalOrphans = c
+      ? (c.containers?.length ?? 0) + (c.volumes?.length ?? 0) + (c.networks?.length ?? 0) + (c.captures?.length ?? 0)
+      : 0;
+    const summary = !c
+      ? (this.cleanupBusy ? "Comprobando…" : "—")
+      : totalOrphans === 0 && (c.dangling_images ?? 0) === 0
+        ? "Sin recursos huérfanos."
+        : `${c.containers?.length ?? 0} contenedores · ${c.volumes?.length ?? 0} volúmenes · ${c.networks?.length ?? 0} redes · ${c.captures?.length ?? 0} capturas · ${c.dangling_images ?? 0} imágenes <none>`;
+    return v_flex().id("cleanup-block").gap(8)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(UI.text.body).font_semibold().text_color(t.foreground).child("Limpieza"))
+        .child(this.button("cleanup-refresh", this.cleanupBusy ? "Comprobando…" : "Comprobar", false, (cx) => this.loadCleanup(cx)))
+        .child(this.button("cleanup-run", "Limpiar huérfanos", false, (cx) => this.runCleanupNow(cx, false)))
+        .when(Boolean(c?.dangling_images), (el) => el.child(this.button("cleanup-run-images", "Limpiar + imágenes <none>", false, (cx) => this.runCleanupNow(cx, true)))))
+      .child(div().id("cleanup-summary").text_size(UI.text.small).text_color(t.muted).child(summary))
+      .when(Boolean(this.cleanupMsg), (el) => el.child(div().id("cleanup-msg").text_size(UI.text.small).text_color(this.cleanupMsg?.error ? t.blocked : t.dim).child(this.cleanupMsg?.text ?? "")))
+      .child(this.note("Elimina contenedores, volúmenes colgantes, redes y capturas de runs antiguos de bond-app sin tocar ningún run activo. También disponible desde CLI con bond-app clean."));
   }
 
   hostBrowserBlock() {
@@ -1509,6 +1589,7 @@ export default class BondSettings extends View {
       .child(this.loopBlock())
       .child(this.favoritesBlock())
       .child(this.hostBrowserBlock())
+      .child(this.cleanupBlock())
       .child(h_flex().child(this.button("wiz-reopen", "Abrir el asistente", false, (cx) => {
         this.view = "wizard";
         this.step = 1;
