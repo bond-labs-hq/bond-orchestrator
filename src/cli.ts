@@ -346,7 +346,7 @@ export async function handleStart(
     warnFirstRunIfNeeded({ dataDir: overrides.dataDir, deps: setupDeps });
   }
 
-  const startPort = overrides.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const startPort = overrides.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
   const startHost = overrides.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
   const startDataDir =
     overrides.dataDir ?? process.env.BOND_APP_DATA_DIR ?? defaultDataDir();
@@ -531,7 +531,7 @@ export async function handleOpen(args: string[]): Promise<number> {
 }
 
 export async function handleStatus(args: string[]): Promise<number> {
-  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let port = parseInt(process.env.BOND_APP_PORT || '6969', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let dataDir = defaultDataDir();
   let home = defaultHerdrAppHome();
@@ -617,7 +617,7 @@ export function revealIssueAndZipCommands(
 export async function handleDiagnose(args: string[]): Promise<number> {
   let dataDir = defaultDataDir();
   let home = defaultHerdrAppHome();
-  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let port = parseInt(process.env.BOND_APP_PORT || '6969', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let out: string | null = null;
   let issue = false;
@@ -719,7 +719,7 @@ export async function handleClean(args: string[]): Promise<number> {
   let includeDanglingImages = false;
   let allInstances = false;
   let json = false;
-  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let port = parseInt(process.env.BOND_APP_PORT || '6969', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let dataDir = process.env.BOND_APP_DATA_DIR ? path.resolve(process.env.BOND_APP_DATA_DIR) : defaultDataDir();
 
@@ -830,7 +830,7 @@ export async function handleClean(args: string[]): Promise<number> {
 }
 
 export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<number> {
-  let port = parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  let port = parseInt(process.env.BOND_APP_PORT || '6969', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let dataDir = defaultDataDir();
   let home = defaultHerdrAppHome();
@@ -1154,7 +1154,7 @@ function printStartHelp(): void {
 Run the local orchestrator in the foreground.
 
 Options:
-  --port <port>      HTTP port to listen on (default: 3000 or $BOND_APP_PORT)
+  --port <port>      HTTP port to listen on (default: 6969 or $BOND_APP_PORT)
   --host <host>      Loopback interface to bind to (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory for database and token (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --as-service       Started by the user service itself (its unit, plist or task passes it)
@@ -1169,7 +1169,7 @@ Install bond layout, mods and themes into herdr-app.
 
 Options:
   --home <dir>          Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
-  --api <url>           Orchestrator API URL (default: http://127.0.0.1:3000/api/v1)
+  --api <url>           Orchestrator API URL (default: http://127.0.0.1:6969/api/v1)
   --token-file <path>   Path to the 0600 token file (default: <data-dir>/token)
   --check               Run herdr-app check on each installed mod
   --skip-version-check  Skip herdr-app and hc minimum version verification
@@ -1199,7 +1199,7 @@ Check the status of the orchestrator and herdr-app integration.
 Exits 0 if running (or if --json is used), 1 if stopped or on error.
 
 Options:
-  --port <port>      Orchestrator port to query (default: 3000 or $BOND_APP_PORT)
+  --port <port>      Orchestrator port to query (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host to query (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
@@ -1217,7 +1217,7 @@ Options:
   -n, --dry-run      Show what would be removed without deleting anything
   --images           Also prune dangling (<none>) Docker images
   --all-instances    Also clean resources from other bond-app instances
-  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --json             Output JSON
@@ -1232,7 +1232,7 @@ Diagnose environment requirements without modifying anything.
 Exits 0 if no essential check fails, 1 otherwise.
 
 Options:
-  --port <port>      Orchestrator port to query (default: 3000 or $BOND_APP_PORT)
+  --port <port>      Orchestrator port to query (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host to query (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
@@ -1254,7 +1254,7 @@ Options:
   --no-launcher      Skip installing the desktop launcher
   --no-service       Skip installing the orchestrator user service (run manually with bond-app start)
   --dry-run          Show what would be done without modifying anything
-  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
@@ -1271,7 +1271,7 @@ restart the user service if installed, and warn if the runner image recipe is ou
 
 Options:
   --dry-run          Show what would be done without modifying anything
-  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
@@ -1290,7 +1290,7 @@ Options:
   --purge            Also remove ~/.bond-app (database, token and credentials)
   --yes, -y          Confirm --purge without prompting
   --dry-run          Show what would be done without modifying anything
-  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
@@ -1312,7 +1312,7 @@ Actions:
   uninstall   Stop, disable and remove the unit/plist file
 
 Options:
-  --port <port>      Orchestrator port (default: 3000 or $BOND_APP_PORT)
+  --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Loopback host to bind to (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --image <name>     Runner image name to store in service environment ($RUNNER_IMAGE)

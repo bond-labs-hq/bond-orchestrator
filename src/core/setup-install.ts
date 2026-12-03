@@ -645,7 +645,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const installAppFn = deps.installApp ?? install;
   const nowFn = deps.now ?? (() => new Date());
   const dryRun = Boolean(options.dryRun);
-  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
   const bondAppVersion = deps.bondAppVersion ?? readPackageVersion();
 
@@ -1127,7 +1127,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
   const installAppFn = deps.installApp ?? install;
   const restartSvcFn = deps.restartService ?? restartService;
   const dryRun = Boolean(options.dryRun);
-  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
 
   const steps: SetupStepResult[] = [];
@@ -1329,7 +1329,7 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
   const removeLauncherFn = deps.removeLauncher ?? removeLauncher;
   const uninstallSvcFn = deps.uninstallService ?? uninstallService;
   const dryRun = Boolean(options.dryRun);
-  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
 
   const steps: SetupStepResult[] = [];

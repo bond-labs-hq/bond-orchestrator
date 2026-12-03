@@ -84,7 +84,7 @@ export function parseInstallArgs(argv: string[]): InstallOptions {
     if (!v || v.startsWith('--')) throw new Error(`${name} needs a value`);
     return v;
   };
-  const port = process.env.BOND_APP_PORT || '3000';
+  const port = process.env.BOND_APP_PORT || '6969';
   const homeArg = get('--home') || process.env.HERDR_APP_HOME || null;
   const dataDir = process.env.BOND_APP_DATA_DIR ? defaultDataDir() : null;
   return {

@@ -127,7 +127,7 @@ function resolveServiceContext(options: ServiceOptions = {}) {
       ? env.XDG_CONFIG_HOME
       : path.join(homeDir, '.config'));
 
-  const port = options.port ?? parseInt(env.BOND_APP_PORT || '3000', 10);
+  const port = options.port ?? parseInt(env.BOND_APP_PORT || '6969', 10);
   const host = options.host ?? env.BOND_APP_HOST ?? '127.0.0.1';
   const dataDir = path.resolve(options.dataDir ?? env.BOND_APP_DATA_DIR ?? path.join(homeDir, '.bond-app'));
   const runnerImage = options.runnerImage ?? (env.RUNNER_IMAGE || undefined);

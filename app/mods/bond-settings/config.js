@@ -2,7 +2,7 @@
 // app:install` rewrites this file in the installed copy; the token itself is never
 // written here: the mods read it from its 0600 file when they need it.
 export const CONFIG = {
-  api: "http://127.0.0.1:3000/api/v1",
+  api: "http://127.0.0.1:6969/api/v1",
   // null: ~/.bond-app/token (the orchestrator's default data dir)
   tokenFile: null,
   // Gasto/costes fuera por defecto (decisión 2026-11-19): el orquestador sigue

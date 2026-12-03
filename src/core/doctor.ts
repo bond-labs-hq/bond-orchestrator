@@ -223,7 +223,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const getFreeSpaceBytes = deps.getFreeSpaceBytes ?? defaultGetFreeSpaceBytes;
   const platform = normalizePlatform(deps.platform ?? process.platform);
 
-  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '3000', 10);
+  const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
   const rawPlatform = deps.platform ?? process.platform;
   const dataDir = options.dataDir ?? defaultDataDir({ platform: rawPlatform });

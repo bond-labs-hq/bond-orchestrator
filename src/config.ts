@@ -141,7 +141,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     crypto.createHash('sha256').update(resolvedDbPath).digest('hex').slice(0, 12);
 
   return {
-    port: parseInt(process.env.BOND_APP_PORT || '3000', 10),
+    port: parseInt(process.env.BOND_APP_PORT || '6969', 10),
     host,
     dataDir,
     dbPath,

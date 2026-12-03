@@ -1535,7 +1535,7 @@ describe('herdr-app mods and layout (P3 criterion 6)', () => {
 
   it('the mods read the token from its file and never carry one; only loopback API', () => {
     const cfg = fs.readFileSync(path.join(modsDir, 'bond-board', 'config.js'), 'utf8');
-    assert.match(cfg, /api: "http:\/\/127\.0\.0\.1:3000\/api\/v1"/);
+    assert.match(cfg, /api: "http:\/\/127\.0\.0\.1:6969\/api\/v1"/);
     assert.match(cfg, /tokenFile: null/);
     for (const m of ['bond-board', 'bond-settings', 'bond-status']) {
       for (const f of fs.readdirSync(path.join(modsDir, m)).filter((x) => x.endsWith('.js') && x !== 'gpui-kit.d.ts')) {

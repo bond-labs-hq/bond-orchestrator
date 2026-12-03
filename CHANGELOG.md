@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.29 — 2026-12-03
+
+### Cambios
+
+- **Puerto por defecto `6969`.** Cambiado el puerto por defecto de `bond-app` de `3000` a `6969` en configuración, CLI, servicio, instalador (`app:install`) y `config.js` de los mods para evitar colisiones con apps web locales en el `3000` (`BOND_APP_PORT` y `--port` siguen teniendo prioridad).
+
 ## v0.3.28 — 2026-12-03
 
 ### Cambios
