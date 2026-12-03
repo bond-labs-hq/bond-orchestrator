@@ -160,4 +160,21 @@ describe('an orchestrator started by hand logs to orchestrator.log too (issue #8
     assert.strictEqual(printed.length, 2, 'the terminal still shows it');
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it('revealIssueAndZipCommands opens browser and file manager per platform', async () => {
+    const { revealIssueAndZipCommands } = await import('../../src/cli.ts');
+    const url = 'https://github.com/jmanuelcorral/bond-app/issues/14';
+    assert.deepStrictEqual(revealIssueAndZipCommands(url, 'C:\\Users\\Admin\\.bond-app\\diagnostics\\d.zip', 'win32'), [
+      { cmd: 'cmd', args: ['/c', 'start', '', url] },
+      { cmd: 'explorer', args: ['/select,C:\\Users\\Admin\\.bond-app\\diagnostics\\d.zip'] },
+    ]);
+    assert.deepStrictEqual(revealIssueAndZipCommands(url, '/Users/a/.bond-app/diagnostics/d.zip', 'darwin'), [
+      { cmd: 'open', args: [url] },
+      { cmd: 'open', args: ['-R', '/Users/a/.bond-app/diagnostics/d.zip'] },
+    ]);
+    assert.deepStrictEqual(revealIssueAndZipCommands(url, '/home/a/.bond-app/diagnostics/d.zip', 'linux'), [
+      { cmd: 'xdg-open', args: [url] },
+      { cmd: 'xdg-open', args: ['/home/a/.bond-app/diagnostics'] },
+    ]);
+  });
 });

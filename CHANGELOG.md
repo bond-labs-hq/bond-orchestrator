@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.24 — 2026-12-03
+
+### Novedades
+
+- **`bond-app diagnose --issue` abre la issue y la carpeta del `.zip`.** Al crear una issue con `gh`, `revealIssueAndZipCommands()` en [src/cli.ts](src/cli.ts) abre la URL en el navegador y muestra el `.zip` ya seleccionado en el explorador (`explorer /select,<zip>` en Windows, `open -R` en macOS, `xdg-open` en Linux) para arrastrarlo directamente.
+
 ## v0.3.23 — 2026-12-03
 
 ### Correcciones

@@ -591,6 +591,27 @@ export async function handleStatus(args: string[]): Promise<number> {
  * `--issue` shows what it will send and, once confirmed, opens an issue in jmanuelcorral/bond-app
  * with gh; the zip is attached by the person (GitHub's API cannot attach files).
  */
+export function revealIssueAndZipCommands(
+  url: string,
+  zipPath: string,
+  platform: NodeJS.Platform = process.platform
+): Array<{ cmd: string; args: string[] }> {
+  const cmds: Array<{ cmd: string; args: string[] }> = [];
+  if (/^https?:\/\//i.test(url)) {
+    if (platform === 'win32') cmds.push({ cmd: 'cmd', args: ['/c', 'start', '', url] });
+    else if (platform === 'darwin') cmds.push({ cmd: 'open', args: [url] });
+    else cmds.push({ cmd: 'xdg-open', args: [url] });
+  }
+  if (platform === 'win32') {
+    cmds.push({ cmd: 'explorer', args: [`/select,${path.win32.resolve(zipPath)}`] });
+  } else if (platform === 'darwin') {
+    cmds.push({ cmd: 'open', args: ['-R', zipPath] });
+  } else {
+    cmds.push({ cmd: 'xdg-open', args: [path.dirname(zipPath)] });
+  }
+  return cmds;
+}
+
 export async function handleDiagnose(args: string[]): Promise<number> {
   let dataDir = defaultDataDir();
   let home = defaultHerdrAppHome();
@@ -679,6 +700,15 @@ drag the zip into the issue.`);
   }
   console.log(`\nIssue abierta: ${url}`);
   console.log(`Ahora arrastra el zip a un comentario de la issue (GitHub no deja adjuntarlo por API):\n  ${zipPath}`);
+  for (const { cmd, args: cmdArgs } of revealIssueAndZipCommands(url, zipPath)) {
+    try {
+      const child = spawn(cmd, cmdArgs, { detached: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+    } catch {
+      // best-effort: headless / no GUI
+    }
+  }
   return 0;
 }
 
