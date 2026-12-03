@@ -477,6 +477,7 @@ describe('P5 second half', () => {
       'write /home/runner/.pi/agent/models.json',
       // plan bond-app-azure-jira P0: the agent env arrives with the team, never before.
       'write /home/runner/.config/bond-app/agent-env.sh',
+      'write /home/runner/.config/bond-app/via.sh',
       // Git with the person's identity and credentials: also with the team, after the analysis.
       'git setup',
       'team',

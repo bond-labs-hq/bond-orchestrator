@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.23 — 2026-12-03
+
+### Correcciones
+
+- **Arranque de runs en Windows (`hc machine add --via`).** `viaCommandFor()` en [src/runner/hc-client.ts](src/runner/hc-client.ts) invoca ahora `/home/runner/.config/bond-app/via.sh` (inyectado con permisos `0755` por `prepareAgentEnv()` en [src/core/orchestrator.ts](src/core/orchestrator.ts)), eliminando las comillas simples y espacios del `--via` que `CreateProcess` en Windows dividía provocando `Syntax error: Unterminated quoted string` al conectar `hc`.
+
 ## v0.3.22 — 2026-12-03
 
 ### Correcciones

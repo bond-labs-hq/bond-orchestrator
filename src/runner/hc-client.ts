@@ -50,19 +50,21 @@ export function machineNameForRun(runId: string): string {
  * bond-app-azure-jira P0). Written by the orchestrator before the machine is added.
  */
 export const AGENT_ENV_SCRIPT = '/home/runner/.config/bond-app/agent-env.sh';
+/** Executable wrapper inside the container so `--via` needs no quotes or spaces (Windows-safe). */
+export const AGENT_VIA_SCRIPT = '/home/runner/.config/bond-app/via.sh';
 
 /**
  * The `--via` command that reaches a container as `runner`, like the hub spike (D19). It
- * loads AGENT_ENV_SCRIPT first (when present) and then runs what hc sends ($1): the hc core
- * it starts, and so every terminal of the run (the agent, its delegates, their MCP
- * servers), carries the agent credentials. Not BASH_ENV: bash ignores it when its stdin is
- * a socket (it takes itself for an ssh shell). Checked with a real hc machine.
+ * invokes AGENT_VIA_SCRIPT, which loads AGENT_ENV_SCRIPT first (when present) and then runs
+ * what hc sends ($1): the hc core it starts, and so every terminal of the run carries the
+ * agent credentials. Using a wrapper script avoids nested single/double quotes in `--via`
+ * that break on Windows when `hc` executes `docker exec`.
  */
 export function viaCommandFor(containerName: string): string {
   if (!CONTAINER_RE.test(containerName)) {
     throw new HcError(`Invalid container name '${containerName}'`, 'usage');
   }
-  return `docker exec -i -u runner -w /home/runner ${containerName} sh -c '[ -r ${AGENT_ENV_SCRIPT} ] && . ${AGENT_ENV_SCRIPT}; exec sh -c "$1"' bond-app-agent-env`;
+  return `docker exec -i -u runner -w /home/runner ${containerName} ${AGENT_VIA_SCRIPT}`;
 }
 
 export interface HcMachineInfo {

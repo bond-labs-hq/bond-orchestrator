@@ -269,6 +269,13 @@ export const AGENT_ENV_SCRIPT_BODY = [
   '',
 ].join('\n');
 
+export const AGENT_VIA_SCRIPT_BODY = [
+  '#!/bin/sh',
+  '[ -r /home/runner/.config/bond-app/agent-env.sh ] && . /home/runner/.config/bond-app/agent-env.sh',
+  'exec sh -c "$1"',
+  '',
+].join('\n');
+
 /**
  * One agent-env file: `export NAME='value'` lines, shell-quoted. Names are upper-case
  * identifiers; values may not carry newlines or NUL (they would break the file).
@@ -1256,16 +1263,20 @@ export class Orchestrator {
   }
 
   async prepareAgentEnv(containerName: string, home = '/home/runner', withSources = true): Promise<string[]> {
-    const write = async (dest: string, content: string) => {
+    const write = async (dest: string, content: string, executable = false) => {
+      const cmd = executable
+        ? 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1" && chmod 0755 "$1"'
+        : 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"';
       const res = await this.dockerClient.injectStdin(
         containerName,
-        ['sh', '-c', 'umask 077; mkdir -p "$(dirname "$1")" && cat > "$1"', '--', dest],
+        ['sh', '-c', cmd, '--', dest],
         content,
         'runner'
       );
       if (res.exitCode !== 0) throw new Error(`Agent env injection failed with code ${res.exitCode}: ${res.stderr}`);
     };
     await write(`${home}/.config/bond-app/agent-env.sh`, AGENT_ENV_SCRIPT_BODY);
+    await write(`${home}/.config/bond-app/via.sh`, AGENT_VIA_SCRIPT_BODY, true);
     const written: string[] = [];
     if (!withSources) return written;
     for (const source of this.agentEnvSources()) {
@@ -3487,10 +3498,10 @@ export class Orchestrator {
 
       const shortRun = run.id.replace(/^run-/i, '').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(-18);
       newHcMachine = `bu-${shortRun}-${stamp}`;
+      await this.prepareAgentEnv(newContainer.containerName, '/home/runner', !isHubPreTeam);
       await this.hcClient.addMachine(newHcMachine, newContainer.containerName);
 
       if (isHubPreTeam) {
-        await this.prepareAgentEnv(newContainer.containerName, '/home/runner', false);
         const session = new HubSession(this.dockerClient, newContainer.containerName);
         await session.prepare(this.settingsRepo.getGitHubSummary().login);
         await this.dockerClient.exec(newContainer.containerName, ['sh', '-c', `cd ${HUB_DIR} && bond sync`], 'runner', 60_000);
@@ -3515,7 +3526,6 @@ export class Orchestrator {
         await this.injectCredentials(newContainer.containerName, this.allConfiguredAgents());
         await this.startHeadroomForPi(newContainer.containerName, ticket);
         await this.injectAzureLogin(newContainer.containerName, ticket);
-        await this.prepareAgentEnv(newContainer.containerName, '/home/runner', true);
         if (ticket.host_browser === true) {
           this.hostBrowser.detach(run.id);
           await this.injectHostBrowser(newContainer.containerName, ticket, run.id);

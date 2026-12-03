@@ -6,8 +6,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { agentEnvFile, AGENT_ENV_SCRIPT_BODY } from '../../src/core/orchestrator.ts';
-import { viaCommandFor, AGENT_ENV_SCRIPT } from '../../src/runner/hc-client.ts';
+import { agentEnvFile, AGENT_ENV_SCRIPT_BODY, AGENT_VIA_SCRIPT_BODY } from '../../src/core/orchestrator.ts';
+import { viaCommandFor, AGENT_VIA_SCRIPT } from '../../src/runner/hc-client.ts';
 
 describe('credenciales para los agentes (plan bond-app-azure-jira P0)', { skip: process.platform === 'win32' }, () => {
   it('agentEnvFile: export con comillas simples seguras; nombres y valores validados', () => {
@@ -30,15 +30,18 @@ describe('credenciales para los agentes (plan bond-app-azure-jira P0)', { skip: 
 
   it('el core de hc arranca cargando el script (una ruta, ningún secreto) y luego lo que manda hc', () => {
     const via = viaCommandFor('bond-app-run-1');
-    assert.ok(via.includes(`[ -r ${AGENT_ENV_SCRIPT} ] && . ${AGENT_ENV_SCRIPT}; exec sh -c "$1"`));
+    assert.strictEqual(via, `docker exec -i -u runner -w /home/runner bond-app-run-1 ${AGENT_VIA_SCRIPT}`);
+    assert.ok(!/['"]/.test(via), 'sin comillas en --via para no romper CreateProcess en Windows');
     assert.ok(!/TOKEN|PAT|KEY/.test(via));
-    // the same shell line, run locally: loads the script when it is there, works without it
+    // the same wrapper script, run locally: loads agent-env.sh when present, works without it
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-via-'));
     try {
-      const line = `[ -r "$HOME/env.sh" ] && . "$HOME/env.sh"; exec sh -c "$1"`;
-      const run = () => execFileSync('sh', ['-c', line, 'bond-app-agent-env', 'printf "%s" "${FOO:-none}"'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '', HOME: home } });
+      const viaPath = path.join(home, 'via.sh');
+      fs.writeFileSync(viaPath, AGENT_VIA_SCRIPT_BODY.replace(/\/home\/runner/g, home), { mode: 0o755 });
+      const run = () => execFileSync(viaPath, ['printf "%s" "${FOO:-none}"'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '', HOME: home } });
       assert.strictEqual(run(), 'none', 'sin script no falla');
-      fs.writeFileSync(path.join(home, 'env.sh'), "export FOO='bar'\n");
+      fs.mkdirSync(path.join(home, '.config', 'bond-app'), { recursive: true });
+      fs.writeFileSync(path.join(home, '.config', 'bond-app', 'agent-env.sh'), "export FOO='bar'\n");
       assert.strictEqual(run(), 'bar');
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
