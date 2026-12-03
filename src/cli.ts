@@ -642,7 +642,7 @@ drag the zip into the issue.`);
   if (!issue) return 0;
 
   const auth = await new Promise<boolean>((resolve) => {
-    const child = spawn('gh', ['auth', 'status'], { stdio: 'ignore', shell: process.platform === 'win32' });
+    const child = spawn('gh', ['auth', 'status'], { stdio: 'ignore' });
     child.on('error', () => resolve(false));
     child.on('exit', (code) => resolve(code === 0));
   });
@@ -668,7 +668,7 @@ drag the zip into the issue.`);
   fs.writeFileSync(bodyFile, d.summary, { mode: 0o600 });
   const url = await new Promise<string | null>((resolve) => {
     let outText = '';
-    const child = spawn('gh', ['issue', 'create', '-R', ISSUE_REPO, '--title', title, '--body-file', bodyFile], { stdio: ['ignore', 'pipe', 'inherit'], shell: process.platform === 'win32' });
+    const child = spawn('gh', ['issue', 'create', '-R', ISSUE_REPO, '--title', title, '--body-file', bodyFile], { stdio: ['ignore', 'pipe', 'inherit'] });
     child.stdout.on('data', (b) => { outText += String(b); });
     child.on('error', () => resolve(null));
     child.on('exit', (code) => resolve(code === 0 ? (/https:\/\/\S+/.exec(outText)?.[0] ?? outText.trim()) : null));

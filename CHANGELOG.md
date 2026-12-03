@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.22 — 2026-12-03
+
+### Correcciones
+
+- **`bond-app diagnose --issue` y comandos de mods en Windows.** Eliminado `shell: process.platform === 'win32'` al invocar `gh` en [src/cli.ts](src/cli.ts) para no romper títulos con espacios ni `&`, y actualizado `bondAppCommand()` en los mods (`app/mods/*/api.js`) para usar `powershell -NoProfile -NoExit -Command` en lugar de `sh -c` cuando la ventana corre en Windows.
+
 ## v0.3.21 — 2026-12-02
 
 ### Correcciones

@@ -123,6 +123,11 @@ function bondAppCommand(args, done) {
   const start = startCommand();
   const i = start.indexOf("start");
   const cmd = [...(i > 0 ? start.slice(0, i) : ["bond-app"]), ...args];
+  if (typeof win === "function" && win()?.platform === "windows") {
+    const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+    const ps = `& ${cmd.map(q).join(" ")}; Write-Host ''; Write-Host ${q(done)}`;
+    return ["powershell", "-NoProfile", "-NoExit", "-Command", ps];
+  }
   return ["sh", "-c", `"$@"; echo; echo "${done}"; exec sh`, `bond-app-${args[0]}`, ...cmd];
 }
 
