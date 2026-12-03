@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.25 — 2026-12-03
+
+### Novedades
+
+- **Actualizar pin de `pi` a `1.7.0`.** Actualizado `PI_VERSION=1.7.0` (`@earendil-works/pi-coding-agent`) en [runner/versions.env](runner/versions.env).
+
 ## v0.3.24 — 2026-12-03
 
 ### Novedades
