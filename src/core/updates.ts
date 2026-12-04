@@ -1,7 +1,7 @@
 /**
  * «Hay versión nueva»: the orchestrator asks npm, at start and then once a day, for the latest
- * bond-app and bond, and compares them with what is installed. The app shows it in the status
- * bar and Ajustes → Avanzado, whose «Actualizar» runs `bond-app update`. The only network call
+ * bond-orchestrator and bond, and compares them with what is installed. The app shows it in the status
+ * bar and Ajustes → Avanzado, whose «Actualizar» runs `bond-orchestrator update`. The only network call
  * is to registry.npmjs.org; without network it says nothing (no error to the person).
  */
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const UPDATE_PACKAGES = { bond_app: '@jmanuelcorral/bond-app', bond: '@jmanuelcorral/bond' } as const;
+export const UPDATE_PACKAGES = { bond_app: '@bond-labs-hq/bond-orchestrator', bond: '@jmanuelcorral/bond' } as const;
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export interface PackageUpdate {
@@ -52,7 +52,7 @@ export interface UpdateDeps {
   latestVersion?: (pkg: string) => Promise<string | null>;
   /** The installed bond (`bond --version`). */
   bondVersion?: () => Promise<string | null>;
-  /** This bond-app's version. */
+  /** This bond-orchestrator's version. */
   appVersion?: string;
   now?: () => number;
 }

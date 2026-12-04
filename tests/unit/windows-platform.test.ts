@@ -50,7 +50,7 @@ import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
 /** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
 const BOND_PIN = readBondVersionFromEnv();
 /** What `npm ls -g --json <pkg>` prints with bond-app at `version` in the global install. */
-const npmLsGlobal = (version: string) => JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version } } });
+const npmLsGlobal = (version: string) => JSON.stringify({ dependencies: { '@bond-labs-hq/bond-orchestrator': { version } } });
 
 /** The package's own version: a faked installed bond-app is never older than this checkout. */
 const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -471,7 +471,7 @@ describe('P5 Windows platform support', () => {
 
   describe('service-windows.ts (schtasks)', () => {
     it('builds schtasks /Create, /Delete, /Query, /Run, /End commands with node and absolute bin path', async () => {
-      const binPath = path.join(tmpDir, 'bin', 'bond-app.js');
+      const binPath = path.join(tmpDir, 'bin', 'bond-orchestrator.js');
       const dataDir = path.join(tmpDir, 'data dir');
       const cmdStr = buildTaskCommand({
         nodePath: 'C:\\Program Files\\nodejs\\node.exe',
@@ -484,13 +484,13 @@ describe('P5 Windows platform support', () => {
       assert.ok(cmdStr.includes(`"${path.resolve(binPath)}" start --as-service --port 3123 --host "127.0.0.1" --data-dir "${path.resolve(dataDir)}"`));
 
       const createArgs = buildCreateArgs({ nodePath: 'node.exe', binPath });
-      assert.deepStrictEqual(createArgs.slice(0, 6), ['/Create', '/SC', 'ONLOGON', '/TN', 'bond-app', '/TR']);
+      assert.deepStrictEqual(createArgs.slice(0, 6), ['/Create', '/SC', 'ONLOGON', '/TN', 'bond-orchestrator', '/TR']);
       assert.strictEqual(createArgs[7], '/F');
 
-      assert.deepStrictEqual(buildDeleteArgs(), ['/Delete', '/TN', 'bond-app', '/F']);
-      assert.deepStrictEqual(buildQueryArgs(), ['/Query', '/TN', 'bond-app', '/FO', 'LIST', '/V']);
-      assert.deepStrictEqual(buildRunArgs(), ['/Run', '/TN', 'bond-app']);
-      assert.deepStrictEqual(buildEndArgs(), ['/End', '/TN', 'bond-app']);
+      assert.deepStrictEqual(buildDeleteArgs(), ['/Delete', '/TN', 'bond-orchestrator', '/F']);
+      assert.deepStrictEqual(buildQueryArgs(), ['/Query', '/TN', 'bond-orchestrator', '/FO', 'LIST', '/V']);
+      assert.deepStrictEqual(buildRunArgs(), ['/Run', '/TN', 'bond-orchestrator']);
+      assert.deepStrictEqual(buildEndArgs(), ['/End', '/TN', 'bond-orchestrator']);
 
       assert.deepStrictEqual(parseSchtasksQuery('TaskName: \\bond-app\r\nStatus:   Running\r\n'), {
         installed: true,

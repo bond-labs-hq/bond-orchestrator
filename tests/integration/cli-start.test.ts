@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { checkHttpHealth } from '../../src/cli.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {

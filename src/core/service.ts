@@ -11,21 +11,24 @@ import { installWindowsTask, queryWindowsTask, startWindowsTask, stopWindowsTask
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const DEFAULT_SYSTEMD_UNIT = 'bond-app';
-export const DEFAULT_LAUNCHD_LABEL = 'dev.bond-app.orchestrator';
+export const DEFAULT_SYSTEMD_UNIT = 'bond-orchestrator';
+export const DEFAULT_LAUNCHD_LABEL = 'io.github.bond-labs-hq.orchestrator';
+/** The names the service had while this CLI was `bond-app` (up to 0.3.30): install and uninstall remove it. */
+export const LEGACY_SYSTEMD_UNIT = 'bond-app';
+export const LEGACY_LAUNCHD_LABEL = 'dev.bond-app.orchestrator';
 
 export type ServiceAction = 'status' | 'install' | 'start' | 'stop' | 'restart' | 'uninstall';
 export type ServiceManager = 'systemd' | 'launchd' | 'windows';
 
 /**
- * The bond-app the service starts must outlive this process: run from `npx` (its cache,
+ * The bond-orchestrator the service starts must outlive this process: run from `npx` (its cache,
  * `…/_npx/<hash>/…`, is cleared at any time), point at the global install `setup` has just
  * made instead. Any other copy (global install, a checkout) is used as it is.
  */
 export function stableBinPath(current: string, npmGlobalRoot: () => string | null = defaultNpmGlobalRoot): string {
   if (!/[\\/]_npx[\\/]/.test(current)) return current;
   const root = npmGlobalRoot();
-  const global = root ? path.join(root, '@jmanuelcorral', 'bond-app', 'bin', 'bond-app.js') : null;
+  const global = root ? path.join(root, '@bond-labs-hq', 'bond-orchestrator', 'bin', 'bond-orchestrator.js') : null;
   return global && fs.existsSync(global) ? global : current;
 }
 
@@ -50,7 +53,7 @@ export interface ServiceDeps {
   xdgConfigHome?: string;
   nodePath?: string;
   binPath?: string;
-  /** `npm root -g` (injectable): where the global bond-app lives when this copy is npx's. */
+  /** `npm root -g` (injectable): where the global bond-orchestrator lives when this copy is npx's. */
   npmGlobalRoot?: () => string | null;
   env?: NodeJS.ProcessEnv;
   uid?: number;
@@ -76,6 +79,8 @@ export interface ServiceStatusResult {
   unitPath: string | null;
   serviceName: string;
   detail: string;
+  /** The `bond-app` service of older versions is still installed (install/uninstall remove it). */
+  legacy?: boolean;
 }
 
 export interface ServiceActionResult {
@@ -133,7 +138,7 @@ function resolveServiceContext(options: ServiceOptions = {}) {
   const runnerImage = options.runnerImage ?? (env.RUNNER_IMAGE || undefined);
   const nodePath = deps.nodePath ?? process.execPath;
   const servicePath = servicePathFor(env.PATH, nodePath, homeDir, platform);
-  const binPath = path.resolve(deps.binPath ?? stableBinPath(path.join(repoRoot, 'bin', 'bond-app.js'), deps.npmGlobalRoot));
+  const binPath = path.resolve(deps.binPath ?? stableBinPath(path.join(repoRoot, 'bin', 'bond-orchestrator.js'), deps.npmGlobalRoot));
   const runCommand = deps.runCommand ?? defaultRunCommand;
   const uid = deps.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501);
 
@@ -149,6 +154,16 @@ function resolveServiceContext(options: ServiceOptions = {}) {
       : manager === 'launchd'
         ? path.join(homeDir, 'Library', 'LaunchAgents', `${serviceName}.plist`)
         : null;
+
+  // The service of the `bond-app` era, only when the default name is in use: a custom --name
+  // never had a legacy twin.
+  const legacyName = rawName ? null : manager === 'launchd' ? LEGACY_LAUNCHD_LABEL : LEGACY_SYSTEMD_UNIT;
+  const legacyUnitPath =
+    !legacyName || manager === 'windows'
+      ? null
+      : manager === 'systemd'
+        ? path.join(xdgConfigHome, 'systemd', 'user', `${legacyName}.service`)
+        : path.join(homeDir, 'Library', 'LaunchAgents', `${legacyName}.plist`);
 
   return {
     manager,
@@ -166,7 +181,41 @@ function resolveServiceContext(options: ServiceOptions = {}) {
     uid,
     serviceName,
     unitPath,
+    legacyName,
+    legacyUnitPath,
   };
+}
+
+/** Is the `bond-app` service of older versions still there (unit/plist file, or Windows task)? */
+async function legacyInstalled(ctx: ServiceCtx): Promise<boolean> {
+  if (!ctx.legacyName) return false;
+  if (ctx.manager === 'windows') {
+    return (await queryWindowsTask({ taskName: ctx.legacyName, runCommand: ctx.runCommand })).installed;
+  }
+  return Boolean(ctx.legacyUnitPath && fs.existsSync(ctx.legacyUnitPath));
+}
+
+/**
+ * Stop and remove the `bond-app` service older versions installed (same port, same data dir):
+ * otherwise it would keep the port and start the old CLI at login. Returns what it did, or null.
+ */
+async function removeLegacyService(ctx: ServiceCtx): Promise<string | null> {
+  if (!ctx.legacyName || !(await legacyInstalled(ctx))) return null;
+  if (ctx.manager === 'windows') {
+    const task = { taskName: ctx.legacyName, runCommand: ctx.runCommand };
+    await stopWindowsTask(task);
+    const res = await uninstallWindowsTask(task);
+    return res.ok ? `removed legacy task '${ctx.legacyName}'` : `could not remove legacy task '${ctx.legacyName}': ${res.detail}`;
+  }
+  if (ctx.manager === 'systemd') {
+    await ctx.runCommand('systemctl', ['--user', 'disable', '--now', `${ctx.legacyName}.service`], 15_000);
+    fs.rmSync(ctx.legacyUnitPath!, { force: true });
+    await ctx.runCommand('systemctl', ['--user', 'daemon-reload'], 10_000);
+  } else {
+    await ctx.runCommand('launchctl', ['bootout', `gui/${ctx.uid}`, ctx.legacyUnitPath!], 15_000);
+    fs.rmSync(ctx.legacyUnitPath!, { force: true });
+  }
+  return `removed legacy ${ctx.legacyUnitPath}`;
 }
 
 function quoteSystemdArg(value: string): string {
@@ -217,7 +266,7 @@ export function renderSystemdUnit(params: {
 
   return [
     '[Unit]',
-    'Description=bond-app orchestrator',
+    'Description=bond-orchestrator (Bond orchestrator)',
     'After=network-online.target',
     'Wants=network-online.target',
     '',
@@ -318,6 +367,11 @@ async function checkSystemdAvailable(
 
 export async function getServiceStatus(options: ServiceOptions = {}): Promise<ServiceStatusResult> {
   const ctx = resolveServiceContext(options);
+  const status = await currentStatus(ctx);
+  return (await legacyInstalled(ctx)) ? { ...status, legacy: true } : status;
+}
+
+async function currentStatus(ctx: ServiceCtx): Promise<ServiceStatusResult> {
 
   if (ctx.manager === 'windows') {
     return windowsStatus(ctx);
@@ -338,7 +392,7 @@ export async function getServiceStatus(options: ServiceOptions = {}): Promise<Se
         enabled: false,
         unitPath: ctx.unitPath,
         serviceName: ctx.serviceName,
-        detail: `systemd --user is not available (${avail.reason}); use 'bond-app start' in the foreground`,
+        detail: `systemd --user is not available (${avail.reason}); use 'bond-orchestrator start' in the foreground`,
       };
     }
 
@@ -401,6 +455,13 @@ export async function getServiceStatus(options: ServiceOptions = {}): Promise<Se
 
 export async function installService(options: ServiceOptions = {}): Promise<ServiceActionResult> {
   const ctx = resolveServiceContext(options);
+  // Same port and data dir: the old `bond-app` service goes before the new one starts.
+  const legacy = await removeLegacyService(ctx);
+  const res = await installCurrent(ctx);
+  return legacy ? { ...res, detail: `${res.detail}; ${legacy}` } : res;
+}
+
+async function installCurrent(ctx: ServiceCtx): Promise<ServiceActionResult> {
 
   if (ctx.manager === 'windows') {
     return windowsAction('install', ctx);
@@ -419,7 +480,7 @@ export async function installService(options: ServiceOptions = {}): Promise<Serv
         active: false,
         unitPath: ctx.unitPath,
         serviceName: ctx.serviceName,
-        detail: `systemd --user is not available (${avail.reason}); running in foreground via 'bond-app start'`,
+        detail: `systemd --user is not available (${avail.reason}); running in foreground via 'bond-orchestrator start'`,
       };
     }
 
@@ -617,7 +678,7 @@ export async function startService(options: ServiceOptions = {}): Promise<Servic
     active: false,
     unitPath: ctx.unitPath,
     serviceName: ctx.serviceName,
-    detail: `service ${ctx.serviceName} is not installed (run 'bond-app service install')`,
+    detail: `service ${ctx.serviceName} is not installed (run 'bond-orchestrator service install')`,
   };
 }
 
@@ -761,12 +822,18 @@ export async function restartService(options: ServiceOptions = {}): Promise<Serv
     active: false,
     unitPath: ctx.unitPath,
     serviceName: ctx.serviceName,
-    detail: `service ${ctx.serviceName} is not installed (run 'bond-app service install')`,
+    detail: `service ${ctx.serviceName} is not installed (run 'bond-orchestrator service install')`,
   };
 }
 
 export async function uninstallService(options: ServiceOptions = {}): Promise<ServiceActionResult> {
   const ctx = resolveServiceContext(options);
+  const legacy = await removeLegacyService(ctx);
+  const res = await uninstallCurrent(ctx);
+  return legacy ? { ...res, detail: `${res.detail}; ${legacy}` } : res;
+}
+
+async function uninstallCurrent(ctx: ServiceCtx): Promise<ServiceActionResult> {
 
   if (ctx.manager === 'windows') {
     return windowsAction('uninstall', ctx);
@@ -881,7 +948,7 @@ async function windowsAction(action: ServiceAction, ctx: ServiceCtx): Promise<Se
 /**
  * The PATH the orchestrator service runs with. launchd (and systemd --user) start it with a
  * minimal PATH, without the folders where docker (OrbStack, Docker Desktop), hc, bond and
- * herdr-app live: the orchestrator could not find them and did not start. The service keeps
+ * Bond live: the orchestrator could not find them and did not start. The service keeps
  * the PATH of whoever installs it, plus node's folder and the usual install folders.
  */
 export function servicePathFor(current: string | undefined, nodePath: string, homeDir: string, platform: NodeJS.Platform): string | undefined {

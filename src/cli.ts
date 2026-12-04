@@ -1,5 +1,5 @@
 /**
- * bond-app CLI: binary commands for running and integrating bond-app.
+ * bond-orchestrator CLI: binary commands for running and integrating bond-orchestrator.
  * Subcommands:
  *   - start: start orchestrator in the foreground (default data dir ~/.bond-app).
  *   - install: install layout, mods and themes into herdr-app (~/.config/herdr-app).
@@ -269,7 +269,7 @@ export function relaunchSelf(dataDir: string, spawnFn: typeof spawn = spawn): nu
       cwd: process.cwd(),
     });
     child.unref();
-    console.log(`[bond-app] Restarting in the background (pid ${child.pid}); log: ${logPath}`);
+    console.log(`[bond-orchestrator] Restarting in the background (pid ${child.pid}); log: ${logPath}`);
     return child.pid;
   } finally {
     fs.closeSync(fd);
@@ -281,7 +281,7 @@ export function teeConsoleToLog(dataDir: string): void {
   const logPath = path.join(dataDir, 'orchestrator.log');
   try {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    fs.appendFileSync(logPath, `\n[bond-app] ${new Date().toISOString()} started by hand (bond-app start)\n`, { mode: 0o600 });
+    fs.appendFileSync(logPath, `\n[bond-orchestrator] ${new Date().toISOString()} started by hand (bond-orchestrator start)\n`, { mode: 0o600 });
   } catch {
     return;
   }
@@ -307,7 +307,7 @@ export async function handleStart(
   // Started by the user service itself (its unit/plist/task passes --as-service; launchd also
   // names the job in XPC_SERVICE_NAME, for plists from before the flag): the service being
   // «active» is this very process, not another one on the port (issue #5).
-  let asService = /(^|\.)bond-app\./.test(process.env.XPC_SERVICE_NAME ?? '');
+  let asService = /(^|\.)bond-app\.|bond-labs-hq\.orchestrator/.test(process.env.XPC_SERVICE_NAME ?? '');
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--as-service') {
@@ -360,9 +360,9 @@ export async function handleStart(
     });
     if (svcStatus.active && !asService) {
       console.error(
-        `bond-app: port ${startPort} is already in use by the bond-app user service (${svcStatus.serviceName}).`
+        `bond-orchestrator: port ${startPort} is already in use by the bond-orchestrator user service (${svcStatus.serviceName}).`
       );
-      console.error('Stop it first with: bond-app service stop');
+      console.error('Stop it first with: bond-orchestrator service stop');
       return 1;
     }
 
@@ -370,7 +370,7 @@ export async function handleStart(
     const existingHealth = await checkHealthFn(startHost, startPort, 1000).catch(() => ({ ok: false }));
     if (existingHealth.ok) {
       console.error(
-        `bond-app: port ${startPort} is already in use by a running orchestrator at http://${startHost}:${startPort}.`
+        `bond-orchestrator: port ${startPort} is already in use by a running orchestrator at http://${startHost}:${startPort}.`
       );
       return 1;
     }
@@ -378,7 +378,7 @@ export async function handleStart(
 
   // Started by hand — or as a Windows scheduled task (unlike launchd/systemd, schtasks does not
   // capture stdout/stderr into orchestrator.log): copy output to <data dir>/orchestrator.log
-  // so bond-app diagnose sees it (issue #8, #11).
+  // so bond-orchestrator diagnose sees it (issue #8, #11).
   if ((!asService || process.platform === 'win32') && bootstrapFn === bootstrap) teeConsoleToLog(startDataDir);
 
   return new Promise<number>((resolve, reject) => {
@@ -397,7 +397,7 @@ export async function handleStart(
       if (shuttingDown) return;
       shuttingDown = true;
       cleanupListeners();
-      console.log(`\n[bond-app] Received ${sig}, stopping orchestrator...`);
+      console.log(`\n[bond-orchestrator] Received ${sig}, stopping orchestrator...`);
       if (bootstrapPromise && (!serverInstance || !orchestratorInstance)) {
         try {
           const res = await bootstrapPromise;
@@ -416,16 +416,16 @@ export async function handleStart(
           });
         }
       } catch (err: any) {
-        console.warn(`[bond-app] Error closing HTTP server: ${err?.message || err}`);
+        console.warn(`[bond-orchestrator] Error closing HTTP server: ${err?.message || err}`);
       }
       try {
         if (orchestratorInstance) {
           await orchestratorInstance.stop();
         }
       } catch (err: any) {
-        console.warn(`[bond-app] Error stopping orchestrator: ${err?.message || err}`);
+        console.warn(`[bond-orchestrator] Error stopping orchestrator: ${err?.message || err}`);
       }
-      console.log('[bond-app] Orchestrator stopped cleanly.');
+      console.log('[bond-orchestrator] Orchestrator stopped cleanly.');
       if (restartRequested) {
         const dataDir = orchestratorInstance?.config?.dataDir
           || overrides.dataDir
@@ -433,7 +433,7 @@ export async function handleStart(
         try {
           relaunchFn(dataDir);
         } catch (err: any) {
-          console.error(`[bond-app] Could not restart: ${err?.message || err}`);
+          console.error(`[bond-orchestrator] Could not restart: ${err?.message || err}`);
           resolve(1);
           return;
         }
@@ -479,16 +479,16 @@ export async function handleInstall(args: string[]): Promise<number> {
     const { removed, kept } = removeLauncher(dataHome);
     console.log(
       removed.length
-        ? `bond-app: launcher removed:\n  ${removed.join('\n  ')}`
-        : 'bond-app: no bond launcher to remove'
+        ? `bond-orchestrator: launcher removed:\n  ${removed.join('\n  ')}`
+        : 'bond-orchestrator: no bond launcher to remove'
     );
-    if (kept.length) console.log(`  kept (edited, or not bond-app's):\n  ${kept.join('\n  ')}`);
+    if (kept.length) console.log(`  kept (edited, or not bond-orchestrator's):\n  ${kept.join('\n  ')}`);
     return 0;
   }
 
   const opts = parseInstallArgs(args);
   const res = install(opts);
-  console.log(`bond-app: installed in ${res.home}`);
+  console.log(`bond-orchestrator: installed in ${res.home}`);
   console.log(`  layout: ${res.layout}`);
   console.log(`  mods: ${res.mods.join(', ')}`);
   console.log(`  themes: ${res.themes.join(', ')}`);
@@ -526,7 +526,7 @@ export async function handleOpen(args: string[]): Promise<number> {
   }
 
   await openHerdrApp({ home, timeoutMs });
-  console.log('bond-app: opened herdr-app with layout bond');
+  console.log('bond-orchestrator: opened herdr-app with layout bond');
   return 0;
 }
 
@@ -573,9 +573,9 @@ export async function handleStatus(args: string[]): Promise<number> {
   }
 
   if (res.running) {
-    console.log(`bond-app: running (${res.url})`);
+    console.log(`bond-orchestrator: running (${res.url})`);
   } else {
-    console.log('bond-app: stopped');
+    console.log('bond-orchestrator: stopped');
   }
   console.log(`  data dir: ${res.dataDir}`);
   console.log(`  herdr-app home: ${res.herdrAppHome}`);
@@ -588,9 +588,9 @@ export async function handleStatus(args: string[]): Promise<number> {
 }
 
 /**
- * `bond-app diagnose [--out <file.zip>] [--issue [--yes]]`: the logs, doctor, versions, the
+ * `bond-orchestrator diagnose [--out <file.zip>] [--issue [--yes]]`: the logs, doctor, versions, the
  * service and the last runs in a zip without secrets (works with the orchestrator down).
- * `--issue` shows what it will send and, once confirmed, opens an issue in jmanuelcorral/bond-app
+ * `--issue` shows what it will send and, once confirmed, opens an issue in bond-labs-hq/bond-orchestrator
  * with gh; the zip is attached by the person (GitHub's API cannot attach files).
  */
 export function revealIssueAndZipCommands(
@@ -637,9 +637,9 @@ export async function handleDiagnose(args: string[]): Promise<number> {
     else if (arg === '--issue') issue = true;
     else if (arg === '--yes' || arg === '-y') yes = true;
     else if (arg === '-h' || arg === '--help') {
-      console.log(`Usage: bond-app diagnose [--out <file.zip>] [--issue [--yes]] [--data-dir <dir>] [--home <dir>]
+      console.log(`Usage: bond-orchestrator diagnose [--out <file.zip>] [--issue [--yes]] [--data-dir <dir>] [--home <dir>]
 
-Zips the orchestrator and herdr-app logs, bond-app doctor, versions (bond, hc, herdr-app,
+Zips the orchestrator and herdr-app logs, bond-orchestrator doctor, versions (bond, hc, herdr-app,
 docker), the user service and the last runs, with tokens and credentials replaced by ***.
 --issue shows the summary it will send and opens an issue in ${ISSUE_REPO} with gh; then
 drag the zip into the issue.`);
@@ -656,7 +656,7 @@ drag the zip into the issue.`);
   } catch {}
   const d = await collectDiagnosis({ dataDir, herdrAppHome: home, doctorJson: JSON.stringify(report, null, 2), service, version: VERSION });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const zipPath = out ?? path.join(dataDir, 'diagnostics', `bond-app-diagnose-${stamp}.zip`);
+  const zipPath = out ?? path.join(dataDir, 'diagnostics', `bond-orchestrator-diagnose-${stamp}.zip`);
   fs.mkdirSync(path.dirname(zipPath), { recursive: true, mode: 0o700 });
   fs.writeFileSync(zipPath, d.zip, { mode: 0o600 });
   console.log(`\nZip: ${zipPath}`);
@@ -674,7 +674,7 @@ drag the zip into the issue.`);
     return 1;
   }
   const firstFail = report.checks.find((c) => c.status === 'fail') ?? report.checks.find((c) => c.status === 'warn');
-  const title = `Diagnóstico: ${firstFail ? `${firstFail.name} — ${firstFail.detail}`.slice(0, 90) : 'informe'} (bond-app ${VERSION}, ${report.platform})`;
+  const title = `Diagnóstico: ${firstFail ? `${firstFail.name} — ${firstFail.detail}`.slice(0, 90) : 'informe'} (bond-orchestrator ${VERSION}, ${report.platform})`;
   console.log(`\n--- Se abrirá esta issue en ${ISSUE_REPO} ---\nTítulo: ${title}\n\n${d.summary}\n--- fin ---\n`);
   if (!yes) {
     process.stdout.write('¿La abro? [s/N] ');
@@ -801,7 +801,7 @@ export async function handleClean(args: string[]): Promise<number> {
   }
 
   if (dryRun && report) {
-    console.log('bond-app clean (dry-run)');
+    console.log('bond-orchestrator clean (dry-run)');
     console.log(`  contenedores huérfanos: ${report.containers.length}`);
     console.log(`  volúmenes huérfanos:    ${report.volumes.length}`);
     console.log(`  redes huérfanas:        ${report.networks.length}`);
@@ -812,7 +812,7 @@ export async function handleClean(args: string[]): Promise<number> {
 
   if (result) {
     const r = result.removed;
-    console.log('bond-app clean');
+    console.log('bond-orchestrator clean');
     console.log(`  contenedores eliminados: ${r.containers}`);
     console.log(`  volúmenes eliminados:    ${r.volumes}`);
     console.log(`  redes eliminadas:        ${r.networks}`);
@@ -876,7 +876,7 @@ export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<n
     return report.ok ? 0 : 1;
   }
 
-  console.log(`bond-app doctor (${report.platform})`);
+  console.log(`bond-orchestrator doctor (${report.platform})`);
   for (const c of report.checks) {
     const icon = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✗';
     console.log(`  ${icon} ${c.name}: ${c.detail}`);
@@ -1101,7 +1101,7 @@ export async function handleService(args: string[], deps?: ServiceDeps): Promise
       console.log(JSON.stringify(st, null, 2));
       return st.supported && st.active ? 0 : 1;
     }
-    console.log(`bond-app service (${st.manager}): ${st.detail}`);
+    console.log(`bond-orchestrator service (${st.manager}): ${st.detail}`);
     if (st.unitPath) console.log(`  unit: ${st.unitPath}`);
     console.log(`  installed: ${st.installed ? 'yes' : 'no'}, active: ${st.active ? 'yes' : 'no'}`);
     return st.supported && st.active ? 0 : 1;
@@ -1119,27 +1119,27 @@ export async function handleService(args: string[], deps?: ServiceDeps): Promise
   if (json) {
     console.log(JSON.stringify(res, null, 2));
   } else if (res.ok) {
-    console.log(`bond-app service ${sub}: ${res.detail}`);
+    console.log(`bond-orchestrator service ${sub}: ${res.detail}`);
   } else {
-    console.error(`bond-app service ${sub}: ${res.detail}`);
+    console.error(`bond-orchestrator service ${sub}: ${res.detail}`);
   }
   return res.ok ? 0 : 1;
 }
 
 export function printHelp(): void {
-  console.log(`Usage: bond-app <command> [options]
+  console.log(`Usage: bond-orchestrator <command> [options]
 
 Commands:
   setup     Check requirements, install binaries/mods, prepare ~/.bond-app and open herdr-app
-  update    Update bond-app and bond via npm, reinstall mods, restart service and check image
-  uninstall Remove service, bond-app mods/layout/themes and launcher (data only with --purge)
+  update    Update bond-orchestrator and bond via npm, reinstall mods, restart service and check image
+  uninstall Remove service, bond-orchestrator mods/layout/themes and launcher (data only with --purge)
   service   Manage the orchestrator user service (status|install|start|stop|restart|uninstall)
   start     Run the orchestrator in the foreground (default data dir: ~/.bond-app)
   install   Install bond layout, mods and themes into herdr-app
   open      Open herdr-app and switch to the bond layout
   status    Check the status of the orchestrator and herdr-app integration
   doctor    Diagnose requirements, binaries, mods, data dir, orchestrator and image
-  clean     Remove orphaned bond-app containers, volumes, networks and captures
+  clean     Remove orphaned bond-orchestrator containers, volumes, networks and captures
   diagnose  Zip logs and diagnostics (no secrets) to report a problem; --issue opens a GitHub issue
 
 Options:
@@ -1149,7 +1149,7 @@ Options:
 }
 
 function printStartHelp(): void {
-  console.log(`Usage: bond-app start [options]
+  console.log(`Usage: bond-orchestrator start [options]
 
 Run the local orchestrator in the foreground.
 
@@ -1163,7 +1163,7 @@ Options:
 }
 
 function printInstallHelp(): void {
-  console.log(`Usage: bond-app install [options]
+  console.log(`Usage: bond-orchestrator install [options]
 
 Install bond layout, mods and themes into herdr-app.
 
@@ -1175,13 +1175,13 @@ Options:
   --skip-version-check  Skip herdr-app and hc minimum version verification
   --force               Overwrite existing layout or themes even if modified
   --launcher            Install desktop launcher (.desktop file and icons in XDG data dir)
-  --remove-launcher     Remove desktop launcher installed by bond-app
+  --remove-launcher     Remove desktop launcher installed by bond-orchestrator
   -h, --help            Show this help
 `);
 }
 
 function printOpenHelp(): void {
-  console.log(`Usage: bond-app open [options]
+  console.log(`Usage: bond-orchestrator open [options]
 
 Open herdr-app (if not running) and switch to the bond layout.
 
@@ -1193,7 +1193,7 @@ Options:
 }
 
 function printStatusHelp(): void {
-  console.log(`Usage: bond-app status [options]
+  console.log(`Usage: bond-orchestrator status [options]
 
 Check the status of the orchestrator and herdr-app integration.
 Exits 0 if running (or if --json is used), 1 if stopped or on error.
@@ -1209,14 +1209,14 @@ Options:
 }
 
 function printCleanHelp(): void {
-  console.log(`Usage: bond-app clean [options]
+  console.log(`Usage: bond-orchestrator clean [options]
 
-Remove orphaned bond-app Docker containers, dangling volumes, networks and old captures.
+Remove orphaned bond-orchestrator Docker containers, dangling volumes, networks and old captures.
 
 Options:
   -n, --dry-run      Show what would be removed without deleting anything
   --images           Also prune dangling (<none>) Docker images
-  --all-instances    Also clean resources from other bond-app instances
+  --all-instances    Also clean resources from other bond-orchestrator instances
   --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
@@ -1226,7 +1226,7 @@ Options:
 }
 
 function printDoctorHelp(): void {
-  console.log(`Usage: bond-app doctor [options]
+  console.log(`Usage: bond-orchestrator doctor [options]
 
 Diagnose environment requirements without modifying anything.
 Exits 0 if no essential check fails, 1 otherwise.
@@ -1243,16 +1243,16 @@ Options:
 }
 
 function printSetupHelp(): void {
-  console.log(`Usage: bond-app setup [options]
+  console.log(`Usage: bond-orchestrator setup [options]
 
 Idempotent installer: checks Node and Docker, installs/updates herdr-app and hc
-(with sha256 verification), installs bond CLI and bond-app, installs layout/mods/themes,
+(with sha256 verification), installs bond CLI and bond-orchestrator, installs layout/mods/themes,
 prepares ~/.bond-app and token, checks runner image, opens herdr-app and writes setup.json.
 
 Options:
   --yes, -y          Accept defaults without interactive prompts (installs desktop launcher and user service)
   --no-launcher      Skip installing the desktop launcher
-  --no-service       Skip installing the orchestrator user service (run manually with bond-app start)
+  --no-service       Skip installing the orchestrator user service (run manually with bond-orchestrator start)
   --dry-run          Show what would be done without modifying anything
   --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
@@ -1264,9 +1264,9 @@ Options:
 }
 
 function printUpdateHelp(): void {
-  console.log(`Usage: bond-app update [options]
+  console.log(`Usage: bond-orchestrator update [options]
 
-Update bond-app and bond via npm (public registry), reinstall layout/mods/themes,
+Update bond-orchestrator and bond via npm (public registry), reinstall layout/mods/themes,
 restart the user service if installed, and warn if the runner image recipe is outdated.
 
 Options:
@@ -1281,9 +1281,9 @@ Options:
 }
 
 function printUninstallHelp(): void {
-  console.log(`Usage: bond-app uninstall [options]
+  console.log(`Usage: bond-orchestrator uninstall [options]
 
-Remove the orchestrator user service, bond-app's layout/mods/themes and desktop launcher.
+Remove the orchestrator user service, bond-orchestrator's layout/mods/themes and desktop launcher.
 Preserves ~/.bond-app unless --purge is given. Never uninstalls herdr-app, hc or bond.
 
 Options:
@@ -1299,7 +1299,7 @@ Options:
 }
 
 function printServiceHelp(): void {
-  console.log(`Usage: bond-app service <action> [options]
+  console.log(`Usage: bond-orchestrator service <action> [options]
 
 Manage the orchestrator user service (systemd --user on Linux, launchd on macOS).
 
@@ -1316,7 +1316,7 @@ Options:
   --host <host>      Loopback host to bind to (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --image <name>     Runner image name to store in service environment ($RUNNER_IMAGE)
-  --name <name>      Custom unit/label name (default: bond-app / dev.bond-app.orchestrator)
+  --name <name>      Custom unit/label name (default: bond-orchestrator / io.github.bond-labs-hq.orchestrator)
   --json             Output result in JSON format
   -h, --help         Show this help
 `);
@@ -1362,7 +1362,7 @@ export async function runCli(argv: string[], setupDeps?: SetupDeps): Promise<num
     case 'diagnose':
       return await handleDiagnose(rest);
     default:
-      console.error(`bond-app: unknown command '${cmd}'\n`);
+      console.error(`bond-orchestrator: unknown command '${cmd}'\n`);
       printHelp();
       return 1;
   }

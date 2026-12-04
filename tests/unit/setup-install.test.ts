@@ -11,6 +11,7 @@ import {
   HERDR_APP_MANIFEST_URL,
   HERDR_CORE_MANIFEST_URL,
   NPM_PUBLIC_REGISTRY_ARG,
+  ORCHESTRATOR_REGISTRY_ARG,
   addDirToWindowsUserPath,
   readSetupRecord,
   runSetup,
@@ -26,13 +27,13 @@ import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
 /** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
 const BOND_PIN = readBondVersionFromEnv();
 /** What `npm ls -g --json <pkg>` prints with bond-app at `version` in the global install. */
-const npmLsGlobal = (version: string) => JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version } } });
+const npmLsGlobal = (version: string) => JSON.stringify({ dependencies: { '@bond-labs-hq/bond-orchestrator': { version } } });
 
 /** The package's own version: a faked installed bond-app is never older than this checkout. */
 const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
 
 function okCmd(stdout: string): CommandOutput {
   return { ok: true, stdout, stderr: '' };
@@ -252,7 +253,7 @@ describe('bond-app setup (P2)', () => {
         if (cmd === 'npm' && args[0] === 'ls') return okCmd(bondAppInstalled ? npmLsGlobal(PKG_VERSION) : '{}');
         if (cmd === 'npm' && args[0] === 'install') {
           if (args.some((a) => a.startsWith('@jmanuelcorral/bond@'))) bondInstalled = true;
-          if (args.some((a) => a.startsWith('@jmanuelcorral/bond-app@'))) bondAppInstalled = true;
+          if (args.some((a) => a.startsWith('@bond-labs-hq/bond-orchestrator@'))) bondAppInstalled = true;
           return okCmd('added 1 package');
         }
         if (cmd === 'gh') return failCmd('not found');
@@ -286,12 +287,13 @@ describe('bond-app setup (P2)', () => {
     const npmCalls = commandsRun.filter((c) => c.cmd === 'npm' && c.args[0] === 'install');
     assert.deepStrictEqual(
       npmCalls.map((c) => c.args[2]),
-      [`@jmanuelcorral/bond@${BOND_PIN}`, `@jmanuelcorral/bond-app@${PKG_VERSION}`]
+      [`@jmanuelcorral/bond@${BOND_PIN}`, `@bond-labs-hq/bond-orchestrator@${PKG_VERSION}`]
     );
     // bond-app is looked up in npm's global install, not on the PATH (npx puts its copy there).
-    assert.ok(commandsRun.some((c) => c.cmd === 'npm' && c.args[0] === 'ls' && c.args.includes('@jmanuelcorral/bond-app')));
+    assert.ok(commandsRun.some((c) => c.cmd === 'npm' && c.args[0] === 'ls' && c.args.includes('@bond-labs-hq/bond-orchestrator')));
     assert.ok(!commandsRun.some((c) => c.cmd === 'bond-app'));
-    assert.ok(npmCalls.every((c) => c.args.includes(NPM_PUBLIC_REGISTRY_ARG)));
+    assert.ok(npmCalls[0].args.includes(NPM_PUBLIC_REGISTRY_ARG));
+    assert.ok(npmCalls[1].args.includes(ORCHESTRATOR_REGISTRY_ARG));
 
     // Never ran docker build (D5)
     assert.ok(!commandsRun.some((c) => c.cmd === 'docker' && c.args.includes('build')));
@@ -411,7 +413,7 @@ describe('bond-app setup (P2)', () => {
     const nonTtyLogs: string[] = [];
     const codeNonTty = await runCli([], baseDeps({ isTTY: false, log: (l) => nonTtyLogs.push(l) }));
     assert.strictEqual(codeNonTty, 0);
-    assert.ok(nonTtyLogs.some((l) => l.includes('bond-app setup')));
+    assert.ok(nonTtyLogs.some((l) => l.includes('bond-orchestrator setup')));
     assert.strictEqual(readSetupRecord(dataDir), null);
 
     // TTY decline
@@ -455,7 +457,7 @@ describe('bond-app setup (P2)', () => {
       timeout: 15_000,
     });
     assert.strictEqual(res.status, 0, res.stderr);
-    assert.match(res.stdout, /Usage: bond-app setup/);
+    assert.match(res.stdout, /Usage: bond-orchestrator setup/);
     assert.match(res.stdout, /--yes/);
     assert.match(res.stdout, /--no-launcher/);
     assert.match(res.stdout, /--dry-run/);
@@ -469,7 +471,7 @@ describe('bond-app setup (P2)', () => {
       const xdgData = path.join(homeDir, '.local', 'share');
       const unitDir = path.join(homeDir, '.config', 'systemd', 'user');
       fs.mkdirSync(unitDir, { recursive: true });
-      fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\nDescription=bond-app\n');
+      fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\nDescription=bond-app\n');
 
       const npmCalls: string[][] = [];
       const systemctlCalls: string[][] = [];
@@ -525,11 +527,11 @@ describe('bond-app setup (P2)', () => {
       // bond first: up to 1.16.8 it owned the `bond-app` bin and npm refused bond-app over it.
       assert.deepStrictEqual(npmCalls.filter((a) => a[0] === 'install'), [
         ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
-        ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
+        ['install', '-g', '@bond-labs-hq/bond-orchestrator@latest', ORCHESTRATOR_REGISTRY_ARG],
       ]);
-      assert.ok(systemctlCalls.some((a) => a.includes('restart') && a.includes('bond-app.service')));
+      assert.ok(systemctlCalls.some((a) => a.includes('restart') && a.includes('bond-orchestrator.service')));
       // The unit is rewritten with this version's (the macOS PATH fix reaches existing installs).
-      const unit = fs.readFileSync(path.join(unitDir, 'bond-app.service'), 'utf8');
+      const unit = fs.readFileSync(path.join(unitDir, 'bond-orchestrator.service'), 'utf8');
       assert.match(unit, /^ExecStart=.* start --as-service --port \d+ --data-dir /m, 'rewritten, not the old stub');
       assert.ok(systemctlCalls.findIndex((a) => a.includes('daemon-reload')) < systemctlCalls.findIndex((a) => a.includes('restart')), 'rewrite before restart');
       assert.ok(logs.some((l) => l.includes('Runner image') && l.includes('not rebuilt automatically')));
@@ -564,7 +566,7 @@ describe('bond-app setup (P2)', () => {
         });
         assert.ok(calls.includes('brew upgrade jmanuelcorral/tap/bond'), calls.join('\n'));
         assert.ok(!calls.some((c) => c.startsWith('npm install -g @jmanuelcorral/bond@')), 'never npm over a Homebrew bond (EEXIST)');
-        assert.ok(calls.some((c) => c.startsWith('npm install -g @jmanuelcorral/bond-app@latest')), 'bond-app is updated either way');
+        assert.ok(calls.some((c) => c.startsWith('npm install -g @bond-labs-hq/bond-orchestrator@latest')), 'bond-app is updated either way');
         assert.strictEqual(res.ok, true);
         if (!brewOk) assert.ok(logs.some((l) => l.includes('! bond CLI: not updated (bond from Homebrew)')), logs.join('\n'));
       }
@@ -594,8 +596,8 @@ describe('bond-app setup (P2)', () => {
           homeDir,
           platform: 'linux',
           log: () => {},
-          runCommand: async (cmd) => {
-            if (cmd === 'npm') ranNpm = true;
+          runCommand: async (cmd, args) => {
+            if (cmd === 'npm' && args[0] !== 'ls') ranNpm = true; // npm ls only reads
             return okCmd('');
           },
           installApp: () => {
@@ -625,7 +627,7 @@ describe('bond-app setup (P2)', () => {
       fs.mkdirSync(dataDir, { recursive: true });
       fs.writeFileSync(path.join(dataDir, 'token'), 'secret-token');
       fs.mkdirSync(unitDir, { recursive: true });
-      fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\nDescription=bond-app\n');
+      fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\nDescription=bond-app\n');
 
       // Install real layout/mods/themes + launcher into sandboxed home
       install({
@@ -663,7 +665,7 @@ describe('bond-app setup (P2)', () => {
 
       assert.strictEqual(res.ok, true);
       assert.strictEqual(res.purged, false);
-      assert.strictEqual(fs.existsSync(path.join(unitDir, 'bond-app.service')), false);
+      assert.strictEqual(fs.existsSync(path.join(unitDir, 'bond-orchestrator.service')), false);
       assert.strictEqual(fs.existsSync(path.join(herdrHome, 'mods', 'bond-board')), false);
       assert.strictEqual(fs.existsSync(path.join(herdrHome, 'layouts', 'bond.json')), false);
       assert.strictEqual(fs.existsSync(path.join(xdgData, 'applications', 'bond-app.desktop')), false);
@@ -730,7 +732,7 @@ describe('bond-app setup (P2)', () => {
   });
 
   it('exposes update --help and uninstall --help via bin/bond-app.js', () => {
-    for (const [sub, pattern] of [['update', /Usage: bond-app update/], ['uninstall', /Usage: bond-app uninstall/]] as const) {
+    for (const [sub, pattern] of [['update', /Usage: bond-orchestrator update/], ['uninstall', /Usage: bond-orchestrator uninstall/]] as const) {
       const res = spawnSync(process.execPath, [binScript, sub, '--help'], {
         cwd: repoRoot,
         encoding: 'utf8',

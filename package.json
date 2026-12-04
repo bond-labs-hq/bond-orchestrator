@@ -1,5 +1,5 @@
 {
-  "name": "@jmanuelcorral/bond-app",
+  "name": "@bond-labs-hq/bond-orchestrator",
   "version": "0.3.30",
   "description": "Local orchestrator and hub-container runner for multi-agent tickets",
   "license": "MIT",
@@ -9,15 +9,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jmanuelcorral/bond-app.git"
+    "url": "git+https://github.com/bond-labs-hq/bond-orchestrator.git"
   },
   "bugs": {
-    "url": "https://github.com/jmanuelcorral/bond-app/issues"
+    "url": "https://github.com/bond-labs-hq/bond-orchestrator/issues"
   },
-  "homepage": "https://github.com/jmanuelcorral/bond-app#readme",
+  "homepage": "https://github.com/bond-labs-hq/bond-orchestrator#readme",
   "type": "module",
   "bin": {
-    "bond-app": "bin/bond-app.js"
+    "bond-orchestrator": "bin/bond-orchestrator.js"
   },
   "files": [
     "bin",
@@ -40,7 +40,7 @@
     "test:integration": "node --test --test-concurrency=1 'tests/integration/**/*.test.ts'",
     "test:ui": "node --test 'tests/ui/**/*.test.ts'",
     "test:all": "npm test && npm run test:integration && npm run test:ui",
-    "start": "node bin/bond-app.js start",
+    "start": "node bin/bond-orchestrator.js start",
     "app:install": "node scripts/app-install.ts"
   },
   "devDependencies": {

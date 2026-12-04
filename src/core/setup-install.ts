@@ -42,6 +42,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 export const HERDR_APP_MANIFEST_URL = 'https://releases.herdr.dev/app/latest.json';
 export const HERDR_CORE_MANIFEST_URL = 'https://releases.herdr.dev/core/latest.json';
 export const NPM_PUBLIC_REGISTRY_ARG = '--@jmanuelcorral:registry=https://registry.npmjs.org/';
+/** This CLI on npm, and the name it had up to 0.3.30 (its `bond-app` bin now clashes with Bond's). */
+export const ORCHESTRATOR_PACKAGE = '@bond-labs-hq/bond-orchestrator';
+export const LEGACY_ORCHESTRATOR_PACKAGE = '@jmanuelcorral/bond-app';
+export const ORCHESTRATOR_REGISTRY_ARG = '--@bond-labs-hq:registry=https://registry.npmjs.org/';
 
 export interface ReleaseTarget {
   url: string;
@@ -144,7 +148,7 @@ function readPackageVersion(): string {
 
 async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 120_000): Promise<CommandOutput> {
   try {
-    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-app');
+    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-orchestrator');
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
@@ -178,8 +182,8 @@ function extractSemver(text: string): string | null {
 
 /**
  * The version of a package in npm's global install, or null when it is not there. Asking
- * `bond-app --version` is not enough: under `npx` the PATH holds npx's own copy, and bond up to
- * 1.16.8 shipped a `bond-app` shim that ran its own, older dependency.
+ * `bond-orchestrator --version` is not enough: under `npx` the PATH holds npx's own copy, and bond up to
+ * 1.16.8 shipped a `bond-app` shim that ran its own, older copy of this CLI.
  */
 export async function globalNpmVersion(
   runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
@@ -193,6 +197,37 @@ export async function globalNpmVersion(
     return typeof version === 'string' ? version : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Up to 0.3.30 this CLI was `@jmanuelcorral/bond-app`, whose `bond-app` bin now shadows Bond's
+ * `bond-app` on the PATH: setup and update uninstall it when npm's global install still has it.
+ */
+async function removeLegacyOrchestrator(
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
+  dryRun: boolean,
+  logStep: (icon: '✓' | '✗' | '!', label: string, detail: string, fix?: string) => void,
+  steps: SetupStepResult[]
+): Promise<void> {
+  const legacy = await globalNpmVersion(runCommand, LEGACY_ORCHESTRATOR_PACKAGE);
+  if (legacy === null) return;
+  const args = ['uninstall', '-g', LEGACY_ORCHESTRATOR_PACKAGE];
+  if (dryRun) {
+    const detail = `would run: npm ${args.join(' ')} (${legacy}, its bond-app command clashes with Bond)`;
+    logStep('✓', 'Old bond-app CLI', detail);
+    steps.push({ id: 'legacy-package', ok: true, skipped: true, detail });
+    return;
+  }
+  const res = await runCommand('npm', args, 120_000);
+  if (res.ok) {
+    const detail = `uninstalled ${LEGACY_ORCHESTRATOR_PACKAGE} ${legacy} (its bond-app command clashed with Bond)`;
+    logStep('✓', 'Old bond-app CLI', detail);
+    steps.push({ id: 'legacy-package', ok: true, detail });
+  } else {
+    const detail = `could not uninstall ${LEGACY_ORCHESTRATOR_PACKAGE}: ${(res.stderr.trim() || res.error || 'failed').split('\n').pop()}`;
+    logStep('!', 'Old bond-app CLI', detail, `npm ${args.join(' ')}`);
+    steps.push({ id: 'legacy-package', ok: true, skipped: true, detail });
   }
 }
 
@@ -552,7 +587,7 @@ async function installHcFromManifest(params: {
     };
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-hc-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-orchestrator-hc-'));
   try {
     const ext = target.url.endsWith('.zip') ? '.zip' : '.tar.gz';
     const archivePath = path.join(tmpRoot, `herdr-core${ext}`);
@@ -655,7 +690,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     if (fix) log(`    fix: ${fix}`);
   };
 
-  log(`bond-app setup (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+  log(`bond-orchestrator setup (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
   // Step 1: Requirements (Node >= 22.15, Docker usable without sudo) via doctor
   const doctorReport = await runDoctor({
@@ -777,7 +812,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     }
   }
 
-  // Step 3: bond CLI and bond-app global npm packages (only if missing or below minimum)
+  // Step 3: bond CLI and bond-orchestrator global npm packages (only if missing or below minimum)
   const targetBondVersion = readBondVersionFromEnv();
   const bondRes = await runCommand('bond', ['--version'], 10_000);
   let bondVersion = bondRes.ok ? extractSemver(bondRes.stdout) : null;
@@ -814,36 +849,37 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     steps.push({ id: 'bond', ok: true, detail });
   }
 
-  // bond-app must be in npm's global install (what `bond-app service` and `update` use), not
+  // bond-orchestrator must be in npm's global install (what `bond-orchestrator service` and `update` use), not
   // just on the PATH: under `npx` the PATH has npx's temporary copy.
-  const installedBondAppVer = await globalNpmVersion(runCommand, '@jmanuelcorral/bond-app');
+  const installedBondAppVer = await globalNpmVersion(runCommand, ORCHESTRATOR_PACKAGE);
   const bondAppNeedsInstall =
     installedBondAppVer === null || compareVersions(installedBondAppVer, bondAppVersion) < 0;
 
   if (!bondAppNeedsInstall) {
     const detail = `${installedBondAppVer ?? bondAppVersion} (>= ${bondAppVersion})`;
-    logStep('✓', 'bond-app CLI', detail);
-    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+    logStep('✓', 'bond-orchestrator CLI', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, skipped: true, detail });
   } else if (dryRun) {
-    const detail = `would run: npm install -g @jmanuelcorral/bond-app@${bondAppVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
-    logStep('✓', 'bond-app CLI', detail);
-    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+    const detail = `would run: npm install -g ${ORCHESTRATOR_PACKAGE}@${bondAppVersion} ${ORCHESTRATOR_REGISTRY_ARG}`;
+    logStep('✓', 'bond-orchestrator CLI', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, skipped: true, detail });
   } else {
     const npmRes = await runCommand(
       'npm',
-      ['install', '-g', `@jmanuelcorral/bond-app@${bondAppVersion}`, NPM_PUBLIC_REGISTRY_ARG],
+      ['install', '-g', `${ORCHESTRATOR_PACKAGE}@${bondAppVersion}`, ORCHESTRATOR_REGISTRY_ARG],
       180_000
     );
     if (!npmRes.ok) {
-      const fix = `npm install -g @jmanuelcorral/bond-app@${bondAppVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
-      logStep('✗', 'bond-app CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
-      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
+      const fix = `npm install -g ${ORCHESTRATOR_PACKAGE}@${bondAppVersion} ${ORCHESTRATOR_REGISTRY_ARG}`;
+      logStep('✗', 'bond-orchestrator CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond-orchestrator', ok: false, detail: 'npm install failed' });
       return { ok: false, dryRun, steps, record: null };
     }
     const detail = `installed ${bondAppVersion}`;
-    logStep('✓', 'bond-app CLI', detail);
-    steps.push({ id: 'bond-app', ok: true, detail });
+    logStep('✓', 'bond-orchestrator CLI', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, detail });
   }
+  await removeLegacyOrchestrator(runCommand, dryRun, logStep, steps);
 
   // Step 4: Layout, mods, themes + optional desktop launcher
   let wantLauncher = false;
@@ -937,8 +973,8 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     steps.push({ id: 'service', ok: true, skipped: true, detail });
   } else if (!wantService) {
     const detail = options.noService
-      ? 'skipped (--no-service; run bond-app start in foreground)'
-      : 'skipped (run bond-app service install or bond-app start)';
+      ? 'skipped (--no-service; run bond-orchestrator start in foreground)'
+      : 'skipped (run bond-orchestrator service install or bond-orchestrator start)';
     logStep('✓', 'User service', detail);
     steps.push({ id: 'service', ok: true, skipped: true, detail });
   } else {
@@ -1000,7 +1036,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       steps.push({ id: 'open-herdr-app', ok: true, detail });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      logStep('!', 'Open herdr-app', `${msg} (run 'bond-app open' later)`);
+      logStep('!', 'Open herdr-app', `${msg} (run 'bond-orchestrator open' later)`);
       steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
     }
   } else {
@@ -1012,7 +1048,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
       steps.push({ id: 'open-herdr-app', ok: true, detail });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      logStep('!', 'Open herdr-app', `${msg} (run 'bond-app open' later)`);
+      logStep('!', 'Open herdr-app', `${msg} (run 'bond-orchestrator open' later)`);
       steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
     }
   }
@@ -1060,7 +1096,7 @@ export function warnFirstRunIfNeeded(opts: { dataDir?: string; deps?: SetupDeps 
   const dataDir = opts.dataDir ?? deps.dataDir ?? defaultDataDir({ platform: deps.platform, homeDir });
   if (readSetupRecord(dataDir)) return;
   const log = deps.log ?? console.log;
-  log("bond-app: initial setup has not been run yet. Run 'bond-app setup' to configure it.");
+  log("bond-orchestrator: initial setup has not been run yet. Run 'bond-orchestrator setup' to configure it.");
 }
 
 export async function maybeHandleFirstRun(opts: {
@@ -1080,13 +1116,13 @@ export async function maybeHandleFirstRun(opts: {
   const promptFn = deps.prompt ?? defaultPrompt;
 
   if (!isTTY) {
-    log("bond-app: initial setup has not been run yet. Run 'bond-app setup' to configure it.");
+    log("bond-orchestrator: initial setup has not been run yet. Run 'bond-orchestrator setup' to configure it.");
     return { ranSetup: false, setupOk: true };
   }
 
   const msg = opts.fromStart
-    ? "bond-app has not been set up yet. Run 'bond-app setup' first? [y/N] "
-    : "bond-app has not been set up yet. Run 'bond-app setup' now? [y/N] ";
+    ? "bond-orchestrator has not been set up yet. Run 'bond-orchestrator setup' first? [y/N] "
+    : "bond-orchestrator has not been set up yet. Run 'bond-orchestrator setup' now? [y/N] ";
   const ans = await promptFn(msg);
   if (!isYesAnswer(ans, false)) {
     return { ranSetup: false, setupOk: true };
@@ -1136,12 +1172,12 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     if (fix) log(`    fix: ${fix}`);
   };
 
-  log(`bond-app update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+  log(`bond-orchestrator update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
   // 1. Update bond the way it was installed, first: up to 1.16.8 it shipped its own `bond-app`
   //    bin, and npm would refuse to install bond-app over it (EEXIST). A bond from Homebrew
   //    (jmanuelcorral/tap/bond) or bond's own binary is not npm's: `npm install -g` hits EEXIST
-  //    on its file. A failure here warns and goes on: bond-app still gets updated.
+  //    on its file. A failure here warns and goes on: bond-orchestrator still gets updated.
   const bondOrigin = await (deps.bondOrigin ?? detectBondOrigin)(runCommand, platform);
   const bondUpdate: [string, string[]] = bondOrigin.kind === 'brew'
     ? ['brew', ['upgrade', BOND_BREW_FORMULA]]
@@ -1168,28 +1204,29 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     }
   }
 
-  // 2. Update @jmanuelcorral/bond-app via npm (public registry)
+  // 2. Update bond-orchestrator via npm (public registry)
   if (dryRun) {
-    const detail = `would run: npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
-    logStep('✓', 'bond-app', detail);
-    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+    const detail = `would run: npm install -g ${ORCHESTRATOR_PACKAGE}@latest ${ORCHESTRATOR_REGISTRY_ARG}`;
+    logStep('✓', 'bond-orchestrator', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, skipped: true, detail });
   } else {
     const npmRes = await runCommand(
       'npm',
-      ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
+      ['install', '-g', `${ORCHESTRATOR_PACKAGE}@latest`, ORCHESTRATOR_REGISTRY_ARG],
       180_000
     );
     if (!npmRes.ok) {
-      const fix = `npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
-      logStep('✗', 'bond-app', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
-      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
+      const fix = `npm install -g ${ORCHESTRATOR_PACKAGE}@latest ${ORCHESTRATOR_REGISTRY_ARG}`;
+      logStep('✗', 'bond-orchestrator', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond-orchestrator', ok: false, detail: 'npm install failed' });
       return { ok: false, dryRun, steps, imageOutdated: false };
     }
-    const ver = await globalNpmVersion(runCommand, '@jmanuelcorral/bond-app');
+    const ver = await globalNpmVersion(runCommand, ORCHESTRATOR_PACKAGE);
     const detail = ver ? `updated to ${ver}` : 'updated';
-    logStep('✓', 'bond-app', detail);
-    steps.push({ id: 'bond-app', ok: true, detail });
+    logStep('✓', 'bond-orchestrator', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, detail });
   }
+  await removeLegacyOrchestrator(runCommand, dryRun, logStep, steps);
 
   // 3. Reinstall layout, mods and themes into herdr-app
   if (dryRun) {
@@ -1231,7 +1268,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     ...deps.serviceDeps,
   };
   const svcStatus = await getServiceStatus({ port, host, dataDir, deps: serviceDeps });
-  if (svcStatus.supported && svcStatus.installed) {
+  if (svcStatus.supported && (svcStatus.installed || svcStatus.legacy)) {
     if (dryRun) {
       const detail = `would rewrite and restart user service (${svcStatus.serviceName})`;
       logStep('✓', 'User service', detail);
@@ -1339,7 +1376,7 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     log(`  ${icon} ${label}: ${detail}`);
   };
 
-  log(`bond-app uninstall (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+  log(`bond-orchestrator uninstall (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
   // 1. User service
   const serviceDeps: ServiceDeps = {
@@ -1349,7 +1386,7 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     ...deps.serviceDeps,
   };
   const svcStatus = await getServiceStatus({ port, host, dataDir, deps: serviceDeps });
-  if (svcStatus.supported && svcStatus.installed) {
+  if (svcStatus.supported && (svcStatus.installed || svcStatus.legacy)) {
     if (dryRun) {
       const detail = `would uninstall user service (${svcStatus.serviceName})`;
       logStep('✓', 'User service', detail);

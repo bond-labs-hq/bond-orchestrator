@@ -111,7 +111,7 @@ export function readBondVersionFromEnv(root: string = repoRoot): string {
 
 async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 10_000): Promise<CommandOutput> {
   try {
-    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-app');
+    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-orchestrator');
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
@@ -469,9 +469,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     fix: appOk
       ? undefined
       : fixByPlatform(platform, {
-          linux: `bond-app install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-          macos: `bond-app install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-          windows: `bond-app install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
+          linux: `bond-orchestrator install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
+          macos: `bond-orchestrator install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
+          windows: `bond-orchestrator install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
         }),
     meta: { home, ...appStatus },
   });
@@ -486,9 +486,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       essential: false,
       detail: `${dataDir} does not exist yet (created on first start)`,
       fix: fixByPlatform(platform, {
-        linux: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-app start)`,
-        macos: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-app start)`,
-        windows: `Run bond-app start to initialize ${dataDir}`,
+        linux: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-orchestrator start)`,
+        macos: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-orchestrator start)`,
+        windows: `Run bond-orchestrator start to initialize ${dataDir}`,
       }),
       meta: { dataDir, tokenPath },
     });
@@ -558,9 +558,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         essential: false,
         detail: `${dataDir} ok, token not created yet (generated on first start)`,
         fix: fixByPlatform(platform, {
-          linux: 'Run bond-app start once to generate the API token',
-          macos: 'Run bond-app start once to generate the API token',
-          windows: 'Run bond-app start once to generate the API token',
+          linux: 'Run bond-orchestrator start once to generate the API token',
+          macos: 'Run bond-orchestrator start once to generate the API token',
+          windows: 'Run bond-orchestrator start once to generate the API token',
         }),
         meta: { dataDir, tokenPath, tokenExists: false },
       });
@@ -593,9 +593,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     fix: healthOk
       ? undefined
       : fixByPlatform(platform, {
-          linux: `Start the orchestrator: bond-app start --port ${port}`,
-          macos: `Start the orchestrator: bond-app start --port ${port}`,
-          windows: `Start the orchestrator: bond-app start --port ${port}`,
+          linux: `Start the orchestrator: bond-orchestrator start --port ${port}`,
+          macos: `Start the orchestrator: bond-orchestrator start --port ${port}`,
+          windows: `Start the orchestrator: bond-orchestrator start --port ${port}`,
         }),
     meta: { host, port, running: healthOk },
   });
@@ -620,11 +620,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     svcStatusVal = 'ok';
   } else if (svcStatus.installed && !svcStatus.active) {
     svcStatusVal = 'warn';
-    svcFix = 'bond-app service start';
+    svcFix = 'bond-orchestrator service start';
   } else {
     svcStatusVal = 'warn';
-    svcDetail = 'not installed (orchestrator runs manually with bond-app start)';
-    svcFix = 'bond-app service install';
+    svcDetail = 'not installed (orchestrator runs manually with bond-orchestrator start)';
+    svcFix = 'bond-orchestrator service install';
   }
   checks.push({
     id: 'service',

@@ -13,7 +13,7 @@ import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
 const BOND_PIN = readBondVersionFromEnv();
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
 
 function okCmd(stdout: string): CommandOutput {
   return { ok: true, stdout, stderr: '' };
@@ -37,7 +37,7 @@ describe('bond-app doctor (P1)', () => {
     fs.mkdirSync(homeDir, { recursive: true });
     const unitDir = path.join(tmpDir, '.config', 'systemd', 'user');
     fs.mkdirSync(unitDir, { recursive: true });
-    fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\n', 'utf8');
+    fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\n', 'utf8');
   });
 
   afterEach(() => {
@@ -306,7 +306,7 @@ describe('bond-app doctor (P1)', () => {
       timeout: 15_000,
     });
     assert.strictEqual(res.status, 0);
-    assert.match(res.stdout, /Usage: bond-app doctor/);
+    assert.match(res.stdout, /Usage: bond-orchestrator doctor/);
     assert.match(res.stdout, /--json/);
   });
 });

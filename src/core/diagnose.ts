@@ -1,5 +1,5 @@
 /**
- * `bond-app diagnose`: everything needed to understand why bond-app misbehaves on a machine,
+ * `bond-orchestrator diagnose`: everything needed to understand why the orchestrator misbehaves on a machine,
  * in one zip, without secrets. Works with the orchestrator down (it reads files and runs the
  * same checks as doctor). `--issue` opens a GitHub issue with the summary (gh) and leaves the
  * zip for the person to attach: GitHub's API cannot attach files to an issue.
@@ -18,7 +18,7 @@ import { redactSecrets } from './handoff.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const ISSUE_REPO = 'jmanuelcorral/bond-app';
+export const ISSUE_REPO = 'bond-labs-hq/bond-orchestrator';
 /** How much of each log goes in (its end). */
 export const LOG_TAIL_BYTES = 1024 * 1024;
 
@@ -269,7 +269,7 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
   };
 
   const info = [
-    `bond-app ${o.version}`,
+    `bond-orchestrator ${o.version}`,
     `fecha ${new Date().toISOString()}`,
     `sistema ${os.platform()} ${os.release()} ${os.arch()} (${os.type()})`,
     `node ${process.version}`,
@@ -320,7 +320,7 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
     info.split('\n## Entorno')[0].trim(),
     '```',
     '',
-    '## bond-app doctor',
+    '## bond-orchestrator doctor',
     '',
     failing.length ? failing.join('\n') : 'Todo en orden.',
     '',

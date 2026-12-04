@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { runCli, queryStatus, openHerdrApp, handleStart, checkHttpHealth, relaunchSelf } from '../../src/cli.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
 const pkgVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version as string;
 
 function getFreePort(): Promise<number> {
@@ -82,7 +82,7 @@ describe('bond-app CLI (P8)', () => {
       for (const args of [['--help'], ['-h'], ['help'], []]) {
         const res = runBin(args);
         assert.strictEqual(res.status, 0, `failed for args ${args.join(' ')}: ${res.stderr}`);
-        assert.match(res.stdout, /Usage: bond-app <command> \[options\]/);
+        assert.match(res.stdout, /Usage: bond-orchestrator <command> \[options\]/);
         assert.match(res.stdout, /start/);
         assert.match(res.stdout, /install/);
         assert.match(res.stdout, /open/);
@@ -94,7 +94,7 @@ describe('bond-app CLI (P8)', () => {
       const res = runBin(['unknown-subcommand']);
       assert.strictEqual(res.status, 1);
       assert.match(res.stderr, /unknown command 'unknown-subcommand'/);
-      assert.match(res.stdout, /Usage: bond-app/);
+      assert.match(res.stdout, /Usage: bond-orchestrator/);
     });
   });
 
@@ -102,7 +102,7 @@ describe('bond-app CLI (P8)', () => {
     it('shows help with install --help', () => {
       const res = runBin(['install', '--help']);
       assert.strictEqual(res.status, 0);
-      assert.match(res.stdout, /Usage: bond-app install/);
+      assert.match(res.stdout, /Usage: bond-orchestrator install/);
       assert.match(res.stdout, /--home/);
       assert.match(res.stdout, /--api/);
     });
@@ -111,7 +111,7 @@ describe('bond-app CLI (P8)', () => {
       const installHome = path.join(tmpDir, 'install-home');
       const res = runBin(['install', '--home', installHome, '--skip-version-check']);
       assert.strictEqual(res.status, 0, res.stderr);
-      assert.match(res.stdout, /bond-app: installed in/);
+      assert.match(res.stdout, /bond-orchestrator: installed in/);
       assert.ok(fs.existsSync(path.join(installHome, 'layouts', 'bond.json')));
       assert.ok(fs.existsSync(path.join(installHome, 'mods', 'bond-board', '.bond-app')));
       assert.ok(fs.existsSync(path.join(installHome, 'themes', 'bond-dark.json')));
@@ -166,7 +166,7 @@ describe('bond-app CLI (P8)', () => {
     it('reports running with exit 0 when orchestrator /health responds 200', () => {
       const res = runBin(['status', '--port', String(mockPort), '--data-dir', testDataDir, '--home', testHome]);
       assert.strictEqual(res.status, 0, res.stderr);
-      assert.match(res.stdout, new RegExp(`bond-app: running \\(http://127\\.0\\.0\\.1:${mockPort}\\)`));
+      assert.match(res.stdout, new RegExp(`bond-orchestrator: running \\(http://127\\.0\\.0\\.1:${mockPort}\\)`));
     });
 
     it('reports running with --json with exit 0 and valid JSON', () => {
@@ -181,7 +181,7 @@ describe('bond-app CLI (P8)', () => {
       const unusedPort = await getFreePort();
       const res = runBin(['status', '--port', String(unusedPort), '--data-dir', testDataDir, '--home', testHome]);
       assert.strictEqual(res.status, 1);
-      assert.match(res.stdout, /bond-app: stopped/);
+      assert.match(res.stdout, /bond-orchestrator: stopped/);
     });
 
     it('reports stopped with exit 0 and { running: false } when using --json (L5 dynamic port)', async () => {
@@ -197,7 +197,7 @@ describe('bond-app CLI (P8)', () => {
     it('shows help with open --help', () => {
       const res = runBin(['open', '--help']);
       assert.strictEqual(res.status, 0);
-      assert.match(res.stdout, /Usage: bond-app open/);
+      assert.match(res.stdout, /Usage: bond-orchestrator open/);
       assert.match(res.stdout, /--timeout/);
     });
 
@@ -307,7 +307,7 @@ exit 0
     it('shows help with start --help', () => {
       const res = runBin(['start', '--help']);
       assert.strictEqual(res.status, 0);
-      assert.match(res.stdout, /Usage: bond-app start/);
+      assert.match(res.stdout, /Usage: bond-orchestrator start/);
       assert.match(res.stdout, /--port/);
       assert.match(res.stdout, /--data-dir/);
     });
@@ -455,7 +455,7 @@ exit 0
       );
       assert.strictEqual(installRes.status, 0, `npm install -g failed: ${installRes.stderr}`);
 
-      const installedBin = path.join(globalPrefix, 'bin', 'bond-app');
+      const installedBin = path.join(globalPrefix, 'bin', 'bond-orchestrator');
       assert.ok(fs.existsSync(installedBin), `Installed binary does not exist at ${installedBin}`);
 
       // Run the globally installed binary - version check is dynamic (L5)
@@ -471,7 +471,7 @@ exit 0
         timeout: 10_000,
       });
       assert.strictEqual(helpRes.status, 0, `Installed binary --help failed: ${helpRes.stderr}`);
-      assert.match(helpRes.stdout, /Usage: bond-app <command> \[options\]/);
+      assert.match(helpRes.stdout, /Usage: bond-orchestrator <command> \[options\]/);
       assert.match(helpRes.stdout, /start/);
       assert.match(helpRes.stdout, /install/);
       assert.match(helpRes.stdout, /open/);
