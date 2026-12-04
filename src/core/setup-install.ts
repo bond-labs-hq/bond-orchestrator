@@ -457,6 +457,61 @@ function replaceSymlinkOrCopy(target: string, linkPath: string, isWindows: boole
   }
 }
 
+type RunCommand = (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
+
+/**
+ * What Bond's own `install.sh` does to `Bond.app` before it goes into ~/Applications. Bond
+ * ships without a certificate (decision: no signing), and editing the bundle breaks the
+ * signature it has, so a bundle that isn't Developer ID signed gets, as in `install.sh`:
+ * `LSEnvironment:PATH` with `localBinDir` first (opened from Finder, Bond must find `hc` and
+ * `bond`), then an ad hoc signature over the whole bundle. A Developer ID bundle is never
+ * changed (macOS permissions follow its signing identity): its signature is only verified.
+ */
+export async function prepareMacBundle(
+  bundle: string,
+  localBinDir: string,
+  runCommand: RunCommand,
+): Promise<{ ok: true; signature: 'developer-id' | 'adhoc' } | { ok: false; error: string }> {
+  const codesign = '/usr/bin/codesign';
+  const shown = await runCommand(codesign, ['-dvv', bundle]);
+  // codesign -d prints its report on stderr.
+  const report = `${shown.stdout}\n${shown.stderr}\n${shown.error ?? ''}`;
+  let developerId = false;
+  if (shown.ok) {
+    if (/^Authority=Developer ID Application:/m.test(report)) developerId = true;
+    else if (!/^Signature=adhoc$/m.test(report)) {
+      return { ok: false, error: `cannot determine Bond.app's signature: ${report.trim()}` };
+    }
+  } else if (!/: code object is not signed at all$/m.test(report)) {
+    return { ok: false, error: `cannot determine Bond.app's signature: ${report.trim()}` };
+  }
+
+  if (developerId) {
+    const verified = await runCommand(codesign, ['--verify', '--deep', '--strict', bundle]);
+    if (!verified.ok) {
+      return { ok: false, error: `invalid Bond.app signature: ${(verified.stderr || verified.error || '').trim()}` };
+    }
+    return { ok: true, signature: 'developer-id' };
+  }
+
+  const plist = path.join(bundle, 'Contents', 'Info.plist');
+  const pathValue = `${localBinDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
+  const plistBuddy = '/usr/libexec/PlistBuddy';
+  // `Add` fails when the key is already there (a bundle that carries one): then `Set`.
+  const added = await runCommand(plistBuddy, ['-c', `Add :LSEnvironment:PATH string ${pathValue}`, plist]);
+  if (!added.ok) {
+    const set = await runCommand(plistBuddy, ['-c', `Set :LSEnvironment:PATH ${pathValue}`, plist]);
+    if (!set.ok) {
+      return { ok: false, error: `could not set PATH in Bond.app's Info.plist: ${(set.stderr || set.error || added.stderr || '').trim()}` };
+    }
+  }
+  const signed = await runCommand(codesign, ['--force', '--sign', '-', bundle]);
+  if (!signed.ok) {
+    return { ok: false, error: `ad hoc signing of Bond.app failed: ${(signed.stderr || signed.error || '').trim()}` };
+  }
+  return { ok: true, signature: 'adhoc' };
+}
+
 /**
  * Install Bond from its release manifest, as Bond's own installers do: Linux into
  * ~/.local/share/bond-app (archive folder `bond-app/`) linked from ~/.local/bin/bond-app;
@@ -561,8 +616,29 @@ async function installBondAppFromManifest(params: {
     if (platform !== 'win32') {
       fs.chmodSync(appExecutableIn(stageDir, platform), 0o755);
     }
+    let signNote = '';
+    if (platform === 'darwin') {
+      const prepared = await prepareMacBundle(stageDir, localBinDir, runCommand);
+      if (!prepared.ok) {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+        return {
+          ok: false,
+          version: installedVersion,
+          installed: false,
+          detail: `aborted without modifying installed files: ${prepared.error}`,
+        };
+      }
+      signNote = prepared.signature === 'adhoc' ? ', signed ad hoc' : ', Developer ID signature verified';
+    }
     fs.rmSync(installDir, { recursive: true, force: true });
     fs.renameSync(stageDir, installDir);
+    if (platform === 'darwin') {
+      // So Finder and Spotlight know the new bundle; harmless if it fails.
+      await runCommand(
+        '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
+        ['-f', installDir],
+      );
+    }
 
     const installedBin = appExecutableIn(installDir, platform);
     if (platform === 'win32') {
@@ -583,7 +659,7 @@ async function installBondAppFromManifest(params: {
       ok: true,
       version: manifest.version,
       installed: true,
-      detail: `installed ${manifest.version} to ${installDir} (linked ${linkPath})`,
+      detail: `installed ${manifest.version} to ${installDir} (linked ${linkPath}${signNote})`,
       binPath: linkPath,
     };
   } finally {

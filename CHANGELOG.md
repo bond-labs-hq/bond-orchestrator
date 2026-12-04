@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1 — 2026-12-04
+
+- **Bond se firma ad hoc en macOS.** `setup` y `update` preparan `Bond.app` como su `install.sh`: si no lleva firma Developer ID, añaden `LSEnvironment:PATH` (con `~/.local/bin` primero, para que Bond abierto desde Finder encuentre `hc` y `bond`) y lo firman ad hoc con `codesign --force --sign -`; después lo registran en LaunchServices. Una firma Developer ID no se toca, solo se verifica. Si falla, no se toca lo instalado ([src/core/setup-install.ts](src/core/setup-install.ts), `prepareMacBundle`).
+
 ## v0.4.0 — 2026-12-04
 
 - **bond fijado a 1.18.0**, su primera versión como `@bond-labs-hq/bond` (`BOND_VERSION` en `runner/versions.env`): `setup` exige al menos esa versión y la imagen del runner la instala. Hay que reconstruir la imagen desde Ajustes → Imagen.
