@@ -1,5 +1,10 @@
 # Changelog
 
+## Sin publicar
+
+- **Túneles a un puerto local fijo.** `bond-app preview <puerto> [puerto_local|--same]` dentro del run y `POST /api/v1/runs/:id/tunnels` con `local_port` abren el túnel en ese puerto de `127.0.0.1` (o en el mismo que el del contenedor con `--same`); si está ocupado, lo dicen. Sin él, puerto automático como antes. El diálogo «Puertos web» del tablero llega con Bond.
+- **Artefactos de hasta 100 MiB** por fichero (antes 25 MiB).
+
 ## v0.4.1 — 2026-12-04
 
 - **Bond se firma ad hoc en macOS.** `setup` y `update` preparan `Bond.app` como su `install.sh`: si no lleva firma Developer ID, añaden `LSEnvironment:PATH` (con `~/.local/bin` primero, para que Bond abierto desde Finder encuentre `hc` y `bond`) y lo firman ad hoc con `codesign --force --sign -`; después lo registran en LaunchServices. Una firma Developer ID no se toca, solo se verifica. Si falla, no se toca lo instalado ([src/core/setup-install.ts](src/core/setup-install.ts), `prepareMacBundle`).
