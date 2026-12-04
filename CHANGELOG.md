@@ -1,6 +1,6 @@
 # Changelog
 
-## Sin publicar
+## v0.4.2 — 2026-12-04
 
 - **Túneles a un puerto local fijo.** `bond-app preview <puerto> [puerto_local|--same]` dentro del run y `POST /api/v1/runs/:id/tunnels` con `local_port` abren el túnel en ese puerto de `127.0.0.1` (o en el mismo que el del contenedor con `--same`); si está ocupado, lo dicen. Sin él, puerto automático como antes. El diálogo «Puertos web» del tablero llega con Bond.
 - **Artefactos de hasta 100 MiB** por fichero (antes 25 MiB).
