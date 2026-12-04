@@ -26,4 +26,4 @@ description: Publicar reportes, capturas, logs y artefactos generados dentro del
 
 - **Nunca guardes credenciales, tokens, `.env` ni secretos** en `/workspace/artifacts`.
 - No muevas los artefactos dentro del repo git (`/workspace/repo` o `/workspace/hub`) salvo que la tarea pida explícitamente versionarlos.
-- Cuando dejes reportes listos, indícale al usuario los ficheros creados en `/workspace/artifacts` y dile que puede abrirlos, imprimirlos o descargarlos desde **«Artefactos…»** en la sesión de `herdr-app`.
+- Cuando dejes reportes listos, indícale al usuario los ficheros creados en `/workspace/artifacts` y dile que puede abrirlos, imprimirlos o descargarlos desde **«Artefactos…»** en la sesión de Bond (`bond-app`).

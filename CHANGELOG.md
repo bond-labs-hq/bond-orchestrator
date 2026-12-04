@@ -1,5 +1,15 @@
 # Changelog
 
+## Sin publicar
+
+### Cambios importantes
+
+- **El orquestador pasa a ser `bond-orchestrator`.** El paquete npm es ahora `@bond-labs-hq/bond-orchestrator` (repo [bond-labs-hq/bond-orchestrator](https://github.com/bond-labs-hq/bond-orchestrator)) y su comando `bond-orchestrator` (`bin/bond-orchestrator.js`): `bond-app` es desde ahora **Bond**, la app de escritorio (fork de herdr-app). Se instala con `npx -y @bond-labs-hq/bond-orchestrator@latest setup`; los `bond-app update` de versiones anteriores siguen instalando el paquete viejo, así que hay que pasar una vez por ese `setup`. `setup` y `update` desinstalan `@jmanuelcorral/bond-app` (su `bond-app` taparía al de Bond en el `PATH`). Se conservan `~/.bond-app`, el token, las variables `BOND_APP_*`, `BOND_APP=1`, los nombres de contenedores, redes y máquinas de hc, la API y el comando `bond-app` de dentro de cada run (`pr`, `ask`, `answer`, `loop`, `preview`).
+- **Servicio de usuario `bond-orchestrator`.** La unidad de systemd es `bond-orchestrator.service`, la etiqueta de launchd `io.github.bond-labs-hq.orchestrator` y la tarea de Windows `bond-orchestrator`. `service install`, `uninstall` y `update` paran y quitan el servicio antiguo `bond-app` si sigue ahí ([src/core/service.ts](src/core/service.ts)).
+- **La interfaz es Bond (`bond-app`) en vez de herdr-app.** `setup` instala Bond **0.1.20** o posterior desde `https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json` (sha256 verificado) donde lo ponen sus instaladores: `~/.local/share/bond-app` con `~/.local/bin/bond-app` en Linux, `~/Applications/Bond.app` en macOS y `%LOCALAPPDATA%\Programs\bond-app` (en el `PATH`) en Windows. `open`, `status`, `doctor` (comprobación `bond-app`) y `diagnose` miran Bond y su home `~/.config/bond-app` (o `$HERDR_APP_HOME`). Un `bond-app` que no responde a `--version` como Bond no cuenta. `hc` sigue siendo el de herdr. `setup.json` guarda `bond_app` en lugar de `herdr_app`.
+- **Ya no se instala la interfaz.** Bond trae de serie el layout `bond` (su único layout), los siete mods `bond-*` y los temas `bond-light`/`bond-dark`: se borran `app/`, `scripts/app-install.ts`, `npm run app:install`, `npm run test:ui` y el lanzador de escritorio «bond» (Bond tiene el suyo). `bond-orchestrator install` solo lo explica. Desaparecen `--api` y `--token-file`: el tablero usa siempre el puerto por defecto (`http://127.0.0.1:6969/api/v1`) y el token de `~/.bond-app/token`. `setup` y `uninstall` quitan lo que las versiones anteriores instalaron en `~/.config/herdr-app` y el lanzador viejo, solo lo marcado como suyo (marca `.bond-app` y hashes del manifiesto; [src/core/legacy-ui.ts](src/core/legacy-ui.ts)). `doctor` ya no comprueba layout, mods ni temas.
+- **Pruebas.** Las de los mods (`tests/ui` y las del modelo del tablero y de Ajustes que había en `tests/unit`) se van con los mods al repo de Bond; la ida y vuelta de `parseHubCreateInput` queda en [tests/unit/hub-create.test.ts](tests/unit/hub-create.test.ts) y la limpieza de lo heredado en [tests/unit/legacy-ui.test.ts](tests/unit/legacy-ui.test.ts).
+
 ## v0.3.30 — 2026-12-04
 
 ### Novedades
