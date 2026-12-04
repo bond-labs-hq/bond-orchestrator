@@ -1,7 +1,8 @@
 # Changelog
 
-## Sin publicar
+## v0.4.0 — 2026-12-04
 
+- **bond fijado a 1.18.0**, su primera versión como `@bond-labs-hq/bond` (`BOND_VERSION` en `runner/versions.env`): `setup` exige al menos esa versión y la imagen del runner la instala. Hay que reconstruir la imagen desde Ajustes → Imagen.
 - Bond 1.0.0 o posterior: la primera release de Bond se numera 1.0.0.
 
 - **herdr-core fijado a 0.1.22.** `setup` instala esa versión exacta (`core/0.1.22/manifest.json`), nunca la última de upstream; la imagen del runner pasa de hc 0.1.17 a 0.1.22 (hay que reconstruirla desde Ajustes → Imagen). Es la misma versión que fija Bond. Subirla es un cambio deliberado en `HC_VERSION`, el Dockerfile y Bond.
