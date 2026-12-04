@@ -98,30 +98,14 @@ describe('bond-app CLI (P8)', () => {
     });
   });
 
-  describe('bond-app install', () => {
-    it('shows help with install --help', () => {
-      const res = runBin(['install', '--help']);
-      assert.strictEqual(res.status, 0);
-      assert.match(res.stdout, /Usage: bond-orchestrator install/);
-      assert.match(res.stdout, /--home/);
-      assert.match(res.stdout, /--api/);
-    });
-
-    it('installs layout, mods, and themes into specified home with --skip-version-check', () => {
+  describe('bond-orchestrator install', () => {
+    it('installs nothing and says Bond ships the layout, mods and themes', () => {
       const installHome = path.join(tmpDir, 'install-home');
-      const res = runBin(['install', '--home', installHome, '--skip-version-check']);
+      const res = runBin(['install', '--home', installHome]);
       assert.strictEqual(res.status, 0, res.stderr);
-      assert.match(res.stdout, /bond-orchestrator: installed in/);
-      assert.ok(fs.existsSync(path.join(installHome, 'layouts', 'bond.json')));
-      assert.ok(fs.existsSync(path.join(installHome, 'mods', 'bond-board', '.bond-app')));
-      assert.ok(fs.existsSync(path.join(installHome, 'themes', 'bond-dark.json')));
-    });
-
-    it('removes launcher cleanly with --remove-launcher in sandboxed XDG (M4)', () => {
-      // Must run with sandboxed XDG_DATA_HOME so it never touches real user state
-      const res = runBin(['install', '--remove-launcher']);
-      assert.strictEqual(res.status, 0);
-      assert.match(res.stdout, /launcher/);
+      assert.match(res.stdout, /nothing to install\. Bond \(bond-app\) ships the bond layout/);
+      assert.match(res.stdout, /bond-orchestrator uninstall/);
+      assert.ok(!fs.existsSync(installHome));
     });
   });
 

@@ -399,7 +399,6 @@ describe('bond-app service (P3)', () => {
       getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
       checkHealth: async () => ({ ok: svcActive }),
       fetchSetupState: async () => null,
-      checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
       serviceDeps: { homeDir, xdgConfigHome },
       runCommand: async (cmd, args) => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
@@ -445,15 +444,6 @@ describe('bond-app service (P3)', () => {
       log: () => {},
       errorLog: () => {},
       fetch: (async () => ({ ok: false, status: 404, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) })) as unknown as FetchLike,
-      installApp: () => ({
-        home: path.join(homeDir, '.config', 'herdr-app'),
-        layout: 'bond',
-        mods: ['bond-board'],
-        themes: ['bond-dark'],
-        launcher: null,
-        checked: [],
-        versions: { herdrApp: '0.1.18', hc: '0.1.22' },
-      }),
       doctorDeps: {
         expectedRecipeHash: () => 'deadbeef01234567',
         getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,

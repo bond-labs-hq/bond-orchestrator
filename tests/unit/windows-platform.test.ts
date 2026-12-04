@@ -39,13 +39,7 @@ import {
   stopWindowsTask,
   uninstallWindowsTask,
 } from '../../src/core/service-windows.ts';
-import {
-
-  buildWindowsShortcutPs,
-  install,
-  launcherPaths,
-  removeLauncher,
-} from '../../scripts/app-install.ts';
+import { launcherPaths, removeLegacyLauncher } from '../../src/core/legacy-ui.ts';
 import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
 /** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
 const BOND_PIN = readBondVersionFromEnv();
@@ -206,7 +200,6 @@ describe('P5 Windows platform support', () => {
         getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
         checkHealth: async () => ({ ok: true, statusCode: 200 }),
         fetchSetupState: async () => null,
-        checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
         ...overrides,
       };
     }
@@ -275,58 +268,25 @@ describe('P5 Windows platform support', () => {
     });
   });
 
-  describe('scripts/app-install.ts Windows .lnk launcher', () => {
-    it('creates Start Menu .lnk via PowerShell WScript.Shell and removes it cleanly', () => {
-      const home = path.join(tmpDir, 'herdr-home');
+  describe('legacy «bond» Start Menu launcher', () => {
+    it('removes the .lnk and files older versions wrote, by their manifest', () => {
       const appData = path.join(tmpDir, 'AppData', 'Roaming');
-      const psCalls: Array<{ cmd: string; args: string[] }> = [];
-
-      const res = install({
-        home,
-        api: 'http://127.0.0.1:3000/api/v1',
-        tokenFile: path.join(tmpDir, 'token'),
-        check: false,
-        skipVersionCheck: true,
-        force: false,
-        launcher: true,
-        dataHome: appData,
-        customHome: true,
-        platform: 'win32',
-        runCommand: (cmd, args) => {
-          psCalls.push({ cmd, args });
-          // Simulate PowerShell creating the .lnk file
-          const lnk = launcherPaths(appData, 'win32').desktop;
-          fs.mkdirSync(path.dirname(lnk), { recursive: true });
-          fs.writeFileSync(lnk, 'FAKE_LNK');
-        },
-      });
-
       const expected = launcherPaths(appData, 'win32');
       assert.strictEqual(expected.desktop, path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'bond.lnk'));
       assert.strictEqual(expected.icon, path.join(appData, 'bond-app', 'bond-app.ico'));
-      assert.ok(res.launcher);
-      assert.strictEqual(res.launcher!.desktop, expected.desktop);
-      assert.ok(fs.existsSync(expected.desktop));
-      assert.ok(fs.existsSync(expected.icon));
-      assert.ok(fs.existsSync(expected.script));
-      assert.ok(fs.readFileSync(expected.script, 'utf8').includes(`set "HERDR_APP_HOME=${home}"`));
-      assert.strictEqual(psCalls.length, 1);
-      assert.strictEqual(psCalls[0].cmd, 'powershell');
-      assert.ok(psCalls[0].args.join(' ').includes('WScript.Shell'));
-      assert.ok(psCalls[0].args.join(' ').includes('bond.lnk'));
-      assert.ok(psCalls[0].args.join(' ').includes('IconLocation'));
-      assert.ok(psCalls[0].args.join(' ').includes('bond-app.ico,0'));
+      const files: Record<string, string> = {};
+      for (const f of [expected.desktop, expected.icon, expected.script]) {
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, f);
+        files[f] = crypto.createHash('sha256').update(f).digest('hex');
+      }
+      fs.writeFileSync(path.join(appData, 'bond-app', '.installed'), JSON.stringify({ installed_by: 'bond-app', files }));
 
-      const ps = buildWindowsShortcutPs(expected.desktop, expected.script, expected.icon);
-      assert.ok(ps.includes('CreateShortcut'));
-      assert.ok(ps.includes('$s.IconLocation'));
-      assert.ok(ps.includes('bond-app.ico,0'));
-
-      const removed = removeLauncher(appData, { platform: 'win32' });
-      assert.ok(removed.removed.includes(expected.desktop));
-      assert.ok(removed.removed.includes(expected.script));
+      const removed = removeLegacyLauncher(appData, { platform: 'win32' });
+      assert.deepStrictEqual(removed.removed.sort(), Object.keys(files).sort());
       assert.strictEqual(removed.kept.length, 0);
       assert.ok(!fs.existsSync(expected.desktop));
+      assert.ok(!fs.existsSync(path.join(appData, 'bond-app')), 'its folder goes too');
     });
   });
 
@@ -347,7 +307,6 @@ describe('P5 Windows platform support', () => {
       let hcInstalled = false;
 
       const res = await runSetup({
-        noLauncher: true,
         deps: {
           platform: 'win32',
           arch: 'x64',

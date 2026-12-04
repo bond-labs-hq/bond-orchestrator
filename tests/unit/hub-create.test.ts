@@ -43,6 +43,17 @@ describe('Nuevo hub: the request', () => {
     ]);
   });
 
+  it('accepts as it is the body the «Nuevo hub» form of Bond\'s bond-board sends', () => {
+    // The form (bond-board's model.js, in the Bond repo) builds exactly this body; the
+    // orchestrator must read it back unchanged.
+    const body = {
+      name: 'tienda', base: 'main', target: { kind: 'github', owner: 'acme', repo: 'tienda', private: true },
+      repos: [{ url: 'https://github.com/acme/front', base: 'develop', description: 'la web en React' }, { url: 'https://dev.azure.com/acme/Shop/_git/api', base: 'main' }],
+      align: true,
+    };
+    assert.deepStrictEqual(parseHubCreateInput(body), body, 'the same thing on both sides');
+  });
+
   it('says what is wrong', () => {
     const bad = (body: Record<string, unknown>, re: RegExp) => assert.throws(() => parseHubCreateInput(body), (e: unknown) => e instanceof HubCreateError && re.test(e.message));
     bad({ name: '-x', target: { kind: 'existing', url: 'https://github.com/a/b' } }, /nombre del hub/);

@@ -20,12 +20,36 @@ import {
   type FetchLike,
   type SetupDeps,
 } from '../../src/core/setup-install.ts';
-import { install, removeApp } from '../../scripts/app-install.ts';
+import { removeLegacyApp } from '../../src/core/legacy-ui.ts';
 import { runCli } from '../../src/cli.ts';
 import type { CommandOutput } from '../../src/core/doctor.ts';
 import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
 /** bond's pin in runner/versions.env: the minimum setup and doctor ask for. */
 const BOND_PIN = readBondVersionFromEnv();
+/**
+ * What versions up to 0.3.30 left in a herdr-app home and the XDG data dir: two marked mods,
+ * the layout and a theme they hashed, and the «bond» launcher with its manifest.
+ */
+function oldInstall(home: string, dataHome: string): void {
+  const sha = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
+  const marker = JSON.stringify({ installed_by: 'bond-app', layout_sha256: sha('{}'), themes_sha256: { 'bond-dark.json': sha('{"d":1}') } });
+  for (const mod of ['bond-board', 'bond-settings']) {
+    fs.mkdirSync(path.join(home, 'mods', mod), { recursive: true });
+    fs.writeFileSync(path.join(home, 'mods', mod, '.bond-app'), marker);
+  }
+  fs.mkdirSync(path.join(home, 'layouts'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'layouts', 'bond.json'), '{}');
+  fs.mkdirSync(path.join(home, 'themes'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'themes', 'bond-dark.json'), '{"d":1}');
+  const files: Record<string, string> = {};
+  for (const f of [path.join(dataHome, 'applications', 'bond-app.desktop'), path.join(dataHome, 'bond-app', 'bond-launch')]) {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, 'old');
+    files[f] = sha('old');
+  }
+  fs.writeFileSync(path.join(dataHome, 'bond-app', '.installed'), JSON.stringify({ installed_by: 'bond-app', files }));
+}
+
 /** What `npm ls -g --json <pkg>` prints with bond-app at `version` in the global install. */
 const npmLsGlobal = (version: string) => JSON.stringify({ dependencies: { '@bond-labs-hq/bond-orchestrator': { version } } });
 
@@ -86,6 +110,7 @@ describe('bond-app setup (P2)', () => {
       homeDir,
       dataDir,
       herdrAppHome,
+      legacyHerdrAppHome: herdrAppHome,
       xdgDataHome,
       platform: 'linux',
       arch: 'x64',
@@ -261,6 +286,7 @@ describe('bond-app setup (P2)', () => {
       },
     });
 
+    oldInstall(herdrAppHome, xdgDataHome);
     const res = await runSetup({ yes: true, deps });
     assert.strictEqual(res.ok, true);
     assert.ok(res.record);
@@ -299,10 +325,12 @@ describe('bond-app setup (P2)', () => {
     assert.ok(!commandsRun.some((c) => c.cmd === 'docker' && c.args.includes('build')));
     assert.ok(logs.some((l) => l.includes('Runner image') && l.includes('wizard')));
 
-    // Layout, mods, themes & launcher installed
-    assert.ok(fs.existsSync(path.join(herdrAppHome, 'layouts', 'bond.json')));
-    assert.ok(fs.existsSync(path.join(herdrAppHome, 'mods', 'bond-board', '.bond-app')));
-    assert.ok(fs.existsSync(path.join(xdgDataHome, 'applications', 'bond-app.desktop')));
+    // Bond ships the layout, mods and themes: setup installs none, and takes away what older
+    // versions put in herdr-app (oldInstall, before the run).
+    assert.ok(!fs.existsSync(path.join(herdrAppHome, 'layouts', 'bond.json')));
+    assert.ok(!fs.existsSync(path.join(herdrAppHome, 'mods', 'bond-board')));
+    assert.ok(!fs.existsSync(path.join(xdgDataHome, 'applications', 'bond-app.desktop')));
+    assert.ok(res.steps.some((st) => st.id === 'legacy-app' && /removed 6 item/.test(st.detail)), JSON.stringify(res.steps));
 
     // Data dir 0700 & token 0600 & setup.json
     if (process.platform !== 'win32') {
@@ -316,7 +344,6 @@ describe('bond-app setup (P2)', () => {
     fetchCalls.length = 0;
     commandsRun.length = 0;
     const res2 = await runSetup({
-      noLauncher: true,
       deps: {
         ...deps,
         now: () => new Date('2026-11-26T00:00:00.000Z'),
@@ -459,7 +486,7 @@ describe('bond-app setup (P2)', () => {
     assert.strictEqual(res.status, 0, res.stderr);
     assert.match(res.stdout, /Usage: bond-orchestrator setup/);
     assert.match(res.stdout, /--yes/);
-    assert.match(res.stdout, /--no-launcher/);
+    assert.doesNotMatch(res.stdout, /--no-launcher/);
     assert.match(res.stdout, /--dry-run/);
   });
 
@@ -475,7 +502,6 @@ describe('bond-app setup (P2)', () => {
 
       const npmCalls: string[][] = [];
       const systemctlCalls: string[][] = [];
-      let appInstalled = false;
       const logs: string[] = [];
 
       const res = await runUpdate({
@@ -507,10 +533,6 @@ describe('bond-app setup (P2)', () => {
             if (cmd === 'docker' && args[0] === 'image') return okCmd('old-recipe-hash');
             return okCmd('');
           },
-          installApp: (opts) => {
-            appInstalled = true;
-            return { home: opts.home, mods: ['bond-board'], layout: path.join(opts.home, 'layouts', 'bond.json'), versions: { herdrApp: '0.1.18', hc: '0.1.22' }, checked: [], themes: ['bond-dark.json'], launcher: null };
-          },
           bondOrigin: async () => ({ kind: 'npm', path: '/usr/lib/node_modules/@jmanuelcorral/bond/bin/bond.mjs' }),
           // The runner's own XDG_CONFIG_HOME (GitHub Actions sets it) must not leak in.
           serviceDeps: { xdgConfigHome: path.join(homeDir, '.config') },
@@ -523,7 +545,6 @@ describe('bond-app setup (P2)', () => {
 
       assert.strictEqual(res.ok, true);
       assert.strictEqual(res.imageOutdated, true);
-      assert.strictEqual(appInstalled, true);
       // bond first: up to 1.16.8 it owned the `bond-app` bin and npm refused bond-app over it.
       assert.deepStrictEqual(npmCalls.filter((a) => a[0] === 'install'), [
         ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
@@ -560,7 +581,6 @@ describe('bond-app setup (P2)', () => {
               if (cmd === 'bond') return okCmd('bond 1.17.0');
               return okCmd('');
             },
-            installApp: (opts) => ({ home: opts.home, mods: [], layout: '', versions: { herdrApp: '0.1.18', hc: '0.1.22' }, checked: [], themes: [], launcher: null }),
             doctorDeps: { checkHealth: async () => ({ ok: false }) },
           },
         });
@@ -587,7 +607,6 @@ describe('bond-app setup (P2)', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-dry-'));
     try {
       let ranNpm = false;
-      let ranInstall = false;
       const res = await runUpdate({
         dryRun: true,
         dataDir: path.join(homeDir, '.bond-app'),
@@ -600,10 +619,6 @@ describe('bond-app setup (P2)', () => {
             if (cmd === 'npm' && args[0] !== 'ls') ranNpm = true; // npm ls only reads
             return okCmd('');
           },
-          installApp: () => {
-            ranInstall = true;
-            throw new Error('should not install in dry-run');
-          },
           bondOrigin: async () => ({ kind: 'npm', path: null }),
           doctorDeps: { checkHealth: async () => ({ ok: false }) },
         },
@@ -611,13 +626,12 @@ describe('bond-app setup (P2)', () => {
       assert.strictEqual(res.ok, true);
       assert.strictEqual(res.dryRun, true);
       assert.strictEqual(ranNpm, false);
-      assert.strictEqual(ranInstall, false);
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
 
-  it('uninstall removes service, bond-app mods/layout/themes and launcher, keeps foreign files and ~/.bond-app without --purge', async () => {
+  it('uninstall removes the service and what older versions put in herdr-app (layout, mods, themes, launcher), keeps foreign files and ~/.bond-app without --purge', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-uninstall-'));
     try {
       const dataDir = path.join(homeDir, '.bond-app');
@@ -629,19 +643,8 @@ describe('bond-app setup (P2)', () => {
       fs.mkdirSync(unitDir, { recursive: true });
       fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\nDescription=bond-app\n');
 
-      // Install real layout/mods/themes + launcher into sandboxed home
-      install({
-        home: herdrHome,
-        api: 'http://127.0.0.1:3000/api/v1',
-        tokenFile: path.join(dataDir, 'token'),
-        check: false,
-        skipVersionCheck: true,
-        force: false,
-        launcher: true,
-        dataHome: xdgData,
-        customHome: true,
-        platform: 'linux',
-      });
+      // What older versions installed into the sandboxed herdr-app home and XDG data dir
+      oldInstall(herdrHome, xdgData);
       // Add a foreign mod and a foreign theme that must NOT be removed
       const foreignMod = path.join(herdrHome, 'mods', 'bond-custom');
       fs.mkdirSync(foreignMod, { recursive: true });
@@ -716,13 +719,13 @@ describe('bond-app setup (P2)', () => {
     }
   });
 
-  it('removeApp never removes a foreign bond-* mod without .bond-app marker', () => {
+  it('removeLegacyApp never removes a foreign bond-* mod without .bond-app marker', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-remove-app-'));
     try {
       const foreignBoard = path.join(tmp, 'mods', 'bond-board');
       fs.mkdirSync(foreignBoard, { recursive: true });
       fs.writeFileSync(path.join(foreignBoard, 'main.js'), '// foreign');
-      const { removed, kept } = removeApp(tmp);
+      const { removed, kept } = removeLegacyApp(tmp);
       assert.deepStrictEqual(removed, []);
       assert.deepStrictEqual(kept, [foreignBoard]);
       assert.strictEqual(fs.existsSync(foreignBoard), true);
@@ -788,13 +791,13 @@ describe('bond-app setup (P2)', () => {
       });
 
     const dryLogs: string[] = [];
-    const dryRes = await runSetup({ dryRun: true, yes: true, noLauncher: true, deps: deps(true, dryLogs) });
+    const dryRes = await runSetup({ dryRun: true, yes: true, deps: deps(true, dryLogs) });
     assert.strictEqual(dryRes.ok, true);
     assert.strictEqual(psCalls.length, 0);
     assert.ok(dryLogs.some((l) => l.includes('would add') && l.includes('user PATH')));
 
     const realLogs: string[] = [];
-    const realRes = await runSetup({ yes: true, noLauncher: true, noService: true, deps: deps(false, realLogs) });
+    const realRes = await runSetup({ yes: true, noService: true, deps: deps(false, realLogs) });
     assert.strictEqual(realRes.ok, true);
     assert.strictEqual(psCalls.length, 1);
     assert.ok(realLogs.some((l) => l.includes('added') && l.includes('user PATH')));

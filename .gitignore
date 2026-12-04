@@ -9,10 +9,6 @@ dist/
 *.sqlite-shm
 .DS_Store
 
-# written by `herdr-app check` into each mod folder
-app/mods/*/gpui-kit.d.ts
-app/mods/*/jsconfig.json
-
 # Creds y config locales del build de la imagen runner (nunca al repo)
 runner/build-creds/
 runner/build-config/

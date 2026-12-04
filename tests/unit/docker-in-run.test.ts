@@ -79,14 +79,6 @@ describe('Docker en el run (plan bond-app-ajustes-imagen P4)', () => {
     }
   });
 
-  it('el alta manda docker siempre: activado salvo que se desmarque (decisión 2026-11-25)', async () => {
-    const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
-    const form = { title: 't', agent: 'pi', base: 'main', budget: '1', timeout: '20', mode: 'repo', repo: 'https://github.com/o/r.git' };
-    assert.strictEqual(board.validateNewTicket({ ...form, docker: true }).body.docker, true);
-    assert.strictEqual(board.validateNewTicket({ ...form, docker: false }).body.docker, false);
-    assert.strictEqual(board.validateNewTicket(form).body.docker, true, 'sin tocar: activado');
-  });
-
   it('hasDevcontainer: .devcontainer/ o .devcontainer.json en la rama pedida; nombres raros, false sin llamar', async () => {
     const { GitHubClient } = await import('../../src/runner/github-client.ts');
     const calls: string[] = [];

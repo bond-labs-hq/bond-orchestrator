@@ -59,17 +59,3 @@ describe('the ticket’s loop (LOOP P1)', () => {
     assert.deepStrictEqual(settings.saveLoopDefaults({ stall_iterations: 4 }), { max_iterations: 20, stall_iterations: 4 }, 'partial save');
   });
 });
-
-describe('«Modo loop» in the new-ticket form (LOOP P1)', () => {
-  it('sends loop only when ticked, on a hub, with its iterations or «sin límite»', async () => {
-    const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
-    const hub = { title: 't', agent: 'pi', budget: '1', timeout: '0', mode: 'hub', hub: 'https://github.com/o/hub' };
-    const repo = { title: 't', agent: 'pi', budget: '1', timeout: '0', mode: 'repo', repo: 'https://github.com/o/r.git' };
-    assert.strictEqual(board.validateNewTicket(hub).body.loop, undefined, 'unticked: not sent');
-    assert.deepStrictEqual(board.validateNewTicket({ ...hub, loop: true, loop_max: '12' }).body.loop, { enabled: true, max_iterations: 12 });
-    assert.deepStrictEqual(board.validateNewTicket({ ...hub, loop: true, loop_max: 'x', loop_unlimited: true }).body.loop, { enabled: true, max_iterations: null });
-    assert.match(board.validateNewTicket({ ...hub, loop: true, loop_max: '0' }).errors.loop, /de 1 a 1000/);
-    assert.match(board.validateNewTicket({ ...repo, loop: true, loop_max: '5' }).errors.loop, /tickets de hub/);
-    assert.deepStrictEqual(board.validateNewTicket({ ...repo, kind: 'pr', source_pr_url: 'https://github.com/o/hub/pull/1', is_hub: true, loop: true, loop_max: '3' }).body.loop, { enabled: true, max_iterations: 3 });
-  });
-});

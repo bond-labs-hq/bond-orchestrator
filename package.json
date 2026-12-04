@@ -22,14 +22,10 @@
   "files": [
     "bin",
     "src",
-    "app",
     "runner",
-    "scripts",
     ".agents/skills/bond-artifacts/SKILL.md",
     ".agents/skills/bond-preview/SKILL.md",
-    "README.md",
-    "!app/mods/*/gpui-kit.d.ts",
-    "!app/mods/*/jsconfig.json"
+    "README.md"
   ],
   "engines": {
     "node": ">=22.15.0"
@@ -38,10 +34,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test 'tests/unit/**/*.test.ts'",
     "test:integration": "node --test --test-concurrency=1 'tests/integration/**/*.test.ts'",
-    "test:ui": "node --test 'tests/ui/**/*.test.ts'",
-    "test:all": "npm test && npm run test:integration && npm run test:ui",
-    "start": "node bin/bond-orchestrator.js start",
-    "app:install": "node scripts/app-install.ts"
+    "test:all": "npm test && npm run test:integration",
+    "start": "node bin/bond-orchestrator.js start"
   },
   "devDependencies": {
     "@types/node": "^22.13.1",

@@ -149,7 +149,7 @@ export class ProviderModelsError extends Error {}
 const PROVIDER_URL_RE = /^(https?:\/\/)([^\s/@]+)(\/[^\s]*)?$/i;
 
 /**
- * Same normalization the builder dialog uses (app/mods/bond-settings/pi-models.js):
+ * Same normalization the builder dialog uses (Bond's bond-settings mod, pi-models.js):
  * http(s) with host; no path (or "/") gets "/v1" — where Ollama, LM Studio, vLLM and
  * friends serve —; a path is kept as entered, minus a trailing slash. Returns null if
  * the text is not an http(s) URL.

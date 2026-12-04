@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
 import { LABEL_RECIPE, runnerRecipeHash } from '../runner/image-builder.ts';
-import { checkAppInstalled, type AppIntegrationCheckResult } from '../../scripts/app-install.ts';
 import { checkHttpHealth } from '../cli.ts';
 import { getServiceStatus, type ServiceDeps } from './service.ts';
 import { defaultDataDir, defaultHerdrAppHome } from './paths.ts';
@@ -60,7 +59,6 @@ export interface DoctorDeps {
   fetchSetupState?: (host: string, port: number, token: string, timeoutMs?: number) => Promise<SetupStateSummary | null>;
   /** Issue #4: the Azure session as the orchestrator sees it (GET /api/v1/settings/azure-login). */
   fetchAzureLogin?: (host: string, port: number, token: string, timeoutMs?: number) => Promise<AzureLoginSummary | null>;
-  checkApp?: (home: string) => AppIntegrationCheckResult;
   getFreeSpaceBytes?: (targetPath: string) => number | null;
   nodeVersion?: string;
   platform?: NodeJS.Platform;
@@ -219,7 +217,6 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const checkHealth = deps.checkHealth ?? checkHttpHealth;
   const fetchSetupState = deps.fetchSetupState ?? defaultFetchSetupState;
   const fetchAzureLogin = deps.fetchAzureLogin ?? defaultFetchAzureLogin;
-  const checkApp = deps.checkApp ?? checkAppInstalled;
   const getFreeSpaceBytes = deps.getFreeSpaceBytes ?? defaultGetFreeSpaceBytes;
   const platform = normalizePlatform(deps.platform ?? process.platform);
 
@@ -439,41 +436,6 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           windows: 'Optional: winget install GitHub.cli',
         }),
     meta: { version: ghVer },
-  });
-
-  // 7. Layout, mods and themes in herdr-app home
-  let appStatus: AppIntegrationCheckResult;
-  try {
-    appStatus = checkApp(home);
-  } catch (err: unknown) {
-    appStatus = {
-      installed: false,
-      upToDate: false,
-      missing: ['app'],
-      outdated: [],
-      foreign: [],
-    };
-  }
-  const appOk = appStatus.installed && appStatus.upToDate;
-  const appProblems = [...appStatus.missing, ...appStatus.outdated, ...appStatus.foreign];
-  checks.push({
-    id: 'app-integration',
-    name: 'Layout, mods & themes',
-    status: !appStatus.installed ? 'fail' : appOk ? 'ok' : 'warn',
-    essential: true,
-    detail: appOk
-      ? `installed and up to date in ${home}`
-      : !appStatus.installed
-        ? `missing in ${home}: ${appStatus.missing.join(', ')}`
-        : `outdated or modified in ${home}: ${appProblems.join(', ')}`,
-    fix: appOk
-      ? undefined
-      : fixByPlatform(platform, {
-          linux: `bond-orchestrator install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-          macos: `bond-orchestrator install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-          windows: `bond-orchestrator install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-        }),
-    meta: { home, ...appStatus },
   });
 
   // 8. Data directory and token permissions

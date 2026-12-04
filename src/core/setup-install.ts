@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
-import { install, removeApp, removeLauncher, type InstallOptions, type InstallResult } from '../../scripts/app-install.ts';
+import { removeLegacyApp, removeLegacyLauncher, type LegacyRemoval } from './legacy-ui.ts';
 import {
   normalizePlatform,
   readBondVersionFromEnv,
@@ -33,6 +33,7 @@ import {
   defaultHerdrAppInstallDir,
   defaultLauncherDataHome,
   defaultLocalBinDir,
+  legacyHerdrAppHome,
 } from './paths.ts';
 import { restrictPath } from './permissions.ts';
 
@@ -78,7 +79,6 @@ export interface SetupRecord {
 
 export interface SetupOptions {
   yes?: boolean;
-  noLauncher?: boolean;
   noService?: boolean;
   dryRun?: boolean;
   port?: number;
@@ -109,9 +109,10 @@ export interface SetupDeps {
   log?: (line: string) => void;
   errorLog?: (line: string) => void;
   openHerdrApp?: (opts: { home?: string | null; herdrAppBin?: string | null }) => Promise<void>;
-  installApp?: (opts: InstallOptions) => InstallResult;
-  removeApp?: (home: string) => { removed: string[]; kept: string[] };
-  removeLauncher?: (dataDir: string, opts?: { platform?: NodeJS.Platform }) => { removed: string[]; kept: string[] };
+  /** The herdr-app home older versions installed into (default ~/.config/herdr-app). */
+  legacyHerdrAppHome?: string;
+  removeLegacyApp?: (home: string) => LegacyRemoval;
+  removeLegacyLauncher?: (dataDir: string, opts?: { platform?: NodeJS.Platform }) => LegacyRemoval;
   doctorDeps?: Partial<DoctorDeps>;
   serviceDeps?: ServiceDeps;
   installService?: (opts: ServiceOptions) => Promise<ServiceActionResult>;
@@ -677,7 +678,6 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const promptFn = deps.prompt ?? defaultPrompt;
   const log = deps.log ?? console.log;
   const errorLog = deps.errorLog ?? console.error;
-  const installAppFn = deps.installApp ?? install;
   const nowFn = deps.now ?? (() => new Date());
   const dryRun = Boolean(options.dryRun);
   const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
@@ -881,46 +881,9 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   }
   await removeLegacyOrchestrator(runCommand, dryRun, logStep, steps);
 
-  // Step 4: Layout, mods, themes + optional desktop launcher
-  let wantLauncher = false;
-  if (options.noLauncher) {
-    wantLauncher = false;
-  } else if (options.yes) {
-    wantLauncher = true;
-  } else if (isTTY && !dryRun) {
-    const ans = await promptFn('  Install desktop launcher «bond»? [y/N] ');
-    wantLauncher = isYesAnswer(ans, false);
-  }
-
-  if (dryRun) {
-    const detail = `would install layout, mods and themes into ${herdrAppHome}${wantLauncher ? ' (with launcher)' : ''}`;
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
-  } else {
-    try {
-      const tokenFile = path.join(path.resolve(dataDir), 'token');
-      const res = installAppFn({
-        home: herdrAppHome,
-        api: `http://${host}:${port}/api/v1`,
-        tokenFile,
-        check: false,
-        skipVersionCheck: true,
-        force: false,
-        launcher: wantLauncher,
-        dataHome: xdgDataHome,
-        customHome: Boolean(options.home || deps.herdrAppHome || process.env.HERDR_APP_HOME),
-        platform,
-      });
-      const detail = `installed in ${res.home} (${res.mods.length} mods, ${res.themes.length} themes${res.launcher ? ', launcher' : ''})`;
-      logStep('✓', 'Layout, mods & themes', detail);
-      steps.push({ id: 'app-integration', ok: true, detail });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logStep('✗', 'Layout, mods & themes', msg);
-      steps.push({ id: 'app-integration', ok: false, detail: msg });
-      return { ok: false, dryRun, steps, record: null };
-    }
-  }
+  // Step 4: older versions installed the layout, mods and themes into herdr-app; Bond ships
+  // them now. Remove those copies (only what they marked as theirs).
+  legacyCleanup(deps.legacyHerdrAppHome ?? legacyHerdrAppHome(pathCtx), xdgDataHome, platform, dryRun, deps, logStep, steps);
 
   // Step 5: Data dir (~/.bond-app, 0700 / user-only ACL) and API token (0600 / user-only ACL)
   const permNote = normPlatform === 'windows' ? 'user-only ACL' : '0700/0600';
@@ -1158,9 +1121,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
   const pathCtx = { platform, homeDir };
   const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
   const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
-  const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
   const log = deps.log ?? console.log;
-  const installAppFn = deps.installApp ?? install;
   const restartSvcFn = deps.restartService ?? restartService;
   const dryRun = Boolean(options.dryRun);
   const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
@@ -1227,37 +1188,6 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     steps.push({ id: 'bond-orchestrator', ok: true, detail });
   }
   await removeLegacyOrchestrator(runCommand, dryRun, logStep, steps);
-
-  // 3. Reinstall layout, mods and themes into herdr-app
-  if (dryRun) {
-    const detail = `would reinstall layout, mods and themes into ${herdrAppHome}`;
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
-  } else {
-    try {
-      const tokenFile = path.join(path.resolve(dataDir), 'token');
-      const res = installAppFn({
-        home: herdrAppHome,
-        api: `http://${host}:${port}/api/v1`,
-        tokenFile,
-        check: false,
-        skipVersionCheck: true,
-        force: false,
-        launcher: false,
-        dataHome: xdgDataHome,
-        customHome: Boolean(options.home || deps.herdrAppHome || process.env.HERDR_APP_HOME),
-        platform,
-      });
-      const detail = `reinstalled in ${res.home} (${res.mods.length} mods, ${res.themes.length} themes)`;
-      logStep('✓', 'Layout, mods & themes', detail);
-      steps.push({ id: 'app-integration', ok: true, detail });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logStep('✗', 'Layout, mods & themes', msg);
-      steps.push({ id: 'app-integration', ok: false, detail: msg });
-      return { ok: false, dryRun, steps, imageOutdated: false };
-    }
-  }
 
   // 4. Rewrite the user service (if installed) with this version's unit/plist, then restart it:
   //    fixes to the service itself (macOS PATH, 0.3.1) reach existing installs this way.
@@ -1357,13 +1287,11 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
   const homeDir = deps.homeDir ?? os.homedir();
   const pathCtx = { platform, homeDir };
   const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
-  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const legacyHome = options.home ?? deps.legacyHerdrAppHome ?? legacyHerdrAppHome(pathCtx);
   const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
   const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const promptFn = deps.prompt ?? defaultPrompt;
   const log = deps.log ?? console.log;
-  const removeAppFn = deps.removeApp ?? removeApp;
-  const removeLauncherFn = deps.removeLauncher ?? removeLauncher;
   const uninstallSvcFn = deps.uninstallService ?? uninstallService;
   const dryRun = Boolean(options.dryRun);
   const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
@@ -1408,37 +1336,9 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     steps.push({ id: 'service', ok: true, skipped: true, detail });
   }
 
-  // 2. Layout, mods and themes (only those installed by bond-app)
-  if (dryRun) {
-    const detail = `would remove bond-app layout, mods and themes from ${herdrAppHome}`;
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
-  } else {
-    const { removed, kept } = removeAppFn(herdrAppHome);
-    const detail = removed.length
-      ? `removed ${removed.length} item(s)${kept.length ? `; kept ${kept.length} foreign/edited` : ''}`
-      : kept.length
-        ? `nothing removed; kept ${kept.length} foreign/edited`
-        : 'not installed (skipped)';
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, detail });
-  }
-
-  // 3. Desktop launcher
-  if (dryRun) {
-    const detail = `would remove bond desktop launcher from ${xdgDataHome}`;
-    logStep('✓', 'Desktop launcher', detail);
-    steps.push({ id: 'launcher', ok: true, skipped: true, detail });
-  } else {
-    const { removed, kept } = removeLauncherFn(xdgDataHome, { platform });
-    const detail = removed.length
-      ? `removed ${removed.length} file(s)${kept.length ? `; kept ${kept.length} foreign/edited` : ''}`
-      : kept.length
-        ? `nothing removed; kept ${kept.length} foreign/edited`
-        : 'not installed (skipped)';
-    logStep('✓', 'Desktop launcher', detail);
-    steps.push({ id: 'launcher', ok: true, detail });
-  }
+  // 2. What older versions installed into herdr-app (layout, mods, themes, launcher): only
+  //    the files they marked as theirs. Bond ships its own; nothing of Bond's is touched.
+  legacyCleanup(legacyHome, xdgDataHome, platform, dryRun, deps, logStep, steps);
 
   // 4. Data directory (~/.bond-app) — only with --purge and confirmation (or --yes)
   if (!options.purge) {
@@ -1482,6 +1382,45 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
 
   log('  Note: herdr-app, hc and bond were not uninstalled (they may be used by other projects).');
   return { ok: allOk, dryRun, purged, steps };
+}
+
+/**
+ * Remove what versions up to 0.3.30 installed: the layout, mods and themes in the herdr-app
+ * home and the optional «bond» launcher (only the files they marked as theirs; see legacy-ui.ts).
+ * Quiet when there is nothing: most machines never had them.
+ */
+function legacyCleanup(
+  home: string,
+  dataHome: string,
+  platform: NodeJS.Platform,
+  dryRun: boolean,
+  deps: SetupDeps,
+  logStep: (icon: '✓' | '✗' | '!', label: string, detail: string) => void,
+  steps: SetupStepResult[]
+): void {
+  if (dryRun) {
+    const detail = `would remove what older versions installed in ${home} and the old «bond» launcher (only their marked files)`;
+    logStep('✓', 'Old herdr-app integration', detail);
+    steps.push({ id: 'legacy-app', ok: true, skipped: true, detail });
+    return;
+  }
+  try {
+    const app = (deps.removeLegacyApp ?? removeLegacyApp)(home);
+    const launcher = (deps.removeLegacyLauncher ?? removeLegacyLauncher)(dataHome, { platform });
+    const removed = app.removed.length + launcher.removed.length;
+    const kept = app.kept.length + launcher.kept.length;
+    if (!removed && !kept) {
+      steps.push({ id: 'legacy-app', ok: true, skipped: true, detail: 'nothing to remove' });
+      return;
+    }
+    const detail = `removed ${removed} item(s) older versions installed (${home}${launcher.removed.length ? ', launcher' : ''})${kept ? `; kept ${kept} edited or not theirs` : ''}`;
+    logStep('✓', 'Old herdr-app integration', detail);
+    steps.push({ id: 'legacy-app', ok: true, detail });
+  } catch (err: unknown) {
+    const detail = `could not clean up ${home}: ${err instanceof Error ? err.message : String(err)}`;
+    logStep('!', 'Old herdr-app integration', detail);
+    steps.push({ id: 'legacy-app', ok: true, skipped: true, detail });
+  }
 }
 
 /** The Homebrew formula of bond (the jmanuelcorral tap). */

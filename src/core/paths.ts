@@ -40,6 +40,15 @@ export function defaultHerdrAppHome(ctx: PathEnv = {}): string {
 }
 
 /**
+ * The herdr-app home versions up to 0.3.30 installed the layout, mods and themes into
+ * (`~/.config/herdr-app`): `setup` and `uninstall` remove those copies from it.
+ */
+export function legacyHerdrAppHome(ctx: PathEnv = {}): string {
+  const { homeDir } = resolveCtx(ctx);
+  return path.join(homeDir, '.config', 'herdr-app');
+}
+
+/**
  * Directory where user-installed binaries (`herdr-app`, `herdr-core`, `hc`) are placed.
  * - Linux / macOS: `~/.local/bin`
  * - Windows: `%LOCALAPPDATA%\Programs\bond`
@@ -67,7 +76,8 @@ export function defaultHerdrAppInstallDir(ctx: PathEnv = {}): string {
 }
 
 /**
- * Base data directory used for the optional «bond» desktop launcher.
+ * Base data directory of the «bond» desktop launcher older versions could install (removed by
+ * `setup` and `uninstall`).
  * - Linux / macOS: `$XDG_DATA_HOME` if absolute, else `~/.local/share`
  * - Windows: `%APPDATA%` (parent of `Microsoft\Windows\Start Menu\Programs\bond.lnk`)
  */

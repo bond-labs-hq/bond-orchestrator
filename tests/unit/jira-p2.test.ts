@@ -37,8 +37,6 @@ import {
   parseJiraIssueUrl,
 } from '../../src/types.ts';
 import { JiraClient, type FetchLike } from '../../src/runner/jira-client.ts';
-// @ts-expect-error plain JS mod
-import { resetIssueProviderState } from '../../app/mods/bond-board/model.js';
 
 describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
   describe('Types and URL validation', () => {
@@ -648,20 +646,5 @@ describe('Plan bond-app-azure-jira P2: Jira Cloud integration', () => {
       assert.strictEqual(anyFetch, false, 'the API token must never travel to a non-configured site');
     });
 
-    it('bond-board resetIssueProviderState clears stale Jira results on provider switch (review F7)', () => {
-      const board = {
-        assignedPool: [{ key: 'X-1' }],
-        issuePanel: 'jira',
-        issues: [1, 2],
-        reposError: 'x',
-        jiraResults: [{ key: 'STALE-1' }],
-      };
-      resetIssueProviderState(board);
-      assert.strictEqual(board.assignedPool, null);
-      assert.strictEqual(board.issuePanel, null);
-      assert.strictEqual(board.issues, null);
-      assert.strictEqual(board.reposError, null);
-      assert.strictEqual(board.jiraResults, null, 'search results must not survive a provider switch');
-    });
   });
 });

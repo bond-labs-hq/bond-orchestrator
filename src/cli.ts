@@ -2,7 +2,6 @@
  * bond-orchestrator CLI: binary commands for running and integrating bond-orchestrator.
  * Subcommands:
  *   - start: start orchestrator in the foreground (default data dir ~/.bond-app).
- *   - install: install layout, mods and themes into herdr-app (~/.config/herdr-app).
  *   - open: open herdr-app and switch to the bond layout.
  *   - status: check health of orchestrator and integration status.
  *   - --version, --help.
@@ -16,7 +15,6 @@ import { fileURLToPath } from 'node:url';
 import { bootstrap } from './index.ts';
 import type { ServerHooks } from './server/app.ts';
 import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
-import { install, parseInstallArgs, removeLauncher } from '../scripts/app-install.ts';
 import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
 import { collectDiagnosis, ISSUE_REPO } from './core/diagnose.ts';
 import { inspectCleanup, runCleanup, type CleanupReport, type CleanupResult } from './core/cleanup.ts';
@@ -39,7 +37,7 @@ import {
   type ServiceAction,
   type ServiceDeps,
 } from './core/service.ts';
-import { defaultDataDir, defaultHerdrAppHome, defaultLauncherDataHome, defaultLocalBinDir } from './core/paths.ts';
+import { defaultDataDir, defaultHerdrAppHome, defaultLocalBinDir } from './core/paths.ts';
 import { restrictPathSync } from './core/permissions.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -193,9 +191,6 @@ export interface StatusResult {
   url: string;
   dataDir: string;
   herdrAppHome: string;
-  layoutInstalled: boolean;
-  modsInstalled: boolean;
-  themesInstalled: boolean;
   herdrAppOpen: boolean;
   health?: any;
 }
@@ -214,10 +209,6 @@ export async function queryStatus(opts: StatusOptions): Promise<StatusResult> {
   } catch {
     running = false;
   }
-
-  const layoutInstalled = fs.existsSync(path.join(opts.home, 'layouts', 'bond.json'));
-  const modsInstalled = fs.existsSync(path.join(opts.home, 'mods', 'bond-board', '.bond-app'));
-  const themesInstalled = fs.existsSync(path.join(opts.home, 'themes', 'bond-dark.json'));
 
   let herdrAppOpen = false;
   const herdrApp = opts.herdrAppBin || findExecutable('herdr-app');
@@ -239,9 +230,6 @@ export async function queryStatus(opts: StatusOptions): Promise<StatusResult> {
     url,
     dataDir: opts.dataDir,
     herdrAppHome: opts.home,
-    layoutInstalled,
-    modsInstalled,
-    themesInstalled,
     herdrAppOpen,
     health,
   };
@@ -468,38 +456,15 @@ export async function handleStart(
   });
 }
 
-export async function handleInstall(args: string[]): Promise<number> {
-  if (args.includes('-h') || args.includes('--help')) {
-    printInstallHelp();
-    return 0;
-  }
-
-  if (args.includes('--remove-launcher')) {
-    const dataHome = defaultLauncherDataHome();
-    const { removed, kept } = removeLauncher(dataHome);
-    console.log(
-      removed.length
-        ? `bond-orchestrator: launcher removed:\n  ${removed.join('\n  ')}`
-        : 'bond-orchestrator: no bond launcher to remove'
-    );
-    if (kept.length) console.log(`  kept (edited, or not bond-orchestrator's):\n  ${kept.join('\n  ')}`);
-    return 0;
-  }
-
-  const opts = parseInstallArgs(args);
-  const res = install(opts);
-  console.log(`bond-orchestrator: installed in ${res.home}`);
-  console.log(`  layout: ${res.layout}`);
-  console.log(`  mods: ${res.mods.join(', ')}`);
-  console.log(`  themes: ${res.themes.join(', ')}`);
-  if (res.launcher) {
-    console.log(`  launcher «bond»: ${res.launcher.desktop}`);
-  }
+/**
+ * `install` used to copy the bond layout, mods and themes into herdr-app. Bond (`bond-app`)
+ * ships them now: kept only to say so to whoever runs it from old notes.
+ */
+export async function handleInstall(): Promise<number> {
   console.log(
-    `  herdr-app ${res.versions.herdrApp ?? '?'} (min ${MIN_HERDR_APP_VERSION}), hc ${res.versions.hc ?? '?'} (min ${MIN_HC_VERSION})`
+    'bond-orchestrator: nothing to install. Bond (bond-app) ships the bond layout, its mods and themes.\n' +
+      'To remove what older versions installed into herdr-app, run: bond-orchestrator uninstall'
   );
-  if (res.checked.length) console.log(`  herdr-app check passed: ${res.checked.join(', ')}`);
-  console.log('  Switch to it in herdr-app with ctrl-shift-l, or: herdr-app do layout.switch --name bond');
   return 0;
 }
 
@@ -579,9 +544,6 @@ export async function handleStatus(args: string[]): Promise<number> {
   }
   console.log(`  data dir: ${res.dataDir}`);
   console.log(`  herdr-app home: ${res.herdrAppHome}`);
-  console.log(`  layout: ${res.layoutInstalled ? 'installed' : 'not installed'}`);
-  console.log(`  mods: ${res.modsInstalled ? 'installed' : 'not installed'}`);
-  console.log(`  themes: ${res.themesInstalled ? 'installed' : 'not installed'}`);
   console.log(`  herdr-app window: ${res.herdrAppOpen ? 'open' : 'not open'}`);
 
   return res.running ? 0 : 1;
@@ -891,7 +853,6 @@ export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<n
 
 export async function handleSetup(args: string[], deps?: SetupDeps): Promise<number> {
   let yes = false;
-  let noLauncher = false;
   let noService = false;
   let dryRun = false;
   let port: number | undefined = undefined;
@@ -904,8 +865,6 @@ export async function handleSetup(args: string[], deps?: SetupDeps): Promise<num
     const arg = args[i];
     if (arg === '--yes' || arg === '-y') {
       yes = true;
-    } else if (arg === '--no-launcher') {
-      noLauncher = true;
     } else if (arg === '--no-service') {
       noService = true;
     } else if (arg === '--dry-run') {
@@ -940,7 +899,6 @@ export async function handleSetup(args: string[], deps?: SetupDeps): Promise<num
 
   const res = await runSetup({
     yes,
-    noLauncher,
     noService,
     dryRun,
     port,
@@ -1130,15 +1088,14 @@ export function printHelp(): void {
   console.log(`Usage: bond-orchestrator <command> [options]
 
 Commands:
-  setup     Check requirements, install binaries/mods, prepare ~/.bond-app and open herdr-app
-  update    Update bond-orchestrator and bond via npm, reinstall mods, restart service and check image
-  uninstall Remove service, bond-orchestrator mods/layout/themes and launcher (data only with --purge)
+  setup     Check requirements, install binaries, prepare ~/.bond-app and open herdr-app
+  update    Update bond-orchestrator and bond via npm, restart service and check image
+  uninstall Remove the service and what older versions put in herdr-app (data only with --purge)
   service   Manage the orchestrator user service (status|install|start|stop|restart|uninstall)
   start     Run the orchestrator in the foreground (default data dir: ~/.bond-app)
-  install   Install bond layout, mods and themes into herdr-app
   open      Open herdr-app and switch to the bond layout
   status    Check the status of the orchestrator and herdr-app integration
-  doctor    Diagnose requirements, binaries, mods, data dir, orchestrator and image
+  doctor    Diagnose requirements, binaries, data dir, orchestrator and image
   clean     Remove orphaned bond-orchestrator containers, volumes, networks and captures
   diagnose  Zip logs and diagnostics (no secrets) to report a problem; --issue opens a GitHub issue
 
@@ -1159,24 +1116,6 @@ Options:
   --data-dir <path>  Data directory for database and token (default: ~/.bond-app or $BOND_APP_DATA_DIR)
   --as-service       Started by the user service itself (its unit, plist or task passes it)
   -h, --help         Show this help
-`);
-}
-
-function printInstallHelp(): void {
-  console.log(`Usage: bond-orchestrator install [options]
-
-Install bond layout, mods and themes into herdr-app.
-
-Options:
-  --home <dir>          Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
-  --api <url>           Orchestrator API URL (default: http://127.0.0.1:6969/api/v1)
-  --token-file <path>   Path to the 0600 token file (default: <data-dir>/token)
-  --check               Run herdr-app check on each installed mod
-  --skip-version-check  Skip herdr-app and hc minimum version verification
-  --force               Overwrite existing layout or themes even if modified
-  --launcher            Install desktop launcher (.desktop file and icons in XDG data dir)
-  --remove-launcher     Remove desktop launcher installed by bond-orchestrator
-  -h, --help            Show this help
 `);
 }
 
@@ -1246,12 +1185,11 @@ function printSetupHelp(): void {
   console.log(`Usage: bond-orchestrator setup [options]
 
 Idempotent installer: checks Node and Docker, installs/updates herdr-app and hc
-(with sha256 verification), installs bond CLI and bond-orchestrator, installs layout/mods/themes,
-prepares ~/.bond-app and token, checks runner image, opens herdr-app and writes setup.json.
+(with sha256 verification), installs bond CLI and bond-orchestrator, removes what older
+versions installed into herdr-app (only their marked files), prepares ~/.bond-app and token, checks runner image, opens herdr-app and writes setup.json.
 
 Options:
-  --yes, -y          Accept defaults without interactive prompts (installs desktop launcher and user service)
-  --no-launcher      Skip installing the desktop launcher
+  --yes, -y          Accept defaults without interactive prompts (installs the user service)
   --no-service       Skip installing the orchestrator user service (run manually with bond-orchestrator start)
   --dry-run          Show what would be done without modifying anything
   --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
@@ -1266,8 +1204,7 @@ Options:
 function printUpdateHelp(): void {
   console.log(`Usage: bond-orchestrator update [options]
 
-Update bond-orchestrator and bond via npm (public registry), reinstall layout/mods/themes,
-restart the user service if installed, and warn if the runner image recipe is outdated.
+Update bond-orchestrator and bond via npm (public registry), restart the user service if installed, and warn if the runner image recipe is outdated.
 
 Options:
   --dry-run          Show what would be done without modifying anything
@@ -1283,8 +1220,9 @@ Options:
 function printUninstallHelp(): void {
   console.log(`Usage: bond-orchestrator uninstall [options]
 
-Remove the orchestrator user service, bond-orchestrator's layout/mods/themes and desktop launcher.
-Preserves ~/.bond-app unless --purge is given. Never uninstalls herdr-app, hc or bond.
+Remove the orchestrator user service (also the legacy bond-app one), and what older versions
+installed into herdr-app: the bond layout, mods, themes and desktop launcher (only their marked
+files; Bond's own copies are never touched). Preserves ~/.bond-app unless --purge is given. Never uninstalls herdr-app, hc or bond.
 
 Options:
   --purge            Also remove ~/.bond-app (database, token and credentials)
@@ -1293,7 +1231,7 @@ Options:
   --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
-  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --home <dir>       herdr-app home older versions installed into (default: ~/.config/herdr-app)
   -h, --help         Show this help
 `);
 }
@@ -1350,7 +1288,7 @@ export async function runCli(argv: string[], setupDeps?: SetupDeps): Promise<num
     case 'start':
       return await handleStart(rest, bootstrap, relaunchSelf, setupDeps);
     case 'install':
-      return await handleInstall(rest);
+      return await handleInstall();
     case 'open':
       return await handleOpen(rest);
     case 'status':

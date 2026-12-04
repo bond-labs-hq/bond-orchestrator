@@ -52,7 +52,6 @@ describe('bond-app doctor (P1)', () => {
       getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
       checkHealth: async () => ({ ok: true, statusCode: 200 }),
       fetchSetupState: async () => null,
-      checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
       serviceDeps: {
         homeDir: tmpDir,
         xdgConfigHome: path.join(tmpDir, '.config'),
@@ -84,7 +83,7 @@ describe('bond-app doctor (P1)', () => {
     assert.strictEqual(report.platform, 'linux');
     assert.strictEqual(report.summary.fail, 0);
     assert.strictEqual(report.summary.warn, 0);
-    assert.strictEqual(report.checks.length, 11);
+    assert.strictEqual(report.checks.length, 10);
     assert.ok(report.checks.every((c) => c.status === 'ok'));
   });
 
@@ -112,7 +111,6 @@ describe('bond-app doctor (P1)', () => {
       healthyDeps({
         platform,
         nodeVersion: '20.10.0',
-        checkApp: () => ({ installed: false, upToDate: false, missing: ['layout:bond'], outdated: [], foreign: [] }),
         runCommand: async (cmd, args) => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return failCmd('permission denied while trying to connect to the Docker daemon socket');

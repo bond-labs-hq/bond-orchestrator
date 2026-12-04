@@ -17,8 +17,6 @@ import { GitHubClient, type FetchLike } from '../../src/runner/github-client.ts'
 import { loadConfig, type AppConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
 import { createServer } from '../../src/server/app.ts';
-// @ts-expect-error plain JS mod
-import { hubPushDestinations, buildCards } from '../../app/mods/bond-board/model.js';
 import type { Ticket, Run } from '../../src/types.ts';
 
 const TOKEN = 'gho_' + 'x'.repeat(36);
@@ -460,76 +458,5 @@ describe('P2 Acceptance Criterion 5: D1 (/transition restrictions)', () => {
     assert.strictEqual(cancelRes.status, 200);
     const cancelData = await cancelRes.json() as { state: string };
     assert.strictEqual(cancelData.state, 'failed');
-  });
-});
-
-describe('P2 Acceptance Criterion 6: B-2 (board push destinations for existing hub)', () => {
-  const hubTicket: Ticket = {
-    id: 't-hub-p2',
-    title: 'Hub Ticket',
-    repo_url: 'https://github.com/org/sandbox-hub.git',
-    hub_url: 'https://github.com/org/sandbox-hub.git',
-    hub_base: 'main',
-    mode: 'hub',
-    repos: [
-      { url: 'https://github.com/org/repo-a.git', base_branch: 'main' },
-      { url: 'https://github.com/org/repo-b.git', base_branch: 'develop' },
-    ],
-    target_branch: 'feat/t-hub-p2',
-    base_branch: 'main',
-    budget_usd: 1,
-    timeout_minutes: 20,
-    agent: 'pi',
-    verify_commands: [],
-    bondify: true,
-    repo_agents: {},
-    status: 'ready',
-    created_at: '2026-11-17T10:00:00Z',
-    updated_at: '2026-11-17T10:00:00Z',
-  };
-
-  const hubRun: Run = {
-    id: 'r-hub-p2',
-    ticket_id: 't-hub-p2',
-    state: 'running',
-    cost_usd: 0,
-    created_at: '2026-11-17T10:00:00Z',
-    updated_at: '2026-11-17T10:00:00Z',
-    hub_analysis: {
-      status: 'ready',
-      hub: 'sandbox-hub',
-      created: false,
-      repos: [
-        { name: 'repo-a', path: 'repos/repo-a', url: 'https://github.com/org/repo-a.git', base: 'main', link: 'submodule' },
-        { name: 'repo-b', path: 'repos/repo-b', url: 'https://github.com/org/repo-b.git', base: 'develop', link: 'submodule' },
-      ],
-      gaps: [],
-      warnings: [],
-      agent_summary: 'ok',
-      checked_at: '2026-11-17T10:00:00Z',
-    },
-  };
-
-  it('hubPushDestinations returns destinations fixed by hub.toml for an existing hub', () => {
-    const dests = hubPushDestinations(hubTicket, hubRun);
-    assert.deepStrictEqual(dests, [
-      { name: 'repo-a', url: 'https://github.com/org/repo-a.git', base: 'main' },
-      { name: 'repo-b', url: 'https://github.com/org/repo-b.git', base: 'develop' },
-      { name: 'hub', url: 'https://github.com/org/sandbox-hub.git', base: 'main', hub: true },
-    ]);
-  });
-
-  it('hubPushDestinations returns empty array for single repo ticket', () => {
-    const singleTicket = { ...hubTicket, hub_url: null, mode: 'single' as const, repos: [] };
-    assert.deepStrictEqual(hubPushDestinations(singleTicket, null), []);
-  });
-
-  it('buildCards includes destinations on card for existing hub ticket', () => {
-    const cards = buildCards([hubTicket], [hubRun]);
-    assert.strictEqual(cards.length, 1);
-    assert.ok(cards[0].destinations);
-    assert.strictEqual(cards[0].destinations.length, 3);
-    assert.strictEqual(cards[0].destinations[0].name, 'repo-a');
-    assert.strictEqual(cards[0].destinations[2].name, 'hub');
   });
 });
