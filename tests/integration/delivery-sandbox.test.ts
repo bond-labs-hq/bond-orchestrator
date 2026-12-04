@@ -138,7 +138,7 @@ describe('Integration: delivery to a private test repo (P4 criteria 1-4)', { ski
     const docker = orchestrator.dockerClient;
 
     // Criterion 2 (negative): the orchestrator refuses any other repo or branch...
-    await assert.rejects(() => orchestrator.pushRunBranch(run.id, 'https://github.com/jmanuelcorral/bond-app.git', branch, 'a'.repeat(40)), PushNotAllowedError);
+    await assert.rejects(() => orchestrator.pushRunBranch(run.id, 'https://github.com/bond-labs-hq/bond-orchestrator.git', branch, 'a'.repeat(40)), PushNotAllowedError);
     await assert.rejects(() => orchestrator.pushRunBranch(run.id, ticket.repo_url, 'main', 'a'.repeat(40)), PushNotAllowedError);
     await assert.rejects(() => orchestrator.pushRunBranch(run.id, ticket.repo_url, `${branch}-evil`, 'a'.repeat(40)), PushNotAllowedError);
     // ...and the agent itself has no token to push with (it never lives in the container).

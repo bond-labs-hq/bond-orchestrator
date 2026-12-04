@@ -404,7 +404,7 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+        if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -453,7 +453,7 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+        if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'bond-app') return okCmd(`bond-app ${PKG_VERSION}`);

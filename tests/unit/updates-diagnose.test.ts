@@ -56,7 +56,7 @@ describe('update check', () => {
     });
     assert.strictEqual(u.get().available, false, 'nothing known before the first check');
     const s = await u.check();
-    assert.deepStrictEqual(asked.sort(), ['@bond-labs-hq/bond-orchestrator', '@jmanuelcorral/bond']);
+    assert.deepStrictEqual(asked.sort(), ['@bond-labs-hq/bond', '@bond-labs-hq/bond-orchestrator']);
     assert.deepStrictEqual(s.bond_app, { installed: '0.3.0', latest: '0.3.1', update: true });
     assert.deepStrictEqual(s.bond, { installed: '1.17.0', latest: '1.17.0', update: false });
     assert.strictEqual(s.available, true);
@@ -163,7 +163,7 @@ describe('an orchestrator started by hand logs to orchestrator.log too (issue #8
 
   it('revealIssueAndZipCommands opens browser and file manager per platform', async () => {
     const { revealIssueAndZipCommands } = await import('../../src/cli.ts');
-    const url = 'https://github.com/jmanuelcorral/bond-app/issues/14';
+    const url = 'https://github.com/bond-labs-hq/bond-orchestrator/issues/14';
     assert.deepStrictEqual(revealIssueAndZipCommands(url, 'C:\\Users\\Admin\\.bond-app\\diagnostics\\d.zip', 'win32'), [
       { cmd: 'cmd', args: ['/c', 'start', '', url] },
       { cmd: 'explorer', args: ['/select,C:\\Users\\Admin\\.bond-app\\diagnostics\\d.zip'] },

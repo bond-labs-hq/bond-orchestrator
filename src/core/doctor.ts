@@ -422,9 +422,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       !bondMissing && !bondOutdated
         ? undefined
         : fixByPlatform(platform, {
-            linux: `npm install -g @jmanuelcorral/bond@${targetBondVersion} --@jmanuelcorral:registry=https://registry.npmjs.org/`,
-            macos: `npm install -g @jmanuelcorral/bond@${targetBondVersion} --@jmanuelcorral:registry=https://registry.npmjs.org/`,
-            windows: `npm install -g @jmanuelcorral/bond@${targetBondVersion} --@jmanuelcorral:registry=https://registry.npmjs.org/`,
+            linux: `npm install -g @bond-labs-hq/bond@${targetBondVersion} --@bond-labs-hq:registry=https://registry.npmjs.org/`,
+            macos: `npm install -g @bond-labs-hq/bond@${targetBondVersion} --@bond-labs-hq:registry=https://registry.npmjs.org/`,
+            windows: `npm install -g @bond-labs-hq/bond@${targetBondVersion} --@bond-labs-hq:registry=https://registry.npmjs.org/`,
           }),
     meta: { version: bondVer, target: targetBondVersion },
   });

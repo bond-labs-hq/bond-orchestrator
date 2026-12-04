@@ -326,7 +326,7 @@ describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
       assert.strictEqual(isBondTeamArgv(['/usr/local/bin/bond', 'team', 'feat/branch', '--engine', 'hc']), true);
       // b) Node-invoked script (as installed globally via npm in runner/Dockerfile)
       assert.strictEqual(isBondTeamArgv(['node', '/usr/local/bin/bond', 'team', 'feat/branch']), true, 'Node-invoked bond team must match');
-      assert.strictEqual(isBondTeamArgv(['node', '/usr/local/lib/node_modules/@jmanuelcorral/bond/bin/bond', 'team', 'feat/branch']), true);
+      assert.strictEqual(isBondTeamArgv(['node', '/usr/local/lib/node_modules/@bond-labs-hq/bond/bin/bond', 'team', 'feat/branch']), true);
       // c) bond.js / bond.mjs variant
       assert.strictEqual(isBondTeamArgv(['node', '/usr/local/bin/bond.js', 'team', 'feat/branch']), true);
       // d) bond-team binary variant

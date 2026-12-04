@@ -1,8 +1,13 @@
 # Changelog
 
-## Sin publicar
+## v0.4.0 — 2026-12-04
+
+- **bond fijado a 1.18.0**, su primera versión como `@bond-labs-hq/bond` (`BOND_VERSION` en `runner/versions.env`): `setup` exige al menos esa versión y la imagen del runner la instala. Hay que reconstruir la imagen desde Ajustes → Imagen.
+- Bond 1.0.0 o posterior: la primera release de Bond se numera 1.0.0.
 
 - **herdr-core fijado a 0.1.22.** `setup` instala esa versión exacta (`core/0.1.22/manifest.json`), nunca la última de upstream; la imagen del runner pasa de hc 0.1.17 a 0.1.22 (hay que reconstruirla desde Ajustes → Imagen). Es la misma versión que fija Bond. Subirla es un cambio deliberado en `HC_VERSION`, el Dockerfile y Bond.
+- **bond pasa a `@bond-labs-hq/bond` y solo se instala con npm.** `setup` y `update` instalan y actualizan `@bond-labs-hq/bond` por npm (registro público para el scope `@bond-labs-hq`); ya no usan `brew upgrade` ni `bond update` de un binario. Antes de instalarlo desinstalan el paquete antiguo `@jmanuelcorral/bond` (los dos traen el comando `bond` y npm no deja uno encima del otro). Si el `bond` que hay viene de Homebrew o de un binario suelto, `setup` para y `update` avisa, con el arreglo (`brew uninstall bond` o quitar el fichero, y luego el `npm install -g`). El aviso de «hay versión nueva» y `doctor` miran también `@bond-labs-hq/bond` ([src/core/setup-install.ts](src/core/setup-install.ts), [src/core/updates.ts](src/core/updates.ts)).
+- **La imagen del runner instala `@bond-labs-hq/bond`** con npm a la versión fijada en `runner/versions.env` (`BOND_VERSION`, sin cambios). Cambia la receta: hay que reconstruir la imagen desde Ajustes → Imagen.
 
 ### Cambios importantes
 

@@ -1,7 +1,8 @@
 /**
- * jmanuelcorral/bond#92 (and bond-app#3): with a small context window, pi's default
- * auto-compaction (start with 16384 tokens free) comes too late. One big tool result jumps
- * over the threshold, and then the summary request, sent to the same model, no longer fits.
+ * jmanuelcorral/bond#92 (and jmanuelcorral/bond-app#3, issues from before the org): with a
+ * small context window, pi's default auto-compaction (start with 16384 tokens free) comes
+ * too late. One big tool result jumps over the threshold, and then the summary request,
+ * sent to the same model, no longer fits.
  * The agent is then left idle without telling anyone (NAV-4588: flash-halogen at 131K stalled
  * at ~126K).
  *

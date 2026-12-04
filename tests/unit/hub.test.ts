@@ -36,14 +36,14 @@ const BOND_HUB = `name = "bond-hub"
 base = "main"
 
 [repos.bond]
-url   = "https://github.com/jmanuelcorral/bond.git"
+url   = "https://github.com/bond-labs-hq/bond.git"
 path  = "repos/bond"
 base  = "main"
 link  = "symlink"
 
-[repos.bond-app]
-url   = "https://github.com/jmanuelcorral/bond-app.git"
-path  = "repos/bond-app"
+[repos.bond-orchestrator]
+url   = "https://github.com/bond-labs-hq/bond-orchestrator.git"
+path  = "repos/bond-orchestrator"
 base  = "main"
 link  = "symlink"
 description = "the app # not a comment inside quotes"
@@ -55,8 +55,8 @@ describe('P5 hub.toml', () => {
     assert.strictEqual(hub.name, 'bond-hub');
     assert.strictEqual(hub.base, 'main');
     assert.deepStrictEqual(hub.repos.map((r) => [r.name, r.path, r.url, r.link]), [
-      ['bond', 'repos/bond', 'https://github.com/jmanuelcorral/bond.git', 'symlink'],
-      ['bond-app', 'repos/bond-app', 'https://github.com/jmanuelcorral/bond-app.git', 'symlink'],
+      ['bond', 'repos/bond', 'https://github.com/bond-labs-hq/bond.git', 'symlink'],
+      ['bond-orchestrator', 'repos/bond-orchestrator', 'https://github.com/bond-labs-hq/bond-orchestrator.git', 'symlink'],
     ]);
   });
 

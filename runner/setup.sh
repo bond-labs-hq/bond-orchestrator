@@ -366,7 +366,8 @@ install_supi() {
   log "supi instalado: @$SUPI_VERSION (sugerencias de prompt para pi)"
 }
 
-# bond: el harness que lanzará el agente (D-G/D-H). Versión fijada en versions.env
+# bond: el harness que lanzará el agente (D-G). Se instala con npm (@bond-labs-hq/bond),
+# con la versión fijada en versions.env
 # (1.16.4: antes no existe `bond tui`). Además de la CLI, deja la config de máquina del
 # usuario runner horneada: `bond setup --yes` (integraciones de Herdr y skills, que son
 # lo que pinta la barra de estado del agente) y [update] auto=false (D-I: nada de
@@ -374,15 +375,15 @@ install_supi() {
 install_bond() {
   [ "$WITH_BOND" = "1" ] || return 0
   [ -n "${BOND_VERSION:-}" ] || die "--with-bond necesita BOND_VERSION en $VERSIONS_FILE"
-  if [ "$DRY_RUN" = "1" ]; then log "dry-run: instalaría bond@$BOND_VERSION (npm @jmanuelcorral/bond) + «bond setup --yes»"; BOND_DONE=1; return 0; fi
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: instalaría bond@$BOND_VERSION (npm @bond-labs-hq/bond) + «bond setup --yes»"; BOND_DONE=1; return 0; fi
   command -v npm >/dev/null 2>&1 || die "bond se instala con npm y npm no está en el PATH"
   local have
   have="$(bond --version 2>/dev/null || true)"
   if [ "$have" = "$BOND_VERSION" ]; then
     log "bond ya presente: $have"
   else
-    log "instalando bond@$BOND_VERSION (npm @jmanuelcorral/bond)"
-    npm install -g --registry=https://registry.npmjs.org "@jmanuelcorral/bond@$BOND_VERSION" >/dev/null
+    log "instalando bond@$BOND_VERSION (npm @bond-labs-hq/bond)"
+    npm install -g --registry=https://registry.npmjs.org "@bond-labs-hq/bond@$BOND_VERSION" >/dev/null
     npm cache clean --force >/dev/null 2>&1 || true
     [ "$(bond --version 2>/dev/null)" = "$BOND_VERSION" ] || die "bond instalado pero «bond --version» no responde $BOND_VERSION"
   fi
