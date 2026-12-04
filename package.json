@@ -1,6 +1,6 @@
 {
   "name": "@jmanuelcorral/bond-app",
-  "version": "0.3.29",
+  "version": "0.3.30",
   "description": "Local orchestrator and hub-container runner for multi-agent tickets",
   "license": "MIT",
   "publishConfig": {
@@ -26,6 +26,7 @@
     "runner",
     "scripts",
     ".agents/skills/bond-artifacts/SKILL.md",
+    ".agents/skills/bond-preview/SKILL.md",
     "README.md",
     "!app/mods/*/gpui-kit.d.ts",
     "!app/mods/*/jsconfig.json"

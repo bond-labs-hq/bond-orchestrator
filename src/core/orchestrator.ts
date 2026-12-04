@@ -46,6 +46,7 @@ import { UpdateChecker } from './updates.ts';
 import { BOND_CONFIG_PREFIX, HubCreator, HubCreateError, type HubCreateInput, type HubJob } from './hub-create.ts';
 import { HEADROOM_PROXY_SCRIPT, planHeadroomForPi } from './headroom.ts';
 import { HOST_BROWSER_LOGIN_RULE, HOST_BROWSER_MCP_COMMAND, HOST_BROWSER_MCP_NAME, HostBrowser } from './host-browser.ts';
+import { PortTunnelManager, validateTunnelPort, type TunnelInfo } from './port-tunnel.ts';
 import { inspectCleanup, runCleanup, type CleanupReport, type CleanupResult } from './cleanup.ts';
 import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
@@ -305,6 +306,7 @@ export class Orchestrator {
   public config: AppConfig;
   public watchdog: Watchdog;
   public costTracker: CostTracker;
+  public portTunnels: PortTunnelManager = new PortTunnelManager();
   // P3 (D19): registers each run's container as an hc machine (docker exec, no SSH).
   public hcClient: HcClient;
   // P4: opens the run's pull request with the GitHub REST API (token in the header only).
@@ -498,6 +500,7 @@ export class Orchestrator {
     this.updates.stop();
     await this.hostBrowserImpl?.stop().catch(() => undefined);
     this.hostBrowserImpl = null;
+    await this.portTunnels.closeAll().catch(() => undefined);
     for (const [, w] of this.runPrWatchers.entries()) {
       try { w.stop(); } catch {}
     }
@@ -1425,26 +1428,30 @@ export class Orchestrator {
   }
 
   private async injectArtifactsSkill(containerName: string, home = '/home/runner'): Promise<void> {
-    try {
-      const skillPath = path.resolve(import.meta.dirname, '..', '..', '.agents', 'skills', 'bond-artifacts', 'SKILL.md');
-      if (!fs.existsSync(skillPath)) return;
-      const content = fs.readFileSync(skillPath, 'utf8');
-      const b64 = Buffer.from(content, 'utf8').toString('base64');
-      await this.dockerClient.exec(
-        containerName,
-        [
-          'sh',
-          '-c',
-          'for d in "$1/.agents/skills/bond-artifacts" "$1/.claude/skills/bond-artifacts" "$1/.pi/agent/skills/bond-artifacts"; do mkdir -p "$d" && printf "%s" "$2" | base64 -d > "$d/SKILL.md"; done',
-          '--',
-          home,
-          b64,
-        ],
-        'runner',
-        10_000
-      );
-    } catch {
-      // Best-effort skill injection; never blocks container start.
+    const skillsDir = path.resolve(import.meta.dirname, '..', '..', '.agents', 'skills');
+    for (const skillName of ['bond-artifacts', 'bond-preview']) {
+      try {
+        const skillPath = path.join(skillsDir, skillName, 'SKILL.md');
+        if (!fs.existsSync(skillPath)) continue;
+        const content = fs.readFileSync(skillPath, 'utf8');
+        const b64 = Buffer.from(content, 'utf8').toString('base64');
+        await this.dockerClient.exec(
+          containerName,
+          [
+            'sh',
+            '-c',
+            'for d in "$1/.agents/skills/$2" "$1/.claude/skills/$2" "$1/.pi/agent/skills/$2"; do mkdir -p "$d" && printf "%s" "$3" | base64 -d > "$d/SKILL.md"; done',
+            '--',
+            home,
+            skillName,
+            b64,
+          ],
+          'runner',
+          10_000
+        );
+      } catch {
+        // Best-effort skill injection; never blocks container start.
+      }
     }
   }
 
@@ -1453,6 +1460,55 @@ export class Orchestrator {
     if (!run) throw new NotFoundError(`Run '${runId}' not found`);
     if (!run.container_name) throw new ValidationError(`Run '${runId}' has no container`);
     return { run, containerName: run.container_name };
+  }
+
+  async openTunnel(runId: string, rawPort: number): Promise<TunnelInfo> {
+    const { run, containerName } = this.requireArtifactContainer(runId);
+    let port: number;
+    try {
+      port = validateTunnelPort(rawPort);
+    } catch (err: unknown) {
+      throw new ValidationError((err as Error).message);
+    }
+    const info = await this.portTunnels.open(runId, containerName, port);
+    this.eventBus.publish(runId, run.ticket_id, 'agent.event', {
+      run_id: runId,
+      event: 'tunnel.opened',
+      payload: {
+        container_port: info.container_port,
+        local_port: info.local_port,
+        url: info.url,
+      },
+      timestamp: Date.now(),
+    });
+    return info;
+  }
+
+  listTunnels(runId: string): TunnelInfo[] {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    return this.portTunnels.list(runId);
+  }
+
+  async closeTunnel(runId: string, rawPort: number): Promise<boolean> {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    let port: number;
+    try {
+      port = validateTunnelPort(rawPort);
+    } catch (err: unknown) {
+      throw new ValidationError((err as Error).message);
+    }
+    const closed = await this.portTunnels.close(runId, port);
+    if (closed) {
+      this.eventBus.publish(runId, run.ticket_id, 'agent.event', {
+        run_id: runId,
+        event: 'tunnel.closed',
+        payload: { container_port: port },
+        timestamp: Date.now(),
+      });
+    }
+    return closed;
   }
 
   async listRunArtifacts(runId: string): Promise<{ run: Run; dir: string; artifacts: ArtifactEntry[] }> {
@@ -5114,7 +5170,17 @@ export class Orchestrator {
         }
         let out: Record<string, unknown> | null;
         try {
-          out = await this.handleLoopRequest(runId, req, (r) => writeResult(reqId, r));
+          if (req.kind === 'preview.open') {
+            const info = await this.openTunnel(runId, Number(req.port));
+            out = { ok: true, ...info };
+          } else if (req.kind === 'preview.close') {
+            const closed = await this.closeTunnel(runId, Number(req.port));
+            out = { ok: true, closed };
+          } else if (req.kind === 'preview.list') {
+            out = { ok: true, tunnels: this.listTunnels(runId) };
+          } else {
+            out = await this.handleLoopRequest(runId, req, (r) => writeResult(reqId, r));
+          }
         } catch (err) {
           out = { ok: false, message: String((err as Error).message || err) };
         }
@@ -5938,6 +6004,8 @@ export class Orchestrator {
       this.runPrWatchers.delete(runId);
     }
 
+    await this.portTunnels.closeRun(runId).catch(() => {});
+
     const cName = containerName || `bond-app-${runId}`;
     const nName = `bond-net-${runId}`;
     const hcMachine = this.runRepo.get(runId)?.hc_machine || null;
@@ -6553,10 +6621,49 @@ set -e
 
 case "$1" in
   pr) ;;
+  preview)
+    CMD="preview.open"
+    PORT="\${2:-}"
+    if [ "\${2:-}" = "close" ]; then
+      CMD="preview.close"
+      PORT="\${3:-}"
+    elif [ "\${2:-}" = "list" ]; then
+      CMD="preview.list"
+      PORT="0"
+    fi
+    if [ "$CMD" != "preview.list" ] && [ -z "$PORT" ]; then
+      echo "Usage: bond-app preview <port> | bond-app preview close <port> | bond-app preview list" >&2
+      exit 1
+    fi
+    PR_ENV="/var/run/bond-app/pr.env"
+    FIFO="/var/run/bond-app/pr.fifo"
+    [ -f "$PR_ENV" ] || { echo "Error: bond-app channel not configured at $PR_ENV" >&2; exit 1; }
+    . "$PR_ENV"
+    [ -n "$BOND_APP_PR_TOKEN" ] || { echo "Error: bond-app token missing" >&2; exit 1; }
+    [ -p "$FIFO" ] || { echo "Error: bond-app FIFO not available at $FIFO" >&2; exit 1; }
+    REQ_ID="$(date +%s)-$$-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
+    RES_FILE="/var/run/bond-app/pr-\${REQ_ID}.json"
+    rm -f "$RES_FILE"
+    PAYLOAD=$(node -e 'process.stdout.write(Buffer.from(JSON.stringify({kind:process.argv[1],port:Number(process.argv[2]||0)})).toString("base64"))' "$CMD" "$PORT")
+    printf '%s %s %s\\n' "$BOND_APP_PR_TOKEN" "$REQ_ID" "$PAYLOAD" > "$FIFO"
+    WAITED=0
+    while [ "$WAITED" -lt 300 ]; do
+      if [ -f "$RES_FILE" ]; then
+        RES=$(cat "$RES_FILE")
+        rm -f "$RES_FILE"
+        echo "$RES"
+        echo "$RES" | grep -q '"ok":true' && exit 0 || exit 1
+      fi
+      sleep 0.1
+      WAITED=$((WAITED + 1))
+    done
+    echo "Error: timed out waiting for bond-app preview response" >&2
+    exit 1
+    ;;
   # LOOP P3 (issue #2): the loop's commands go to the node CLI next to this script.
   ask|answer|loop) exec node /usr/local/lib/bond-app-loop.js "$@" ;;
   *)
-    echo "bond-app: unknown command '$1'. Available: pr, ask, answer, loop" >&2
+    echo "bond-app: unknown command '$1'. Available: pr, preview, ask, answer, loop" >&2
     exit 1
     ;;
 esac

@@ -106,6 +106,12 @@ export default class BondBoard extends View {
       });
       return;
     }
+    if (this.view === "tunnels") {
+      this.tunnelPort = InputState.new({ value: "5173", placeholder: "5173" });
+      this.tunnels = null;
+      this.loadTunnels(cx);
+      return;
+    }
     if (this.view === "delete") {
       this.preview = null;
       this.force = false;
@@ -736,6 +742,81 @@ export default class BondBoard extends View {
     if (!card.prUrl) return;
     exec("xdg-open", [card.prUrl]).catch(() => {
       notify({ title: `PR #${card.prNumber}`, body: card.prUrl, level: "info" });
+    });
+  }
+
+  openTunnels(card) {
+    if (!card?.run?.id) return;
+    openOverlay({
+      mod: "bond-board", kind: "dialog", modal: true, width: 520,
+      props: { view: "tunnels", runId: card.run.id, title: card.title },
+    });
+  }
+
+  loadTunnels(cx) {
+    const p = props() ?? {};
+    if (!p.runId) return;
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api(`/runs/${encodeURIComponent(p.runId)}/tunnels`);
+        this.tunnels = res?.tunnels ?? [];
+      } catch (e) {
+        this.tunnels = [];
+        this.error = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  addTunnel(cx) {
+    const p = props() ?? {};
+    const port = Number(String(this.tunnelPort?.value?.() ?? "").trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      this.error = "Introduce un puerto válido (1–65535)";
+      cx.notify();
+      return;
+    }
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await api(`/runs/${encodeURIComponent(p.runId)}/tunnels`, {
+          method: "POST",
+          body: { port },
+        });
+        const list = await api(`/runs/${encodeURIComponent(p.runId)}/tunnels`);
+        this.tunnels = list?.tunnels ?? [];
+        if (res?.url) {
+          exec("xdg-open", [res.url]).catch(() => {
+            notify({ title: `Puerto ${port}`, body: res.url, level: "info" });
+          });
+        }
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      } finally {
+        this.busy = false;
+      }
+      cx.notify();
+    });
+  }
+
+  removeTunnel(cx, port) {
+    const p = props() ?? {};
+    this.busy = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await api(`/runs/${encodeURIComponent(p.runId)}/tunnels/${encodeURIComponent(String(port))}`, { method: "DELETE" });
+        const list = await api(`/runs/${encodeURIComponent(p.runId)}/tunnels`);
+        this.tunnels = list?.tunnels ?? [];
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      } finally {
+        this.busy = false;
+      }
+      cx.notify();
     });
   }
 
@@ -2519,6 +2600,9 @@ export default class BondBoard extends View {
       .when(Boolean(card.canShell), (el) =>
         el.child(item(`menu-artifacts-${card.id}`, "Artefactos…", "📄", false, () => this.openArtifacts(card, p.overlay), true))
       )
+      .when(Boolean(card.canShell), (el) =>
+        el.child(item(`menu-tunnels-${card.id}`, "Abrir puerto web…", "🌐", false, () => this.openTunnels(card), true))
+      )
       .when(Boolean(card.canLaunch) && shown !== "launch", (el) =>
         el.child(item(`menu-launch-${card.id}`, "Lanzar run", "▶", false, () => this.openLaunch(card), true))
       )
@@ -2562,6 +2646,29 @@ export default class BondBoard extends View {
     if (this.view === "create") return this.renderCreate(p);
     if (this.view === "hub-new" || this.view === "catalog-new") return this.renderHubNew();
     if (this.view === "pick") return this.renderPick(p);
+    if (this.view === "tunnels") {
+      const list = this.tunnels;
+      return this.renderDialog(`Puertos web · «${p.title ?? ""}»`, [
+        div().text_size(12).text_color(t.muted).child("Abre un túnel loopback (127.0.0.1) hacia un servidor que esté escuchando dentro del contenedor (React, Vite, API, informes QA…)."),
+        h_flex().gap(8).items_center()
+          .child(div().w(120).child(Input.new(this.tunnelPort).h(UI.button + 4).px(10).rounded(UI.radius).border_1().border_color(t.input).bg(t.background).text_size(12)))
+          .child(this.button("dlg-tunnel-open", this.busy ? "Abriendo…" : "Abrir puerto", "primary", (cx) => this.addTunnel(cx))),
+        list === null
+          ? div().text_size(11.5).text_color(t.dim).child("Comprobando túneles activos…")
+          : list.length === 0
+            ? div().text_size(11.5).text_color(t.dim).child("Ningún túnel abierto todavía.")
+            : v_flex().gap(6).children(list.map((tun) =>
+                h_flex().gap(8).items_center().p(8).rounded(UI.radius).border_1().border_color(t.border).bg(t.background)
+                  .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(`:${tun.container_port} → ${tun.url}`))
+                  .child(this.button(`tun-open-${tun.container_port}`, "Abrir", "plain", () => {
+                    exec("xdg-open", [tun.url]).catch(() => notify({ title: `Puerto ${tun.container_port}`, body: tun.url, level: "info" }));
+                  }))
+                  .child(this.button(`tun-close-${tun.container_port}`, "Cerrar", "plain", (cx) => this.removeTunnel(cx, tun.container_port)))
+              )),
+      ], [
+        this.button("dlg-cancel", "Cerrar", "plain", () => closeOverlay(p.overlay)),
+      ]);
+    }
     if (this.view === "launch") {
       const ticket = p.ticket ?? {};
       const gh = this.github;

@@ -830,6 +830,40 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
+      const tunnelsMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/tunnels$/);
+      if (tunnelsMatch) {
+        const runId = decodeURIComponent(tunnelsMatch[1]);
+        try {
+          if (method === 'GET') {
+            sendJson(200, { run_id: runId, tunnels: orchestrator.listTunnels(runId) });
+            return;
+          }
+          if (method === 'POST') {
+            const body = await readJson(4 * 1024);
+            sendJson(200, await orchestrator.openTunnel(runId, Number(body?.port)));
+            return;
+          }
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) { sendJson(404, { error: err.message }); return; }
+          if (err instanceof ValidationError) { sendJson(400, { error: err.message }); return; }
+          throw err;
+        }
+      }
+
+      const tunnelPortMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/tunnels\/([^/]+)$/);
+      if (tunnelPortMatch && method === 'DELETE') {
+        const runId = decodeURIComponent(tunnelPortMatch[1]);
+        const port = Number(decodeURIComponent(tunnelPortMatch[2]));
+        try {
+          sendJson(200, { closed: await orchestrator.closeTunnel(runId, port) });
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) { sendJson(404, { error: err.message }); return; }
+          if (err instanceof ValidationError) { sendJson(400, { error: err.message }); return; }
+          throw err;
+        }
+        return;
+      }
+
       // Artifacts API & web viewer for container reports (/workspace/artifacts)
       const artifactsApiMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/artifacts$/);
       if (artifactsApiMatch && method === 'GET') {

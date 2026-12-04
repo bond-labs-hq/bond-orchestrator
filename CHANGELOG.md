@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.30 — 2026-12-04
+
+### Novedades
+
+- **Túnel web por `docker exec` (`bond-app preview` y «Abrir puerto web…»).** Añadido [src/core/port-tunnel.ts](src/core/port-tunnel.ts), rutas `GET/POST /api/v1/runs/:id/tunnels` y `DELETE /api/v1/runs/:id/tunnels/:port`, el comando `bond-app preview <puerto>` dentro del contenedor, la skill inyectada [.agents/skills/bond-preview/SKILL.md](.agents/skills/bond-preview/SKILL.md) y el diálogo **«Abrir puerto web…»** en el menú `⋯` de `bond-board` para exponer apps React/Vite/API o informes QA al navegador del anfitrión en `127.0.0.1:<efímero>` sin publicar puertos Docker.
+
 ## v0.3.29 — 2026-12-03
 
 ### Cambios
