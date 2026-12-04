@@ -60,7 +60,7 @@ describe('bond-app doctor (P1)', () => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1, build ce12230');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+        if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -163,7 +163,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('No such image');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return failCmd('not found');
@@ -205,7 +205,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('No such image');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
@@ -268,7 +268,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('default image not found');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
@@ -298,7 +298,7 @@ describe('bond-app doctor (P1)', () => {
             inspectedImage = args[2];
             return okCmd('deadbeef01234567');
           }
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');

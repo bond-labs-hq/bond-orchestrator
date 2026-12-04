@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const UPDATE_PACKAGES = { bond_app: '@bond-labs-hq/bond-orchestrator', bond: '@jmanuelcorral/bond' } as const;
+export const UPDATE_PACKAGES = { bond_app: '@bond-labs-hq/bond-orchestrator', bond: '@bond-labs-hq/bond' } as const;
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export interface PackageUpdate {

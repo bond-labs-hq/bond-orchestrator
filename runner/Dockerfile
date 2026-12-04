@@ -13,18 +13,19 @@ FROM node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8
 
 # herdr-core: pinned release, verified by checksum. A rebuild that changes HC_VERSION must
 # also pass the matching HC_SHA256 (releases.herdr.dev/core/<version>/manifest.json).
-ARG HC_VERSION=0.1.17
-ARG HC_SHA256=82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877
+# Same version as src/runner/hc-client.ts HC_VERSION and Bond's CORE_VERSION (tests/unit/hc-pin.test.ts).
+ARG HC_VERSION=0.1.22
+ARG HC_SHA256=3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df
 # The same release for arm64 (an image built on a Mac with Apple Silicon); same manifest.
-ARG HC_SHA256_ARM64=3a37a454ec63494cf4306db26481fe9db96673d888723701d24f8a992ae8ab8c
+ARG HC_SHA256_ARM64=98757985245d45f8d73dd85e68b139b7f167c28488bb89edd9834c3f5a5cf4cf
 # herdr: pinned release binary, verified by checksum (as in P0). A rebuild that changes
 # HERDR_VERSION must also pass the matching HERDR_SHA256.
 ARG HERDR_VERSION=v0.9.3
 ARG HERDR_SHA256=18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7
 ARG HERDR_SHA256_ARM64=4de7aa3e25678812e92960de64f7c2aaa1bca1f0f80a3c5e559837e231e1f5c0
-# P4 (image plan): bond comes from setup.sh --with-bond with the BOND_VERSION pin in
-# versions.env (1.16.4+: `bond tui` exists; runner/SPIKE-BOND.md). Non-empty here
-# overrides the pin file, like PI_VERSION below.
+# P4 (image plan): bond comes from setup.sh --with-bond, with npm (@bond-labs-hq/bond) at
+# the BOND_VERSION pin in versions.env (1.16.4+: `bond tui` exists; runner/SPIKE-BOND.md).
+# Non-empty here overrides the pin file, like PI_VERSION below.
 ARG BOND_VERSION=
 # P2 (image plan): the agent list baked into the image, comma separated (setup.sh's set).
 # The default keeps the "current" image parity: pi only.

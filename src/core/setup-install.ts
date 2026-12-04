@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config.ts';
-import { MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
+import { HC_VERSION, MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
 import { removeLegacyApp, removeLegacyLauncher, type LegacyRemoval } from './legacy-ui.ts';
 import {
   normalizePlatform,
@@ -44,12 +44,19 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 /** Bond's release manifest (herdr's latest.json format: version + targets{key: {url, sha256}}). */
 export const BOND_APP_MANIFEST_URL = 'https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json';
 /** herdr-core (`hc`) is still upstream's. */
-export const HERDR_CORE_MANIFEST_URL = 'https://releases.herdr.dev/core/latest.json';
-export const NPM_PUBLIC_REGISTRY_ARG = '--@jmanuelcorral:registry=https://registry.npmjs.org/';
+export const HERDR_CORE_MANIFEST_URL = `https://releases.herdr.dev/core/${HC_VERSION}/manifest.json`;
+/** bond and this CLI share the npm scope; this pins it to the public registry over any `.npmrc`. */
+export const NPM_PUBLIC_REGISTRY_ARG = '--@bond-labs-hq:registry=https://registry.npmjs.org/';
 /** This CLI on npm, and the name it had up to 0.3.30 (its `bond-app` bin now clashes with Bond's). */
 export const ORCHESTRATOR_PACKAGE = '@bond-labs-hq/bond-orchestrator';
 export const LEGACY_ORCHESTRATOR_PACKAGE = '@jmanuelcorral/bond-app';
-export const ORCHESTRATOR_REGISTRY_ARG = '--@bond-labs-hq:registry=https://registry.npmjs.org/';
+export const ORCHESTRATOR_REGISTRY_ARG = NPM_PUBLIC_REGISTRY_ARG;
+/**
+ * bond on npm (the only way it is installed: no release binaries, curl installers or Homebrew),
+ * and its old name: both own a `bond` bin, so npm refuses one over the other (EEXIST).
+ */
+export const BOND_PACKAGE = '@bond-labs-hq/bond';
+export const LEGACY_BOND_PACKAGE = '@jmanuelcorral/bond';
 
 export interface ReleaseTarget {
   url: string;
@@ -96,7 +103,7 @@ export interface SetupOptions {
 export interface SetupDeps {
   fetch?: FetchLike;
   runCommand?: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
-  /** Where the installed bond comes from (npm, Homebrew, its own binary); tests fake it. */
+  /** Where the installed bond comes from (npm, or an old Homebrew/binary install); tests fake it. */
   bondOrigin?: (runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>, platform: NodeJS.Platform) => Promise<BondOrigin>;
   homeDir?: string;
   dataDir?: string;
@@ -207,8 +214,8 @@ export async function globalNpmVersion(
 }
 
 /**
- * Up to 0.3.30 this CLI was `@jmanuelcorral/bond-app`, whose `bond-app` bin now shadows Bond's
- * `bond-app` on the PATH: setup and update uninstall it when npm's global install still has it.
+ * Up to 0.3.30 this CLI was the old-scope `bond-app` package, whose `bond-app` bin now shadows
+ * Bond's `bond-app` on the PATH: setup and update uninstall it when npm's global install still has it.
  */
 async function removeLegacyOrchestrator(
   runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
@@ -235,6 +242,48 @@ async function removeLegacyOrchestrator(
     logStep('!', 'Old bond-app CLI', detail, `npm ${args.join(' ')}`);
     steps.push({ id: 'legacy-package', ok: true, skipped: true, detail });
   }
+}
+
+/**
+ * bond had another npm scope before the org (LEGACY_BOND_PACKAGE): its `bond` bin makes npm refuse
+ * BOND_PACKAGE (EEXIST), so it goes first. False when it is there and could not be removed.
+ */
+async function removeLegacyBond(
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
+  dryRun: boolean,
+  logStep: (icon: '✓' | '✗' | '!', label: string, detail: string, fix?: string) => void,
+  steps: SetupStepResult[]
+): Promise<boolean> {
+  const legacy = await globalNpmVersion(runCommand, LEGACY_BOND_PACKAGE);
+  if (legacy === null) return true;
+  const args = ['uninstall', '-g', LEGACY_BOND_PACKAGE];
+  if (dryRun) {
+    const detail = `would run: npm ${args.join(' ')} (${legacy}, bond moved to ${BOND_PACKAGE})`;
+    logStep('✓', 'Old bond package', detail);
+    steps.push({ id: 'legacy-bond', ok: true, skipped: true, detail });
+    return true;
+  }
+  const res = await runCommand('npm', args, 120_000);
+  if (res.ok) {
+    const detail = `uninstalled ${LEGACY_BOND_PACKAGE} ${legacy} (bond moved to ${BOND_PACKAGE})`;
+    logStep('✓', 'Old bond package', detail);
+    steps.push({ id: 'legacy-bond', ok: true, detail });
+    return true;
+  }
+  const detail = `could not uninstall ${LEGACY_BOND_PACKAGE}: ${(res.stderr.trim() || res.error || 'failed').split('\n').pop()}`;
+  logStep('!', 'Old bond package', detail, `npm ${args.join(' ')}`);
+  steps.push({ id: 'legacy-bond', ok: true, skipped: true, detail });
+  return false;
+}
+
+/**
+ * A bond that is not npm's (an old Homebrew formula or release binary): bond only installs with
+ * npm now, and npm would hit EEXIST on that file or leave it first on the PATH. Setup and update
+ * do not remove it themselves; this is the fix they print.
+ */
+export function nonNpmBondFix(origin: BondOrigin, installArgs: string[]): string {
+  const remove = origin.kind === 'brew' ? 'brew uninstall bond' : `remove ${origin.path ?? 'the bond binary'}`;
+  return `${remove}, then: npm ${installArgs.join(' ')}`;
 }
 
 export function resolveTargetKey(platform: NodeJS.Platform, arch: string): string | null {
@@ -864,21 +913,25 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     logStep('✓', 'bond CLI', detail);
     steps.push({ id: 'bond', ok: true, skipped: true, detail });
   } else if (dryRun) {
-    const detail = `would run: npm install -g @jmanuelcorral/bond@${targetBondVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
+    await removeLegacyBond(runCommand, dryRun, logStep, steps);
+    const detail = `would run: npm install -g ${BOND_PACKAGE}@${targetBondVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
     logStep('✓', 'bond CLI', detail);
     steps.push({ id: 'bond', ok: true, skipped: true, detail });
     bondVersion = targetBondVersion;
   } else {
-    // An old bond from Homebrew or its own binary is upgraded that way: npm would hit EEXIST.
+    // npm only: an old bond from Homebrew or a release binary is not replaced behind the person's back.
+    const installArgs = ['install', '-g', `${BOND_PACKAGE}@${targetBondVersion}`, NPM_PUBLIC_REGISTRY_ARG];
     const origin = bondRes.ok ? await (deps.bondOrigin ?? detectBondOrigin)(runCommand, platform) : { kind: 'none' as const, path: null };
-    const [bin, binArgs]: [string, string[]] = origin.kind === 'brew'
-      ? ['brew', ['upgrade', BOND_BREW_FORMULA]]
-      : origin.kind === 'binary'
-        ? ['bond', ['update']]
-        : ['npm', ['install', '-g', `@jmanuelcorral/bond@${targetBondVersion}`, NPM_PUBLIC_REGISTRY_ARG]];
-    const npmRes = await runCommand(bin, binArgs, 180_000);
+    if (origin.kind === 'brew' || origin.kind === 'binary') {
+      const via = origin.kind === 'brew' ? 'Homebrew' : `a binary (${origin.path})`;
+      logStep('✗', 'bond CLI', `${bondVersion ?? 'installed'} from ${via}; bond now installs only with npm`, nonNpmBondFix(origin, installArgs));
+      steps.push({ id: 'bond', ok: false, detail: `bond from ${via}, not npm` });
+      return { ok: false, dryRun, steps, record: null };
+    }
+    await removeLegacyBond(runCommand, dryRun, logStep, steps);
+    const npmRes = await runCommand('npm', installArgs, 180_000);
     if (!npmRes.ok) {
-      const fix = `${bin} ${binArgs.join(' ')}`;
+      const fix = `npm ${installArgs.join(' ')}`;
       logStep('✗', 'bond CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
       steps.push({ id: 'bond', ok: false, detail: 'npm install failed' });
       return { ok: false, dryRun, steps, record: null };
@@ -1162,31 +1215,33 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
 
   log(`bond-orchestrator update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
-  // 1. Update bond the way it was installed, first: up to 1.16.8 it shipped its own `bond-app`
-  //    bin, and npm would refuse to install bond-app over it (EEXIST). A bond from Homebrew
-  //    (jmanuelcorral/tap/bond) or bond's own binary is not npm's: `npm install -g` hits EEXIST
-  //    on its file. A failure here warns and goes on: bond-orchestrator still gets updated.
+  // 1. Update bond first, with npm (the only way it installs now): up to 1.16.8 it shipped its own
+  //    `bond-app` bin, and npm would refuse to install bond-app over it (EEXIST). The old-scope
+  //    package goes first for the same reason (its `bond` bin). A bond from Homebrew or a release
+  //    binary is left alone with a fix: npm would hit EEXIST on its file or stay behind it on the
+  //    PATH. A failure here warns and goes on: bond-orchestrator still gets updated.
+  const bondInstallArgs = ['install', '-g', `${BOND_PACKAGE}@latest`, NPM_PUBLIC_REGISTRY_ARG];
   const bondOrigin = await (deps.bondOrigin ?? detectBondOrigin)(runCommand, platform);
-  const bondUpdate: [string, string[]] = bondOrigin.kind === 'brew'
-    ? ['brew', ['upgrade', BOND_BREW_FORMULA]]
-    : bondOrigin.kind === 'binary'
-      ? ['bond', ['update']]
-      : ['npm', ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG]];
-  const via = bondOrigin.kind === 'brew' ? 'Homebrew' : bondOrigin.kind === 'binary' ? `its own binary (${bondOrigin.path})` : 'npm';
-  if (dryRun) {
-    const detail = `would run: ${bondUpdate[0]} ${bondUpdate[1].join(' ')} (bond from ${via})`;
+  if (bondOrigin.kind === 'brew' || bondOrigin.kind === 'binary') {
+    const via = bondOrigin.kind === 'brew' ? 'Homebrew' : `a binary (${bondOrigin.path})`;
+    logStep('!', 'bond CLI', `not updated (bond from ${via}; bond now installs only with npm)`, nonNpmBondFix(bondOrigin, bondInstallArgs));
+    steps.push({ id: 'bond', ok: true, skipped: true, detail: `not updated (bond from ${via}, not npm)` });
+  } else if (dryRun) {
+    await removeLegacyBond(runCommand, dryRun, logStep, steps);
+    const detail = `would run: npm ${bondInstallArgs.join(' ')}`;
     logStep('✓', 'bond CLI', detail);
     steps.push({ id: 'bond', ok: true, skipped: true, detail });
   } else {
-    const res = await runCommand(bondUpdate[0], bondUpdate[1], 180_000);
+    await removeLegacyBond(runCommand, dryRun, logStep, steps);
+    const res = await runCommand('npm', bondInstallArgs, 180_000);
     if (!res.ok) {
-      const fix = `${bondUpdate[0]} ${bondUpdate[1].join(' ')}`;
-      logStep('!', 'bond CLI', `not updated (bond from ${via}): ${(res.stderr.trim() || res.error || 'failed').split('\n').slice(-3).join(' ')}`, fix);
-      steps.push({ id: 'bond', ok: true, skipped: true, detail: `not updated (${via})` });
+      const fix = `npm ${bondInstallArgs.join(' ')}`;
+      logStep('!', 'bond CLI', `not updated: ${(res.stderr.trim() || res.error || 'failed').split('\n').slice(-3).join(' ')}`, fix);
+      steps.push({ id: 'bond', ok: true, skipped: true, detail: 'not updated (npm install failed)' });
     } else {
       const verRes = await runCommand('bond', ['--version'], 10_000);
       const ver = verRes.ok ? extractSemver(verRes.stdout) : null;
-      const detail = `${ver ? `updated to ${ver}` : 'updated'} (${via})`;
+      const detail = ver ? `updated to ${ver}` : 'updated';
       logStep('✓', 'bond CLI', detail);
       steps.push({ id: 'bond', ok: true, detail });
     }
@@ -1450,17 +1505,14 @@ function legacyCleanup(
   }
 }
 
-/** The Homebrew formula of bond (the jmanuelcorral tap). */
-export const BOND_BREW_FORMULA = 'jmanuelcorral/tap/bond';
-
 export interface BondOrigin {
   kind: 'npm' | 'brew' | 'binary' | 'none';
   path: string | null;
 }
 
 /**
- * Where the `bond` on PATH comes from, by its real path: Homebrew's Cellar, npm's global
- * node_modules, or bond's own binary (install.sh); none when there is no bond.
+ * Where the `bond` on PATH comes from, by its real path: npm's global node_modules, or (from
+ * before bond installed only with npm) Homebrew's Cellar or a release binary; none when there is no bond.
  */
 export async function detectBondOrigin(
   runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
@@ -1491,6 +1543,6 @@ export function classifyBondPath(real: string, npmRoot: string): BondOrigin['kin
   const r = real.replace(/\\/g, '/');
   if (/\/Cellar\/bond\//.test(r) || /\/homebrew\/Cellar\//i.test(r)) return 'brew';
   const root = npmRoot.replace(/\\/g, '/');
-  if ((root && r.startsWith(`${root}/`)) || /\/node_modules\/@jmanuelcorral\/bond\//.test(r)) return 'npm';
+  if ((root && r.startsWith(`${root}/`)) || /\/node_modules\/@[^/]+\/bond\//.test(r)) return 'npm';
   return 'binary';
 }

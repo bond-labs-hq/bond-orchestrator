@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import {
   BOND_APP_MANIFEST_URL,
   HERDR_CORE_MANIFEST_URL,
+  LEGACY_BOND_PACKAGE,
+  LEGACY_ORCHESTRATOR_PACKAGE,
   NPM_PUBLIC_REGISTRY_ARG,
   ORCHESTRATOR_REGISTRY_ARG,
   addDirToWindowsUserPath,
@@ -181,7 +183,7 @@ describe('bond-app setup (P2)', () => {
     fs.mkdirSync(archiveWork, { recursive: true });
 
     const bondAppTar = createTestTarGz(archiveWork, 'bond-app.tar.gz', {
-      'bond-app/bond-app': '#!/bin/sh\necho "bond-app 0.1.20"\n',
+      'bond-app/bond-app': '#!/bin/sh\necho "bond-app 1.0.0"\n',
       'bond-app/bond-app.svg': '<svg/>\n',
     });
     const hcTar = createTestTarGz(archiveWork, 'herdr-core.tar.gz', {
@@ -197,10 +199,10 @@ describe('bond-app setup (P2)', () => {
           ok: true,
           status: 200,
           json: async () => ({
-            version: '0.1.20',
+            version: '1.0.0',
             targets: {
               'linux-x86_64': {
-                url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.20/bond-app-linux-x86_64.tar.gz',
+                url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v1.0.0/bond-app-linux-x86_64.tar.gz',
                 sha256: sha256Hex(bondAppTar),
               },
             },
@@ -266,7 +268,7 @@ describe('bond-app setup (P2)', () => {
         }
         if (cmd === 'bond-app' || cmd.endsWith('/bond-app')) {
           const bin = path.join(homeDir, '.local', 'bin', 'bond-app');
-          return fs.existsSync(bin) ? okCmd('bond-app 0.1.20') : failCmd('not found');
+          return fs.existsSync(bin) ? okCmd('bond-app 1.0.0') : failCmd('not found');
         }
         if (cmd === 'hc' || cmd.endsWith('/hc')) {
           const bin = path.join(homeDir, '.local', 'bin', 'hc');
@@ -277,7 +279,7 @@ describe('bond-app setup (P2)', () => {
         }
         if (cmd === 'npm' && args[0] === 'ls') return okCmd(bondAppInstalled ? npmLsGlobal(PKG_VERSION) : '{}');
         if (cmd === 'npm' && args[0] === 'install') {
-          if (args.some((a) => a.startsWith('@jmanuelcorral/bond@'))) bondInstalled = true;
+          if (args.some((a) => a.startsWith('@bond-labs-hq/bond@'))) bondInstalled = true;
           if (args.some((a) => a.startsWith('@bond-labs-hq/bond-orchestrator@'))) bondAppInstalled = true;
           return okCmd('added 1 package');
         }
@@ -290,7 +292,7 @@ describe('bond-app setup (P2)', () => {
     const res = await runSetup({ yes: true, deps });
     assert.strictEqual(res.ok, true);
     assert.ok(res.record);
-    assert.strictEqual(res.record.bond_app, '0.1.20');
+    assert.strictEqual(res.record.bond_app, '1.0.0');
     assert.strictEqual(res.record.hc, '0.1.22');
     assert.strictEqual(res.record.bond, BOND_PIN);
     assert.strictEqual(res.record.platform, 'linux');
@@ -315,7 +317,7 @@ describe('bond-app setup (P2)', () => {
     const npmCalls = commandsRun.filter((c) => c.cmd === 'npm' && c.args[0] === 'install');
     assert.deepStrictEqual(
       npmCalls.map((c) => c.args[2]),
-      [`@jmanuelcorral/bond@${BOND_PIN}`, `@bond-labs-hq/bond-orchestrator@${PKG_VERSION}`]
+      [`@bond-labs-hq/bond@${BOND_PIN}`, `@bond-labs-hq/bond-orchestrator@${PKG_VERSION}`]
     );
     // bond-orchestrator is looked up in npm's global install, not on the PATH (npx puts its copy there).
     assert.ok(commandsRun.some((c) => c.cmd === 'npm' && c.args[0] === 'ls' && c.args.includes('@bond-labs-hq/bond-orchestrator')));
@@ -421,7 +423,7 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('no image');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
@@ -465,7 +467,7 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
@@ -532,7 +534,7 @@ describe('bond-app setup (P2)', () => {
             if (cmd === 'docker' && args[0] === 'image') return okCmd('old-recipe-hash');
             return okCmd('');
           },
-          bondOrigin: async () => ({ kind: 'npm', path: '/usr/lib/node_modules/@jmanuelcorral/bond/bin/bond.mjs' }),
+          bondOrigin: async () => ({ kind: 'npm', path: '/usr/lib/node_modules/@bond-labs-hq/bond/bin/bond.mjs' }),
           // The runner's own XDG_CONFIG_HOME (GitHub Actions sets it) must not leak in.
           serviceDeps: { xdgConfigHome: path.join(homeDir, '.config') },
           doctorDeps: {
@@ -546,7 +548,7 @@ describe('bond-app setup (P2)', () => {
       assert.strictEqual(res.imageOutdated, true);
       // bond first: up to 1.16.8 it owned the `bond-app` bin and npm refused bond-app over it.
       assert.deepStrictEqual(npmCalls.filter((a) => a[0] === 'install'), [
-        ['install', '-g', '@jmanuelcorral/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
+        ['install', '-g', '@bond-labs-hq/bond@latest', NPM_PUBLIC_REGISTRY_ARG],
         ['install', '-g', '@bond-labs-hq/bond-orchestrator@latest', ORCHESTRATOR_REGISTRY_ARG],
       ]);
       assert.ok(systemctlCalls.some((a) => a.includes('restart') && a.includes('bond-orchestrator.service')));
@@ -560,10 +562,13 @@ describe('bond-app setup (P2)', () => {
     }
   });
 
-  it('update upgrades a Homebrew bond with brew, and a bond it cannot update does not stop bond-app', async () => {
+  it('update installs bond only with npm: a Homebrew or binary bond is left alone with a fix, and bond-orchestrator still updates', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-brew-'));
     try {
-      for (const [origin, brewOk] of [['brew', true], ['brew', false]] as const) {
+      for (const [kind, binPath, fix] of [
+        ['brew', '/opt/homebrew/Cellar/bond/1.16.9/bin/bond', 'brew uninstall bond, then: npm install -g @bond-labs-hq/bond@latest'],
+        ['binary', '/home/a/.local/bin/bond', 'remove /home/a/.local/bin/bond, then: npm install -g @bond-labs-hq/bond@latest'],
+      ] as const) {
         const calls: string[] = [];
         const logs: string[] = [];
         const res = await runUpdate({
@@ -573,36 +578,93 @@ describe('bond-app setup (P2)', () => {
             homeDir,
             platform: 'darwin',
             log: (l) => logs.push(l),
-            bondOrigin: async () => ({ kind: origin, path: '/opt/homebrew/Cellar/bond/1.16.9/bin/bond' }),
+            bondOrigin: async () => ({ kind, path: binPath }),
             runCommand: async (cmd, args) => {
               calls.push(`${cmd} ${args.join(' ')}`);
-              if (cmd === 'brew') return brewOk ? okCmd('') : failCmd('Error: jmanuelcorral/tap/bond not installed');
               if (cmd === 'bond') return okCmd('bond 1.17.0');
               return okCmd('');
             },
             doctorDeps: { checkHealth: async () => ({ ok: false }) },
           },
         });
-        assert.ok(calls.includes('brew upgrade jmanuelcorral/tap/bond'), calls.join('\n'));
-        assert.ok(!calls.some((c) => c.startsWith('npm install -g @jmanuelcorral/bond@')), 'never npm over a Homebrew bond (EEXIST)');
-        assert.ok(calls.some((c) => c.startsWith('npm install -g @bond-labs-hq/bond-orchestrator@latest')), 'bond-app is updated either way');
+        assert.ok(!calls.some((c) => c.startsWith('brew ') || c.startsWith('bond update')), calls.join('\n'));
+        assert.ok(!calls.some((c) => c.startsWith('npm install -g @bond-labs-hq/bond@')), 'never npm over a non-npm bond (EEXIST)');
+        assert.ok(calls.some((c) => c.startsWith('npm install -g @bond-labs-hq/bond-orchestrator@latest')), 'bond-orchestrator is updated either way');
         assert.strictEqual(res.ok, true);
-        if (!brewOk) assert.ok(logs.some((l) => l.includes('! bond CLI: not updated (bond from Homebrew)')), logs.join('\n'));
+        assert.ok(logs.some((l) => l.includes('! bond CLI: not updated') && l.includes('only with npm')), logs.join('\n'));
+        assert.ok(logs.some((l) => l.includes(`fix: ${fix}`)), logs.join('\n'));
       }
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
 
+  it('update uninstalls the old-scope bond package before installing @bond-labs-hq/bond (both own the bond bin)', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-legacy-bond-'));
+    try {
+      const calls: string[] = [];
+      const res = await runUpdate({
+        dataDir: path.join(homeDir, '.bond-app'),
+        deps: {
+          homeDir,
+          platform: 'linux',
+          log: () => {},
+          runCommand: async (cmd, args) => {
+            calls.push(`${cmd} ${args.join(' ')}`);
+            if (cmd === 'npm' && args[0] === 'ls' && args.includes(LEGACY_BOND_PACKAGE)) {
+              return okCmd(JSON.stringify({ dependencies: { [LEGACY_BOND_PACKAGE]: { version: '1.17.1' } } }));
+            }
+            return okCmd('{}');
+          },
+          bondOrigin: async () => ({ kind: 'npm', path: `/usr/lib/node_modules/${LEGACY_BOND_PACKAGE}/bin/bond.mjs` }),
+          serviceDeps: { xdgConfigHome: path.join(homeDir, '.config') },
+          doctorDeps: { checkHealth: async () => ({ ok: false }) },
+        },
+      });
+      assert.strictEqual(res.ok, true);
+      const uninstall = calls.indexOf(`npm uninstall -g ${LEGACY_BOND_PACKAGE}`);
+      const install = calls.findIndex((c) => c.startsWith('npm install -g @bond-labs-hq/bond@latest'));
+      assert.ok(uninstall >= 0 && install > uninstall, calls.join('\n'));
+      assert.ok(res.steps.some((st) => st.id === 'legacy-bond' && st.ok));
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('setup does not install bond over a Homebrew bond: it stops with the fix', async () => {
+    const logs: string[] = [];
+    const calls: string[] = [];
+    const res = await runSetup({
+      yes: true,
+      deps: baseDeps({
+        log: (l) => logs.push(l),
+        bondOrigin: async () => ({ kind: 'brew', path: '/opt/homebrew/Cellar/bond/1.16.0/bin/bond' }),
+        runCommand: async (cmd, args) => {
+          calls.push(`${cmd} ${args.join(' ')}`);
+          if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
+          if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
+          if (cmd === 'hc') return okCmd('hc 0.1.22');
+          if (cmd === 'bond') return okCmd('bond 1.16.0');
+          if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
+          return okCmd('');
+        },
+      }),
+    });
+    assert.strictEqual(res.ok, false);
+    assert.ok(!calls.some((c) => c.startsWith('brew ') || c.startsWith('npm install -g @bond-labs-hq/bond@')), calls.join('\n'));
+    assert.ok(logs.some((l) => l.includes('fix: brew uninstall bond, then: npm install -g @bond-labs-hq/bond@')), logs.join('\n'));
+  });
+
   it('tells where bond comes from by its real path', async () => {
     const { classifyBondPath } = await import('../../src/core/setup-install.ts');
     assert.strictEqual(classifyBondPath('/opt/homebrew/Cellar/bond/1.17.0/bin/bond', '/opt/homebrew/lib/node_modules'), 'brew');
-    assert.strictEqual(classifyBondPath('/opt/homebrew/lib/node_modules/@jmanuelcorral/bond/bin/bond.mjs', '/opt/homebrew/lib/node_modules'), 'npm');
-    assert.strictEqual(classifyBondPath('/home/a/.local/lib/node_modules/@jmanuelcorral/bond/bin/bond.mjs', ''), 'npm');
+    assert.strictEqual(classifyBondPath('/opt/homebrew/lib/node_modules/@bond-labs-hq/bond/bin/bond.mjs', '/opt/homebrew/lib/node_modules'), 'npm');
+    assert.strictEqual(classifyBondPath('/home/a/.local/lib/node_modules/@bond-labs-hq/bond/bin/bond.mjs', ''), 'npm');
     assert.strictEqual(classifyBondPath('/home/a/.local/bin/bond', '/usr/lib/node_modules'), 'binary');
   });
 
-  it('update uninstalls the old @jmanuelcorral/bond-app package, whose bond-app bin shadows Bond', async () => {
+  it('update uninstalls the old-scope bond-app package, whose bond-app bin shadows Bond', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-legacy-'));
     try {
       const calls: string[] = [];
@@ -614,8 +676,8 @@ describe('bond-app setup (P2)', () => {
           log: () => {},
           runCommand: async (cmd, args) => {
             calls.push(`${cmd} ${args.join(' ')}`);
-            if (cmd === 'npm' && args[0] === 'ls' && args.includes('@jmanuelcorral/bond-app')) {
-              return okCmd(JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version: '0.3.30' } } }));
+            if (cmd === 'npm' && args[0] === 'ls' && args.includes(LEGACY_ORCHESTRATOR_PACKAGE)) {
+              return okCmd(JSON.stringify({ dependencies: { [LEGACY_ORCHESTRATOR_PACKAGE]: { version: '0.3.30' } } }));
             }
             return okCmd('{}');
           },
@@ -625,7 +687,7 @@ describe('bond-app setup (P2)', () => {
         },
       });
       assert.strictEqual(res.ok, true);
-      assert.ok(calls.includes('npm uninstall -g @jmanuelcorral/bond-app'), calls.join('\n'));
+      assert.ok(calls.includes(`npm uninstall -g ${LEGACY_ORCHESTRATOR_PACKAGE}`), calls.join('\n'));
       assert.ok(res.steps.some((st) => st.id === 'legacy-package' && st.ok));
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
@@ -641,7 +703,7 @@ describe('bond-app setup (P2)', () => {
           status: 200,
           json: async () =>
             url === BOND_APP_MANIFEST_URL
-              ? { version: '0.1.20', targets: { 'linux-x86_64': { url: 'https://example.invalid/bond-app.tar.gz', sha256: '0'.repeat(64) } } }
+              ? { version: '1.0.0', targets: { 'linux-x86_64': { url: 'https://example.invalid/bond-app.tar.gz', sha256: '0'.repeat(64) } } }
               : { version: '0.1.22', targets: {} },
           arrayBuffer: async () => new ArrayBuffer(0),
         }),
@@ -657,7 +719,7 @@ describe('bond-app setup (P2)', () => {
       }),
     });
     assert.strictEqual(res.ok, true);
-    assert.match(res.steps.find((st) => st.id === 'bond-app')!.detail, /would download Bond 0\.1\.20/);
+    assert.match(res.steps.find((st) => st.id === 'bond-app')!.detail, /would download Bond 1\.0\.0/);
   });
 
   it('update --dry-run makes no changes', async () => {
@@ -837,7 +899,7 @@ describe('bond-app setup (P2)', () => {
             return okCmd('');
           }
           if (cmd === 'docker') return okCmd('27.0.0');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.50');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.5');
           if (cmd === 'hc') return okCmd('0.1.50');
           if (cmd === 'bond') return okCmd(BOND_PIN);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));

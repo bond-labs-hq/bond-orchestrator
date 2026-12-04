@@ -192,7 +192,7 @@ describe('bond-app CLI (P8)', () => {
     });
 
     /** A fake `bond-app` on PATH: `--version` as Bond (or as `version` says), `status` per `state`. */
-    function mockBondApp(dir: string, body: string, version = 'bond-app 0.1.20'): string {
+    function mockBondApp(dir: string, body: string, version = 'bond-app 1.0.0'): string {
       fs.mkdirSync(dir, { recursive: true });
       const bin = path.join(dir, 'bond-app');
       fs.writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${version}"; exit 0; fi\n${body}`, { mode: 0o755 });

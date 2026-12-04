@@ -238,7 +238,7 @@ describe('image-builder: agent list and staged config/credentials (image plan P2
     // P4 (D-H): bond is installed by setup.sh --with-bond with the versions.env pin
     // (1.16.4+: `bond tui` exists); ARG BOND_VERSION only overrides the pin at build.
     assert.ok(docker.includes('--with-bond'), 'bond installed by setup.sh (P4)');
-    assert.ok(!/@jmanuelcorral\/bond@/.test(docker), 'bond no longer installed inline in the Dockerfile');
+    assert.ok(!/@[\w-]+\/bond@/.test(docker), 'bond no longer installed inline in the Dockerfile');
     const versions = fs.readFileSync(path.join(runnerContext, 'versions.env'), 'utf8');
     const pin = /^BOND_VERSION=(\d+)\.(\d+)\.(\d+)$/m.exec(versions);
     assert.ok(pin, 'bond pinned to an exact version');
