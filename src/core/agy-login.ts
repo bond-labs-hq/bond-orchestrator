@@ -712,8 +712,8 @@ export class AgyLoginManager {
       this.submitCode(full).then((st) => {
         const ok = st.status !== 'error';
         res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' }).end(ok
-          ? page('Listo', 'bond-app ha recibido la autorización. Puedes cerrar esta pestaña y volver a bond-app.')
-          : page('No se pudo completar', `Vuelve a bond-app y empieza el login otra vez. (${st.error ?? 'error'})`));
+          ? page('Listo', 'bond-app ha recibido la autorización. Puedes cerrar esta pestaña y volver a Bond.')
+          : page('No se pudo completar', `Vuelve a Bond y empieza el login otra vez. (${st.error ?? 'error'})`));
       }, (err: unknown) => {
         res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' }).end(page('No se pudo completar', String((err as Error).message)));
       });
@@ -881,7 +881,7 @@ export class AgyLoginManager {
   }
 
   /**
-   * The login's trace for `bond-app diagnose` (issue: logins timing out on a Mac with no clue):
+   * The login's trace for `bond-orchestrator diagnose` (issue: logins timing out on a Mac with no clue):
    * <dataDir>/login-<agent>.log, 0600, appended. On a failure, the end of the agent's screen,
    * without OAuth codes, tokens or keys. Never throws.
    */
