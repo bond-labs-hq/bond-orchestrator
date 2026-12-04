@@ -37,10 +37,10 @@ export const MIN_HC_VERSION = '0.1.17';
  * upstream's latest is never installed on its own; raising it is a deliberate change in all three.
  */
 export const HC_VERSION = '0.1.22';
-export const MIN_BOND_APP_VERSION = '0.1.20';
+export const MIN_BOND_APP_VERSION = '1.0.0';
 
 /**
- * Bond's version from `bond-app --version` (`bond-app 0.1.20`). Anything else is not Bond: the
+ * Bond's version from `bond-app --version` (`bond-app 1.0.0`). Anything else is not Bond: the
  * `bond-app` this CLI had up to 0.3.30 answers a bare `0.3.30`.
  */
 export function bondAppVersion(text: string): string | null {

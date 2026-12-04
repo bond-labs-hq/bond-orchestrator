@@ -380,7 +380,7 @@ API; si el orquestador pasara a un host multiusuario, esto y D13 deben revisarse
 
 ## Versiones
 
-- Bond (`bond-app`) **0.1.20** o posterior y hc **0.1.17** o posterior en el host (las
+- Bond (`bond-app`) **1.0.0** o posterior y hc **0.1.17** o posterior en el host (las
   comprueban `bond-orchestrator doctor` y `setup`; la barra de estado las muestra).
 - La imagen del runner (`runner/Dockerfile`, etiqueta `bond-app-runner:p5`) fija hc
   0.1.17 y herdr 0.9.3 con su sha256, bond y pi; sigue sin sshd ni puertos. Para otra
