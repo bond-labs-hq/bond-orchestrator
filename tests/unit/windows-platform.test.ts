@@ -229,7 +229,7 @@ describe('P5 Windows platform support', () => {
             if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
             if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
             if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-            if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+            if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
             if (cmd === 'hc') return okCmd('hc 0.1.22');
             if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
             if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -259,7 +259,7 @@ describe('P5 Windows platform support', () => {
             if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
             if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
             if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-            if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+            if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
             if (cmd === 'hc') return okCmd('hc 0.1.22');
             if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
             if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -345,10 +345,10 @@ describe('P5 Windows platform support', () => {
                 ok: true,
                 status: 200,
                 json: async () => ({
-                  version: '0.1.20',
+                  version: '1.0.0',
                   targets: {
                     'windows-x86_64': {
-                      url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.20/bond-app-windows-x86_64.zip',
+                      url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v1.0.0/bond-app-windows-x86_64.zip',
                       sha256: sha256Hex(appZipBuf),
                     },
                   },
@@ -372,7 +372,7 @@ describe('P5 Windows platform support', () => {
                 arrayBuffer: async () => hcZipBuf.buffer.slice(hcZipBuf.byteOffset, hcZipBuf.byteOffset + hcZipBuf.byteLength),
               };
             }
-            if (url === 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.20/bond-app-windows-x86_64.zip') {
+            if (url === 'https://github.com/bond-labs-hq/bond-app/releases/download/v1.0.0/bond-app-windows-x86_64.zip') {
               return {
                 ok: true,
                 status: 200,
@@ -411,7 +411,7 @@ describe('P5 Windows platform support', () => {
               }
               return okCmd('');
             }
-            if (cmd === 'bond-app') return appInstalled ? okCmd('bond-app 0.1.20') : failCmd('missing');
+            if (cmd === 'bond-app') return appInstalled ? okCmd('bond-app 1.0.0') : failCmd('missing');
             if (cmd === 'hc') return hcInstalled ? okCmd('hc 0.1.22') : failCmd('missing');
             if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));

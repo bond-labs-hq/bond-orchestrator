@@ -183,7 +183,7 @@ describe('bond-app setup (P2)', () => {
     fs.mkdirSync(archiveWork, { recursive: true });
 
     const bondAppTar = createTestTarGz(archiveWork, 'bond-app.tar.gz', {
-      'bond-app/bond-app': '#!/bin/sh\necho "bond-app 0.1.20"\n',
+      'bond-app/bond-app': '#!/bin/sh\necho "bond-app 1.0.0"\n',
       'bond-app/bond-app.svg': '<svg/>\n',
     });
     const hcTar = createTestTarGz(archiveWork, 'herdr-core.tar.gz', {
@@ -199,10 +199,10 @@ describe('bond-app setup (P2)', () => {
           ok: true,
           status: 200,
           json: async () => ({
-            version: '0.1.20',
+            version: '1.0.0',
             targets: {
               'linux-x86_64': {
-                url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.20/bond-app-linux-x86_64.tar.gz',
+                url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v1.0.0/bond-app-linux-x86_64.tar.gz',
                 sha256: sha256Hex(bondAppTar),
               },
             },
@@ -268,7 +268,7 @@ describe('bond-app setup (P2)', () => {
         }
         if (cmd === 'bond-app' || cmd.endsWith('/bond-app')) {
           const bin = path.join(homeDir, '.local', 'bin', 'bond-app');
-          return fs.existsSync(bin) ? okCmd('bond-app 0.1.20') : failCmd('not found');
+          return fs.existsSync(bin) ? okCmd('bond-app 1.0.0') : failCmd('not found');
         }
         if (cmd === 'hc' || cmd.endsWith('/hc')) {
           const bin = path.join(homeDir, '.local', 'bin', 'hc');
@@ -292,7 +292,7 @@ describe('bond-app setup (P2)', () => {
     const res = await runSetup({ yes: true, deps });
     assert.strictEqual(res.ok, true);
     assert.ok(res.record);
-    assert.strictEqual(res.record.bond_app, '0.1.20');
+    assert.strictEqual(res.record.bond_app, '1.0.0');
     assert.strictEqual(res.record.hc, '0.1.22');
     assert.strictEqual(res.record.bond, BOND_PIN);
     assert.strictEqual(res.record.platform, 'linux');
@@ -423,7 +423,7 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('no image');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
@@ -467,7 +467,7 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
@@ -643,7 +643,7 @@ describe('bond-app setup (P2)', () => {
           calls.push(`${cmd} ${args.join(' ')}`);
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.0');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd('bond 1.16.0');
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
@@ -703,7 +703,7 @@ describe('bond-app setup (P2)', () => {
           status: 200,
           json: async () =>
             url === BOND_APP_MANIFEST_URL
-              ? { version: '0.1.20', targets: { 'linux-x86_64': { url: 'https://example.invalid/bond-app.tar.gz', sha256: '0'.repeat(64) } } }
+              ? { version: '1.0.0', targets: { 'linux-x86_64': { url: 'https://example.invalid/bond-app.tar.gz', sha256: '0'.repeat(64) } } }
               : { version: '0.1.22', targets: {} },
           arrayBuffer: async () => new ArrayBuffer(0),
         }),
@@ -719,7 +719,7 @@ describe('bond-app setup (P2)', () => {
       }),
     });
     assert.strictEqual(res.ok, true);
-    assert.match(res.steps.find((st) => st.id === 'bond-app')!.detail, /would download Bond 0\.1\.20/);
+    assert.match(res.steps.find((st) => st.id === 'bond-app')!.detail, /would download Bond 1\.0\.0/);
   });
 
   it('update --dry-run makes no changes', async () => {
@@ -899,7 +899,7 @@ describe('bond-app setup (P2)', () => {
             return okCmd('');
           }
           if (cmd === 'docker') return okCmd('27.0.0');
-          if (cmd === 'bond-app') return okCmd('bond-app 0.1.50');
+          if (cmd === 'bond-app') return okCmd('bond-app 1.0.5');
           if (cmd === 'hc') return okCmd('0.1.50');
           if (cmd === 'bond') return okCmd(BOND_PIN);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
