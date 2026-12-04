@@ -23,9 +23,9 @@ ARG HC_SHA256_ARM64=98757985245d45f8d73dd85e68b139b7f167c28488bb89edd9834c3f5a5c
 ARG HERDR_VERSION=v0.9.3
 ARG HERDR_SHA256=18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7
 ARG HERDR_SHA256_ARM64=4de7aa3e25678812e92960de64f7c2aaa1bca1f0f80a3c5e559837e231e1f5c0
-# P4 (image plan): bond comes from setup.sh --with-bond with the BOND_VERSION pin in
-# versions.env (1.16.4+: `bond tui` exists; runner/SPIKE-BOND.md). Non-empty here
-# overrides the pin file, like PI_VERSION below.
+# P4 (image plan): bond comes from setup.sh --with-bond, with npm (@bond-labs-hq/bond) at
+# the BOND_VERSION pin in versions.env (1.16.4+: `bond tui` exists; runner/SPIKE-BOND.md).
+# Non-empty here overrides the pin file, like PI_VERSION below.
 ARG BOND_VERSION=
 # P2 (image plan): the agent list baked into the image, comma separated (setup.sh's set).
 # The default keeps the "current" image parity: pi only.
