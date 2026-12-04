@@ -1,42 +1,40 @@
-# bond-app
+# bond-orchestrator
 
-Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfaz
-(ver el plan en bond-hub/docs/plans/; decisión D19).
+Orquestador local de runs en hub-contenedores Docker (paquete npm
+`@bond-labs-hq/bond-orchestrator`, comando `bond-orchestrator`). Su interfaz es **Bond**
+(`bond-app`), la app de escritorio de [bond-labs-hq/bond-app](https://github.com/bond-labs-hq/bond-app),
+un fork de herdr-app (ver el plan en bond-hub/docs/plans/; decisión D19).
 
-- **Backend:** el orquestador (`npm start`), solo en loopback, con la API local de D13
-  (token por instalación en `~/.bond-app/token`, fichero 0600).
-- **Frontend:** herdr-app con el layout `bond` y sus mods. `bond-board` es el tablero de
-  tickets con 5 columnas que reparten el ancho de la ventana (`Ready`, `Running`, `Waiting`, `Finished`, `Error`):
-  lanzar y cancelar runs, selección de tarjeta para enfocar la consola inferior de herdr-app
-  con la sesión activa (`terminal.show`), crear tickets con historia enlazada (GitHub issue),
-  diálogo de borrado con comprobación de integración de rama remota, contadores y filtros.
-  `bond-settings` es el diálogo modal de Ajustes (botón Settings de la barra de título, la
-  barra de estado o `herdr-app do mod.open --name bond-settings`), con las secciones a la
-  izquierda y una marca ⚠ o ⟳ en las que piden algo: **Orquestador** (conexión,
-  «Reconectar», «Reiniciar» con `POST /api/v1/system/restart`, que se relanza con el mismo
-  comando y entorno, y «Arrancar» si no responde), **Agentes** (solo los elegidos, con su
-  credencial y caducidad, una acción por agente, «Añadir agente» y aviso si la imagen no lo
-  lleva), **GitHub** (un único estado), **Imagen** (qué agentes lleva, cuáles faltan y
-  «Reconstruir») y **Avanzado** (incluye «Estado de la instalación» con el informe de
-  `GET /api/v1/doctor`). El asistente de primera configuración es el mismo diálogo
-  recorrido paso a paso: Agentes → GitHub → Azure DevOps y Jira (opcional) → Imagen (`view: "wizard"`).
-  `bond-pane` es la cabecera de cada panel, como la de herdr-app (icono, agente y terminal,
-  carpeta, estado, botones dividir, ampliar y cerrar); en un agente de run, cerrar oculta.
-  `bond-titlebar` es la barra de título propia: logo de bond, botones Agentes y Settings,
-  arrastrable, con minimizar, maximizar y cerrar en Linux y Windows. `bond-status` es la barra
-  de estado: API, GitHub, versiones y runs activos. Todo vive en `app/` y se instala con un
-  comando.
-- **Identidad visual (P6):** temas `bond-light` y `bond-dark` sacados de la guía de estilo
-  de la web, y el logo rediseñado en SVG (`app/brand/`). El mapeo de tokens, las diferencias
-  con la web y lo que no se puede cambiar están en [`app/brand/TOKENS.md`](app/brand/TOKENS.md).
-  Para retocar colores se editan `app/themes/*.json` (y su fila en TOKENS.md) y se ejecuta
-  `npm run app:install`.
+> Hasta la 0.3.30 este paquete era `@jmanuelcorral/bond-app` y su comando `bond-app`;
+> ahora `bond-app` es Bond, la app de escritorio. `setup` y `update` desinstalan el paquete
+> antiguo (su `bond-app` taparía al de Bond en el `PATH`) y `service install` sustituye el
+> servicio `bond-app` por `bond-orchestrator`. Se conservan `~/.bond-app`, su token, las
+> variables `BOND_APP_*` y el comando `bond-app` que los agentes usan dentro de cada run
+> (`bond-app pr|ask|answer|loop|preview`).
+
+- **Backend:** el orquestador (`npm start` o `bond-orchestrator start`), solo en loopback,
+  con la API local de D13 (token por instalación en `~/.bond-app/token`, fichero 0600).
+- **Frontend:** Bond, que trae de serie el layout `bond` (su único layout y el de
+  arranque), los siete mods `bond-*` y los temas `bond-light`/`bond-dark`; este repo ya no
+  instala nada de eso. Los mods hablan con la API en `http://127.0.0.1:6969/api/v1` con el
+  token de `~/.bond-app/token` (los valores por defecto del orquestador: si cambias
+  `--port`, `--data-dir` o `BOND_APP_DATA_DIR`, el tablero no los sigue) y llaman a este
+  CLI como `bond-orchestrator start|update|diagnose`. `bond-board` es el tablero de
+  tickets con 5 columnas (`Ready`, `Running`, `Waiting`, `Finished`, `Error`): lanzar y
+  cancelar runs, enfocar la sesión activa en la consola inferior, crear tickets con
+  historia enlazada, borrar con comprobación de integración de rama remota, contadores y
+  filtros. `bond-settings` es el diálogo de Ajustes (**Orquestador**, **Agentes**,
+  **GitHub**, **Imagen** y **Avanzado**, con el informe de `GET /api/v1/doctor`), que
+  recorrido paso a paso es también el asistente de primera configuración. `bond-pane`,
+  `bond-tabs`, `bond-titlebar`, `bond-status` y `bond-agents` son la cabecera de cada
+  panel, las pestañas de la consola, la barra de título, la barra de estado y el panel de
+  agentes. Su código y sus pruebas viven en el repo de Bond.
 - **Sesión del run:** cada contenedor lleva herdr-core (`hc`); al arrancar el run, el
   orquestador lo registra como máquina de hc (`bond-<run>`) por `docker exec`, sin SSH ni
   puertos publicados, y arranca el agente en una terminal de hc como `runner`, llamada
   `gru` como el orquestador de bond (los delegados toman el primer minion libre: kevin,
   stuart…). Pulsar la
-  tarjeta de un run vivo abre su propio espacio en herdr-app (el de su máquina, con el
+  tarjeta de un run vivo abre su propio espacio en Bond (el de su máquina, con el
   título del ticket), con el orquestador como primera pestaña. Al terminar, cancelar o
   reconciliar el run, la máquina se borra con el contenedor y su red.
 - **Delegación dentro del run (D-BB, D-CC):** la imagen del runner declara `ENV BOND_APP=1`
@@ -67,15 +65,15 @@ Orquestador local de runs en hub-contenedores Docker, con herdr-app como interfa
   run y su modo) con lo que se ve de verdad (`panes()` de la máquina del run): repone lo que
   falta y no toca terminales de otras máquinas ni shells abiertas por el usuario. Al cambiar
   de modo, primero aparca y en el siguiente refresco monta la vista nueva (aparcar y traer la
-  misma terminal en un solo paso no es fiable en herdr-app). Si
+  misma terminal en un solo paso no es fiable en Bond). Si
   `/terminals` falla en un refresco, no toca nada. Cuando el run termina, el layout vuelve a
   quedar como se instaló.
 
-  **Ocultar, no cerrar:** en herdr-app, cerrar una pestaña o un panel *termina* su terminal,
+  **Ocultar, no cerrar:** en Bond (como en herdr-app), cerrar una pestaña o un panel *termina* su terminal,
   es decir, mata al agente. En el layout bond, la × de una pestaña de run y «Ocultar» en la
   fila del agente lo aparcan (`terminal.park`): sigue vivo, la fila dice «Oculto · sigue
   vivo» y solo vuelve con «Sincronizar Terminal». Si aun así se cierra el orquestador (con un
-  atajo o un menú de herdr-app) y sale con un código distinto de 0, el run no se destruye:
+  atajo o un menú de Bond) y sale con un código distinto de 0, el run no se destruye:
   pasa a **Waiting** con el aviso «El agente se cerró…», y un mensaje lo relanza en una
   terminal nueva.
   Fuera de la imagen del runner (en el host, sin `BOND_APP`), bond sigue delegando con Herdr
@@ -294,7 +292,7 @@ Un ticket puede partir de trabajo que ya existe: una PR abierta o una rama de Gi
 
 - `GET /api/v1/prs/search?q=&repo=&host=&mine=`: PRs abiertas. `host` (`github` | `azure`) limita a un host; `mine=assigned` deja las que te asignan (GitHub: revisión pedida o asignado; Azure: revisor) y `mine=author` las que creaste. En GitHub, las que te implican (autor, asignado, revisor o mencionado) o, con `repo` (`owner/repo` o su URL), todas las del repo; en Azure, las activas del repo (`repo` = su URL) o de los proyectos de la organización configurada (hasta 10). `q` filtra por palabras; si un host falla, su error va en `errors` y el otro responde.
 - `GET /api/v1/prs/resolve?url=&hub_url=`: qué hay detrás de la URL de una PR (`…/pull/<n>`, `…/_git/<repo>/pullrequest/<n>`) o de una rama (`…/tree/<rama>`, `…/_git/<repo>?version=GB<rama>`): repo, rama de origen (`head`) y destino (`base`), estado, si viene de un fork, si el repo es un hub, título y descripción. Una rama con PR abierta se resuelve como esa PR; una sin PR toma como base la rama por defecto del repo. Si el repo es un hub (o si está listado en hubs conocidos: repos de la organización en Azure con `hub.toml`, o favoritos/recientes en GitHub), devuelve `hubs: [{ url, name }]` y `hub: { url, name, base, repos: [{ name, url, base, branch_exists, pr_url }] }` (con `hub_url` opcional para elegir otro hub).
-- `POST /api/v1/tickets` con `source_pr_url` (y `hub_url` opcional): bond-app la resuelve y el ticket trabaja sobre esa rama (`target_branch` = la de la PR, `base_branch` = su destino); el repo y las ramas que se manden se ignoran. El título y la historia salen de la PR si no se dan. El id es `gh-<owner>-<repo>-pr-<n>` o `az-<org>-pr-<n>` (una rama sin PR lleva `ticket-<uuid>`), y una PR respalda un solo ticket. Se niegan las PRs de forks (no hay push a su rama, `source_fork`) y las cerradas o mergeadas (`source_closed`). La PR de un hub (GitHub o Azure) o una PR de repo con `hub_url` elegido crea un ticket de hub (`hub_base` = base de la PR del hub o base de `hub.toml`), monta la rama local `<rama>` desde `origin/<rama>` en el hub y en cada repo que la tenga en remoto (sin moverse de su base), entrega por fast-forward enlazando las PRs existentes o abriendo las que falten, y enlaza las PRs hermanas en el cuerpo. El repo y las ramas de un ticket así no se pueden cambiar después.
+- `POST /api/v1/tickets` con `source_pr_url` (y `hub_url` opcional): el orquestador la resuelve y el ticket trabaja sobre esa rama (`target_branch` = la de la PR, `base_branch` = su destino); el repo y las ramas que se manden se ignoran. El título y la historia salen de la PR si no se dan. El id es `gh-<owner>-<repo>-pr-<n>` o `az-<org>-pr-<n>` (una rama sin PR lleva `ticket-<uuid>`), y una PR respalda un solo ticket. Se niegan las PRs de forks (no hay push a su rama, `source_fork`) y las cerradas o mergeadas (`source_closed`). La PR de un hub (GitHub o Azure) o una PR de repo con `hub_url` elegido crea un ticket de hub (`hub_base` = base de la PR del hub o base de `hub.toml`), monta la rama local `<rama>` desde `origin/<rama>` en el hub y en cada repo que la tenga en remoto (sin moverse de su base), entrega por fast-forward enlazando las PRs existentes o abriendo las que falten, y enlaza las PRs hermanas en el cuerpo. El repo y las ramas de un ticket así no se pueden cambiar después.
 
 Errores: `source_invalid` (400), `source_not_found` (404), `github_not_configured`/`azure_not_configured` (409) y `github_api_error`/`azure_api_error` (502).
 
@@ -378,58 +376,66 @@ periódica la vuelve a registrar y la sesión se abre de nuevo (M-1).
 
 Supone una máquina de un solo usuario (D18): no hay usuarios múltiples en el host.
 Cualquier proceso local que lea el fichero del token o llegue a loopback puede usar la
-API; si bond-app pasara a un host multiusuario, esto y D13 deben revisarse antes.
+API; si el orquestador pasara a un host multiusuario, esto y D13 deben revisarse antes.
 
 ## Versiones
 
-- herdr-app **0.1.12** o posterior y hc **0.1.17** o posterior en el host (las comprueba
-  `npm run app:install`; la barra de estado las muestra).
+- Bond (`bond-app`) **0.1.20** o posterior y hc **0.1.17** o posterior en el host (las
+  comprueban `bond-orchestrator doctor` y `setup`; la barra de estado las muestra).
 - La imagen del runner (`runner/Dockerfile`, etiqueta `bond-app-runner:p5`) fija hc
   0.1.17 y herdr 0.9.3 con su sha256, bond y pi; sigue sin sshd ni puertos. Para otra
   versión de hc, «Rebuild» acepta `{"hc": "<versión>", "hc_sha256": "<sha256>"}` (de
   `https://releases.herdr.dev/core/<versión>/manifest.json`), y para herdr
   `{"herdr": "v<versión>", "herdr_sha256": "<sha256>"}`; versión y checksum van juntos.
-- herdr-app y hc están en 0.1.x: tras cada actualización, `npm run app:install -- --check`.
 
-### Instalación oficial de `herdr-app` y `hc`
+### Dónde se instalan Bond y `hc`
 
-`https://herdr.dev/install.sh` instala únicamente el binario `herdr` (en `$HOME/.local/bin`). `herdr-app` y `hc` (`herdr-core`) se distribuyen mediante manifiestos JSON públicos con `url` y `sha256` por plataforma:
+Los dos se distribuyen con manifiestos JSON con `url` y `sha256` por plataforma
+(`{ version, targets: { "<target>": { url, sha256 } } }`, targets `linux-x86_64`,
+`linux-aarch64`, `macos-aarch64`, `windows-x86_64`):
 
-- **`herdr-app`** — Manifiesto: `https://releases.herdr.dev/app/latest.json`
-  - Formato: `{ version, core_min, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `windows-x86_64`).
-  - Contenido del archivo: directorio `herdr-app/` con el binario `herdr-app` (`herdr-app.exe` en Windows) (más `herdr-app.svg`, `LICENSE`, `THIRD-PARTY-NOTICES`).
-  - Ubicación estándar: en Linux/macOS, extraer en `~/.local/share/herdr-app/` y enlazar `~/.local/bin/herdr-app -> ~/.local/share/herdr-app/herdr-app`; en Windows, extraer en `%LOCALAPPDATA%\Programs\bond\herdr-app\` y copiar `herdr-app.exe` a `%LOCALAPPDATA%\Programs\bond\` (añadiéndolo al `PATH`).
-- **`hc` (`herdr-core`)** — Manifiesto: `https://releases.herdr.dev/core/latest.json` (y `https://releases.herdr.dev/core/<versión>/manifest.json`)
+- **Bond (`bond-app`)** — Manifiesto: `https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json`
+  (las releases de bond-labs-hq/bond-app).
+  - Contenido del archivo (`.tar.gz`): carpeta `bond-app/` con `bond-app` (`bond-app.exe` en
+    Windows) y su icono; en macOS, `Bond.app`.
+  - Ubicación, la misma que usan los instaladores de Bond: en Linux,
+    `~/.local/share/bond-app/` (o `$XDG_DATA_HOME/bond-app/`) con el enlace
+    `~/.local/bin/bond-app`; en macOS, `~/Applications/Bond.app` con el enlace
+    `~/.local/bin/bond-app -> Bond.app/Contents/MacOS/Bond`; en Windows,
+    `%LOCALAPPDATA%\Programs\bond-app\`, que se añade al `PATH` del usuario.
+  - Su home es `~/.config/bond-app` (o `$HERDR_APP_HOME`, la variable de herdr-app que Bond
+    conserva). Bond tiene su propio lanzador de escritorio.
+- **`hc` (`herdr-core`)** — Sigue siendo el de herdr. Manifiesto: `https://releases.herdr.dev/core/latest.json` (y `https://releases.herdr.dev/core/<versión>/manifest.json`)
   - Formato: `{ version, generation, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64` en `.tar.gz`, y `windows-x86_64` en `.zip`).
   - Contenido del archivo: binario `herdr-core` (`herdr-core.exe` en Windows) (más `LICENSE`, `THIRD-PARTY-NOTICES`).
   - Ubicación estándar: en Linux/macOS, binario `herdr-core` en `~/.local/bin/herdr-core` con enlace simbólico `hc -> herdr-core` (en contenedor: `/usr/local/bin/herdr-core` y `/usr/local/bin/hc`); en Windows, `%LOCALAPPDATA%\Programs\bond\herdr-core.exe` y copia `hc.exe` sin symlinks.
 
-## Arrancar y CLI bond-app
+## Arrancar y CLI bond-orchestrator
 
 Instalación rápida en una línea (con Node `>=22.15.0` y Docker ya instalados, en Linux `x86_64`/`arm64`, macOS Apple Silicon y Windows `x86_64` con Docker Desktop):
 
 ```sh
-npx -y @jmanuelcorral/bond-app@latest setup
+npx -y @bond-labs-hq/bond-orchestrator@latest setup
 ```
 
-`bond-app setup` es idempotente y recorre estos pasos (`✓`/`✗` con el arreglo exacto por plataforma):
+`bond-orchestrator setup` es idempotente y recorre estos pasos (`✓`/`✗` con el arreglo exacto por plataforma):
 1. Comprueba Node `>=22.15.0` y Docker usable sin `sudo` (si faltan, para con el comando exacto; nunca usa `sudo`).
-2. Si `herdr-app` o `hc` faltan o están por debajo del mínimo, los descarga de sus manifiestos oficiales (`releases.herdr.dev`), verifica el `sha256` antes de extraer e instala en `~/.local/share/herdr-app/` y `~/.local/bin/` (sin sustituir versiones iguales o superiores).
-3. Instala `@jmanuelcorral/bond` y `@jmanuelcorral/bond-app` globales por `npm` con `--@jmanuelcorral:registry=https://registry.npmjs.org/` si faltan o están por debajo.
-4. Instala el layout `bond`, los mods y los temas en la carpeta de `herdr-app` (`~/.config/herdr-app` en Linux/macOS y `%USERPROFILE%\.config\herdr-app` en Windows, o `$HERDR_APP_HOME` si difiere) (preguntando por el lanzador opcional).
+2. Quita lo que las versiones anteriores instalaron en herdr-app (`~/.config/herdr-app`: los mods `bond-*` con la marca `.bond-app`, y el layout y los temas cuyo `sha256` guardó esa marca) y el lanzador «bond» opcional (solo los ficheros de su manifiesto). Nunca borra nada sin marca, editado o enlazado.
+3. Si Bond o `hc` faltan o están por debajo del mínimo, los descarga de sus manifiestos, verifica el `sha256` antes de extraer e instala donde se indica arriba (sin sustituir versiones iguales o superiores). Un `bond-app` que no responde a `--version` como Bond (el del paquete antiguo de este CLI) no cuenta.
+4. Instala `@jmanuelcorral/bond` y `@bond-labs-hq/bond-orchestrator` globales por `npm` con el registro público para su scope si faltan o están por debajo, y desinstala `@jmanuelcorral/bond-app` si sigue ahí.
 5. Prepara `~/.bond-app` (`%USERPROFILE%\.bond-app` en Windows) y el token (`0700`/`0600` en Linux/macOS; ACL solo del usuario con `icacls` en Windows).
-6. Comprueba la imagen runner (se construye después desde el asistente de la app, no en `setup`).
-7. Instala el orquestador como servicio de usuario (`systemd --user` en Linux o `launchd` en macOS, salvo `--no-service` o si no hay `systemd --user`) y espera a que la API responda.
-8. Abre `herdr-app` con el layout `bond` y guarda `~/.bond-app/setup.json`.
+6. Comprueba la imagen runner (se construye después desde el asistente de Bond, no en `setup`).
+7. Instala el orquestador como servicio de usuario (`systemd --user` en Linux, `launchd` en macOS o una tarea programada en Windows, salvo `--no-service`) y espera a que la API responda.
+8. Abre Bond y guarda `~/.bond-app/setup.json`.
 
-`bond-app` también se distribuye como paquete npm público (`@jmanuelcorral/bond-app`) con el binario `bond-app`. Se puede instalar directamente desde npm, desde el repo o empaquetarlo localmente:
+El paquete npm público `@bond-labs-hq/bond-orchestrator` trae el binario `bond-orchestrator`. Se puede instalar directamente desde npm, desde el repo o empaquetarlo localmente:
 
 ```sh
-npm install -g @jmanuelcorral/bond-app
+npm install -g @bond-labs-hq/bond-orchestrator
 
 # O desde un paquete local:
 npm pack
-npm install -g ./jmanuelcorral-bond-app-0.1.2.tgz
+npm install -g ./bond-labs-hq-bond-orchestrator-<versión>.tgz
 ```
 
 ### Publicar en npm
@@ -442,99 +448,67 @@ La publicación va por **staged publishing** desde GitHub Actions (`.github/work
 
 `--provenance` (attestations SLSA) solo se pasa mientras el repo es público: sigstore rechaza repos fuente privados (`Unsupported GitHub Actions source repository visibility: "private"`). Con el repo privado el workflow publica sin procedencia y lo anuncia en el log; si el repo se hace público, las attestations vuelven solas.
 
-Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. No deben aparecer los ficheros generados de los mods (`gpui-kit.d.ts`, `jsconfig.json`); están excluidos con patrones `!` en `files`. Si el `.npmrc` de una máquina apunta el scope a otro registro (p. ej. `@jmanuelcorral:registry=https://npm.pkg.github.com`), al instalar hay que sobrescribirlo: `npm install -g @jmanuelcorral/bond-app --@jmanuelcorral:registry=https://registry.npmjs.org/`.
+Antes de publicar se puede comprobar el contenido: `npm pack --dry-run`. Si el `.npmrc` de una máquina apunta el scope a otro registro (p. ej. `@bond-labs-hq:registry=https://npm.pkg.github.com`), al instalar hay que sobrescribirlo: `npm install -g @bond-labs-hq/bond-orchestrator --@bond-labs-hq:registry=https://registry.npmjs.org/`.
 
-### Comandos del binario `bond-app`
+### Comandos del binario `bond-orchestrator`
 
-- `bond-app setup [opciones]` — Instalador idempotente: comprueba requisitos, instala/actualiza `herdr-app`, `hc`, `bond` y `bond-app`, instala layout/mods/temas, prepara `~/.bond-app` y el token, comprueba la imagen runner, instala el servicio de usuario del orquestador (esperando a la API), abre `herdr-app` con el layout `bond` y escribe `~/.bond-app/setup.json`.
-  - Opciones: `--yes` (`-y`), `--no-launcher`, `--no-service`, `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`.
-- `bond-app update [opciones]` — Actualiza `@jmanuelcorral/bond-app` y `@jmanuelcorral/bond` por npm (registro público), reinstala layout/mods/temas en `herdr-app`, reinicia el servicio de usuario si está instalado y avisa si la receta de la imagen runner queda desactualizada (sin reconstruirla).
+- `bond-orchestrator setup [opciones]` — Instalador idempotente (pasos arriba): comprueba requisitos, quita lo que las versiones anteriores dejaron en herdr-app, instala/actualiza Bond, `hc`, `bond` y `bond-orchestrator`, prepara `~/.bond-app` y el token, comprueba la imagen runner, instala el servicio de usuario del orquestador (esperando a la API), abre Bond y escribe `~/.bond-app/setup.json`.
+  - Opciones: `--yes` (`-y`), `--no-service`, `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>` (home de Bond), `--image <nombre>`.
+- `bond-orchestrator update [opciones]` — Actualiza `@bond-labs-hq/bond-orchestrator` y `@jmanuelcorral/bond` por npm (registro público), desinstala `@jmanuelcorral/bond-app` si sigue instalado, reescribe y reinicia el servicio de usuario si está instalado (también si solo queda el antiguo `bond-app`) y avisa si la receta de la imagen runner queda desactualizada (sin reconstruirla). Bond se actualiza solo.
   - Opciones: `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`.
-- `bond-app uninstall [opciones]` — Quita el servicio de usuario, el layout/mods/temas que instaló `bond-app` (conserva los ajenos o editados) y el lanzador. Conserva `~/.bond-app` salvo con `--purge` y confirmación (o `--yes`). Nunca desinstala `herdr-app`, `hc` ni `bond`.
-  - Opciones: `--purge`, `--yes` (`-y`), `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`.
-- `bond-app service <acción> [opciones]` — Gestiona el orquestador como servicio de usuario (`status`, `install`, `start`, `stop`, `restart`, `uninstall`): en Linux usa `systemd --user` (`~/.config/systemd/user/bond-app.service`), en macOS Apple Silicon `launchd` (`~/Library/LaunchAgents/dev.bond-app.orchestrator.plist`, logs en `~/.bond-app/orchestrator.log`) y en Windows una tarea programada al iniciar sesión (`bond-app` vía `schtasks`); conserva `BOND_APP_DATA_DIR` y `RUNNER_IMAGE`.
+- `bond-orchestrator uninstall [opciones]` — Quita el servicio de usuario (y el antiguo `bond-app` si queda) y lo que las versiones anteriores instalaron en herdr-app y el lanzador «bond» (solo lo marcado como suyo; conserva lo ajeno o editado). Conserva `~/.bond-app` salvo con `--purge` y confirmación (o `--yes`). Nunca desinstala Bond, `hc` ni `bond`.
+  - Opciones: `--purge`, `--yes` (`-y`), `--dry-run`, `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>` (home de herdr-app que limpiar; por defecto `~/.config/herdr-app`).
+- `bond-orchestrator service <acción> [opciones]` — Gestiona el orquestador como servicio de usuario (`status`, `install`, `start`, `stop`, `restart`, `uninstall`): en Linux usa `systemd --user` (`~/.config/systemd/user/bond-orchestrator.service`), en macOS Apple Silicon `launchd` (`~/Library/LaunchAgents/io.github.bond-labs-hq.orchestrator.plist`, logs en `~/.bond-app/orchestrator.log`) y en Windows una tarea programada al iniciar sesión (`bond-orchestrator` vía `schtasks`); conserva `BOND_APP_DATA_DIR` y `RUNNER_IMAGE`. `install` y `uninstall` paran y quitan también el servicio antiguo (`bond-app.service`, `dev.bond-app.orchestrator` o la tarea `bond-app`) si existe.
   - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--image <nombre>`, `--name <nombre>`, `--json`.
-- `bond-app start [opciones]` — Arranca el orquestador en primer plano (si el servicio de usuario ya ocupa el puerto, avisa con `bond-app service stop`).
+- `bond-orchestrator start [opciones]` — Arranca el orquestador en primer plano (si el servicio de usuario ya ocupa el puerto, avisa con `bond-orchestrator service stop`).
   - Directorio de datos por defecto: `~/.bond-app` (o `$BOND_APP_DATA_DIR`).
-  - Opciones: `--port <puerto>` (defecto 3000), `--host <ip>` (defecto 127.0.0.1, solo loopback por D13), `--data-dir <directorio>`.
+  - Opciones: `--port <puerto>` (defecto 6969), `--host <ip>` (defecto 127.0.0.1, solo loopback por D13), `--data-dir <directorio>`.
   - Parada limpia: al recibir `SIGINT` (Ctrl+C) o `SIGTERM`, cierra el servidor HTTP, detiene temporizadores y elimina sockets de runs activos saliendo con código 0.
-- `bond-app install [opciones]` — Instala el layout `bond`, los mods y los temas en herdr-app (`~/.config/herdr-app`).
-  - Opciones: `--home <dir>` (`$HERDR_APP_HOME`), `--api <url>`, `--token-file <ruta>`, `--check`, `--skip-version-check`, `--force`, `--launcher`, `--remove-launcher`.
-- `bond-app open [opciones]` — Abre herdr-app (si no está arrancado) y cambia al layout `bond` (`herdr-app do layout.switch --name bond`).
+- `bond-orchestrator open [opciones]` — Abre Bond si su ventana no está abierta (arranca en el layout `bond`).
   - Opciones: `--home <dir>` (`$HERDR_APP_HOME`), `--timeout <ms>` (defecto 10000).
-- `bond-app status [opciones]` — Consulta el estado del orquestador y la integración con herdr-app.
+- `bond-orchestrator status [opciones]` — Consulta el estado del orquestador y si la ventana de Bond está abierta.
   - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--json`.
   - Código de salida: 0 si el orquestador está corriendo (o si se invoca con `--json`), 1 si está parado.
-- `bond-app doctor [opciones]` — Diagnostica requisitos sin modificar nada (Node, Docker, `herdr-app`, `hc`, `bond`, `gh` opcional, layout/mods/temas, directorio de datos y token, orquestador e imagen runner) con el arreglo exacto por plataforma (`linux`, `macos`, `windows`).
+- `bond-orchestrator doctor [opciones]` — Diagnostica requisitos sin modificar nada (Node, Docker, Bond, `hc`, `bond`, `gh` opcional, directorio de datos y token, orquestador e imagen runner) con el arreglo exacto por plataforma (`linux`, `macos`, `windows`).
   - Opciones: `--port <puerto>`, `--host <ip>`, `--data-dir <dir>`, `--home <dir>`, `--image <nombre>`, `--json`.
   - Código de salida: 0 si no falla ninguna comprobación imprescindible, 1 en caso contrario.
-- `bond-app --version` (`-v`, `version`) — Muestra la versión (`0.1.2`).
-- `bond-app --help` (`-h`, `help`) — Muestra la ayuda de uso.
+- `bond-orchestrator diagnose [--out <fichero.zip>] [--issue [--yes]]` — Empaqueta logs del orquestador, doctor, versiones (bond, hc, Bond, docker), el servicio y los últimos runs sin secretos; con `--issue` abre una issue en `bond-labs-hq/bond-orchestrator` con `gh`.
+- `bond-orchestrator clean [opciones]` — Quita contenedores, volúmenes, redes y capturas huérfanos de runs cerrados.
+- `bond-orchestrator install` — Ya no instala nada: dice que Bond trae el layout, los mods y los temas.
+- `bond-orchestrator --version` (`-v`, `version`) — Muestra la versión.
+- `bond-orchestrator --help` (`-h`, `help`) — Muestra la ayuda de uso.
 
 ### Canal `bond-app pr` por `docker exec` + FIFO y modelo de amenazas
 
-Dentro del contenedor de cada run, `bond-app pr` dispara la entrega del propio run sin abrir puertos ni depender de que el contenedor alcance al anfitrión por red (funciona igual con cortafuegos activos en Linux como `ufw` y con Docker Desktop en macOS/Windows):
+Dentro del contenedor de cada run, `bond-app pr` (el comando del run, que conserva su nombre: dentro del contenedor no hay app de escritorio) dispara la entrega del propio run sin abrir puertos ni depender de que el contenedor alcance al anfitrión por red (funciona igual con cortafuegos activos en Linux como `ufw` y con Docker Desktop en macOS/Windows):
 
 - **Sin red ni montajes del anfitrión:** el servidor principal de la API sigue escuchando solo en loopback (D13) y no se monta ningún socket Unix del anfitrión en el contenedor. Por cada run vivo, el orquestador mantiene un `docker exec` de larga duración (como `root`) que crea y lee el FIFO `/var/run/bond-app/pr.fifo` (`0600`, propietario `runner`).
 - **Autorización por run:** el orquestador genera un token aleatorio de 256 bits por run, lo inyecta por `stdin` de `docker exec` en `/var/run/bond-app/pr.env` (`0600`, propietario `runner`, nunca en `argv`, `env` de `docker run` ni en la imagen) y lo valida con `timingSafeEqual` al leer `<token> <reqId>` del FIFO. Ese token solo autoriza `deliverRun(runId)` para ese run concreto; el orquestador devuelve el resultado en `/var/run/bond-app/pr-<reqId>.json` por `stdin` de `docker exec` (`0600`, propietario `runner`).
 
 ### Arranque desde bond (`bond app`)
 
-Al ejecutar `bond app` (o `bond` sin subcomando cuando `default_command = "app"`, D21):
-1. Comprueba si `bond-app` está en el `PATH` (si no, explica cómo instalarlo).
-2. Ejecuta `bond-app install` para asegurar que el layout, los mods y los temas están al día.
-3. Ejecuta `bond-app open` para abrir herdr-app con el layout `bond`.
-4. Ejecuta `bond-app start` en primer plano en la terminal (Ctrl+C para limpiamente el orquestador).
+`bond app` (o `bond` sin subcomando cuando `default_command = "app"`, D21) es de bond, no de
+este repo. Con este CLI le basta con `bond-orchestrator open` (abre Bond) y
+`bond-orchestrator start` (orquestador en primer plano; Ctrl+C lo para limpiamente): ya no
+hay nada que instalar con `install`.
 
 ### Uso directo desde el repositorio
 
 ```sh
 npm ci --ignore-scripts
 DOCKER_BUILDKIT=0 docker build -t bond-app-runner:p5 runner/   # o «Rebuild» desde ajustes
-npm start                                                       # orquestador en 127.0.0.1:3000 (node bin/bond-app.js start)
-node bin/bond-app.js install -- --check                         # layout, mods y temas en ~/.config/herdr-app
-node bin/bond-app.js install -- --check --launcher              # además, el lanzador «bond» (opcional)
-node bin/bond-app.js open                                       # abre herdr-app con el layout bond
-node bin/bond-app.js status                                     # estado del orquestador
+npm start                                                       # orquestador en 127.0.0.1:6969 (node bin/bond-orchestrator.js start)
+node bin/bond-orchestrator.js open                              # abre Bond
+node bin/bond-orchestrator.js status                            # estado del orquestador
 ```
-
-Después, en herdr-app: `ctrl-shift-l` hasta el layout «bond» (o
-`herdr-app do layout.switch --name bond`). El instalador no toca la ventana abierta, ni
-sobrescribe mods o layouts que no instaló él. Opciones: `--home <dir>` (o
-`HERDR_APP_HOME`), `--api <url>` (loopback), `--token-file <ruta>` (por defecto
-`$BOND_APP_DATA_DIR/token` o `~/.bond-app/token`), `--force` (sustituir un `bond.json` o un
-tema `bond-*.json` editado). Los temas se instalan en `themes/` del home de herdr-app y el
-logo en `mods/bond-titlebar/brand/`; sin tocar temas que no instaló él.
-
-### Lanzador «bond» (opcional)
-
-`--launcher` añade al menú del escritorio un lanzador «bond» con el icono de bond:
-- En Linux/macOS, en el directorio de datos XDG (`$XDG_DATA_HOME`, si no `~/.local/share`):
-  `applications/bond-app.desktop`, `icons/hicolor/scalable/apps/bond-app.svg` y
-  `bond-app/bond-launch`.
-- En Windows, acceso directo `%APPDATA%\Microsoft\Windows\Start Menu\Programs\bond.lnk`
-  (creado con PowerShell `WScript.Shell`) junto con `bond-app\bond-launch.cmd`.
-Este último abre herdr-app, o usa la ventana abierta, y muestra el
-layout `bond`. No toca `herdr-app.desktop` ni su icono, ni pisa un lanzador que no sea suyo.
-`npm run app:install -- --remove-launcher` lo quita.
-
-Lo que no se puede cambiar sin tocar ficheros de herdr-app: el icono de la ventana abierta y
-de su entrada en la barra de tareas. El escritorio los asocia por la clase de la ventana
-(`herdr-app`) con `herdr-app.desktop` (`Icon=herdr-app`), así que, aunque se abra desde
-«bond», la ventana sigue llevando el icono de herdr-app. Tampoco se pueden cambiar las
-pantallas propias de herdr-app (bienvenida, ajustes, novedades), que no son mods del layout.
-Dentro de la ventana, nada de lo que dibuja el layout `bond` usa el logo de herdr.
 
 `BOND_APP_AGENT_COMMAND` (array JSON, p. ej. `'["bash"]'`) sustituye el agente del ticket
 en la terminal del run: sirve para probar sin un agente de pago.
 
 ## Comprobaciones
 
-- `npm run typecheck` — tipos (orquestador, tests e instalador)
+- `npm run typecheck` — tipos (orquestador y tests)
 - `npm test` — unitarias
-- `npm run test:ui` — frontend de herdr-app sin ventana: modelo del tablero, `herdr-app check`
-  de cada mod y vista, layout, contraste AA de los temas, TOKENS.md frente a los temas, e
-  instalador (con lanzador) contra un `HERDR_APP_HOME` y un `XDG_DATA_HOME` temporales
 - `npm run test:integration` — con Docker y hc reales (sesión de hc propia en `/tmp/bhc-*`,
   nunca la del usuario); necesita la imagen `bond-app-runner:p5`
 - Entrega de extremo a extremo (P4): `BOND_APP_E2E_SANDBOX=<owner>/<repo privado de prueba>

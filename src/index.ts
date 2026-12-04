@@ -39,7 +39,7 @@ export async function bootstrap(configOverrides = {}, hooks: ServerHooks = {}) {
     server.listen(config.port, config.host, () => {
       const address = server.address();
       const actualPort = typeof address === 'object' && address ? address.port : config.port;
-      console.log(`[bond-app] Orchestrator listening on http://${config.host}:${actualPort}`);
+      console.log(`[bond-orchestrator] Orchestrator listening on http://${config.host}:${actualPort}`);
       resolve({ server, orchestrator, port: actualPort });
     });
   });
@@ -48,7 +48,7 @@ export async function bootstrap(configOverrides = {}, hooks: ServerHooks = {}) {
 // Direct invocation
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/.*\//, ''))) {
   bootstrap().catch((err) => {
-    console.error('[bond-app] Fatal error during startup:', err);
+    console.error('[bond-orchestrator] Fatal error during startup:', err);
     process.exit(1);
   });
 }

@@ -13,7 +13,7 @@ import { readBondVersionFromEnv } from '../../src/core/doctor.ts';
 const BOND_PIN = readBondVersionFromEnv();
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
 
 function okCmd(stdout: string): CommandOutput {
   return { ok: true, stdout, stderr: '' };
@@ -31,13 +31,13 @@ describe('bond-app doctor (P1)', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-doctor-test-'));
     dataDir = path.join(tmpDir, 'data-dir');
-    homeDir = path.join(tmpDir, 'herdr-app-home');
+    homeDir = path.join(tmpDir, 'bond-app-home');
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dataDir, 'token'), 'a'.repeat(64), { mode: 0o600 });
     fs.mkdirSync(homeDir, { recursive: true });
     const unitDir = path.join(tmpDir, '.config', 'systemd', 'user');
     fs.mkdirSync(unitDir, { recursive: true });
-    fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\n', 'utf8');
+    fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\n', 'utf8');
   });
 
   afterEach(() => {
@@ -52,7 +52,6 @@ describe('bond-app doctor (P1)', () => {
       getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
       checkHealth: async () => ({ ok: true, statusCode: 200 }),
       fetchSetupState: async () => null,
-      checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
       serviceDeps: {
         homeDir: tmpDir,
         xdgConfigHome: path.join(tmpDir, '.config'),
@@ -61,7 +60,7 @@ describe('bond-app doctor (P1)', () => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1, build ce12230');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -84,23 +83,36 @@ describe('bond-app doctor (P1)', () => {
     assert.strictEqual(report.platform, 'linux');
     assert.strictEqual(report.summary.fail, 0);
     assert.strictEqual(report.summary.warn, 0);
-    assert.strictEqual(report.checks.length, 11);
+    assert.strictEqual(report.checks.length, 10);
     assert.ok(report.checks.every((c) => c.status === 'ok'));
   });
 
-  it('says herdr-app is installed but cannot start when a system library is missing', async () => {
+  it('a bond-app that is not Bond (the old orchestrator package) fails with the fix', async () => {
+    const healthy = healthyDeps();
+    const report = await runDoctor({
+      dataDir,
+      home: homeDir,
+      deps: healthyDeps({ runCommand: async (cmd, args) => (cmd === 'bond-app' ? okCmd('0.3.30\n') : healthy.runCommand!(cmd, args)) }),
+    });
+    const check = report.checks.find((c) => c.id === 'bond-app')!;
+    assert.strictEqual(check.status, 'fail');
+    assert.match(check.detail, /is not Bond/);
+    assert.match(check.fix ?? '', /npm uninstall -g @jmanuelcorral\/bond-app/);
+  });
+
+  it('says Bond is installed but cannot start when a system library is missing', async () => {
     const healthy = healthyDeps();
     const report = await runDoctor({
       dataDir,
       home: homeDir,
       deps: healthyDeps({
         runCommand: async (cmd, args) =>
-          cmd === 'herdr-app'
-            ? failCmd('herdr-app: error while loading shared libraries: libxcb.so.1: cannot open shared object file: No such file or directory')
+          cmd === 'bond-app'
+            ? failCmd('bond-app: error while loading shared libraries: libxcb.so.1: cannot open shared object file: No such file or directory')
             : healthy.runCommand!(cmd, args),
       }),
     });
-    const check = report.checks.find((c) => c.id === 'herdr-app')!;
+    const check = report.checks.find((c) => c.id === 'bond-app')!;
     assert.strictEqual(check.status, 'fail');
     assert.match(check.detail, /installed but cannot start: missing system library libxcb\.so\.1/);
     assert.match(check.fix ?? '', /apt install libxcb1 libxkbcommon0/);
@@ -112,7 +124,6 @@ describe('bond-app doctor (P1)', () => {
       healthyDeps({
         platform,
         nodeVersion: '20.10.0',
-        checkApp: () => ({ installed: false, upToDate: false, missing: ['layout:bond'], outdated: [], foreign: [] }),
         runCommand: async (cmd, args) => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return failCmd('permission denied while trying to connect to the Docker daemon socket');
@@ -125,21 +136,21 @@ describe('bond-app doctor (P1)', () => {
     assert.strictEqual(linux.platform, 'linux');
     assert.match(linux.checks.find((c) => c.id === 'node')!.fix!, /nvm/);
     assert.match(linux.checks.find((c) => c.id === 'docker')!.fix!, /usermod -aG docker/);
-    assert.match(linux.checks.find((c) => c.id === 'herdr-app')!.fix!, /linux-x86_64/);
+    assert.match(linux.checks.find((c) => c.id === 'bond-app')!.fix!, /linux-x86_64/);
 
     const macos = await runDoctor({ dataDir, home: homeDir, deps: brokenDeps('darwin') });
     assert.strictEqual(macos.ok, false);
     assert.strictEqual(macos.platform, 'macos');
     assert.match(macos.checks.find((c) => c.id === 'node')!.fix!, /brew install node@22/);
     assert.match(macos.checks.find((c) => c.id === 'docker')!.fix!, /Docker Desktop/);
-    assert.match(macos.checks.find((c) => c.id === 'herdr-app')!.fix!, /macos-aarch64/);
+    assert.match(macos.checks.find((c) => c.id === 'bond-app')!.fix!, /macos-aarch64/);
 
     const win = await runDoctor({ dataDir, home: homeDir, deps: brokenDeps('win32') });
     assert.strictEqual(win.ok, false);
     assert.strictEqual(win.platform, 'windows');
     assert.match(win.checks.find((c) => c.id === 'node')!.fix!, /winget/);
     assert.match(win.checks.find((c) => c.id === 'hc')!.fix!, /windows-x86_64\.zip/);
-    assert.match(win.checks.find((c) => c.id === 'herdr-app')!.fix!, /windows-x86_64/);
+    assert.match(win.checks.find((c) => c.id === 'bond-app')!.fix!, /windows-x86_64/);
   });
 
   it('treats missing gh, stopped orchestrator, and missing runner image as warnings (ok=true)', async () => {
@@ -152,7 +163,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('No such image');
-          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return failCmd('not found');
@@ -194,7 +205,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('No such image');
-          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
@@ -257,7 +268,7 @@ describe('bond-app doctor (P1)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('default image not found');
-          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
@@ -287,7 +298,7 @@ describe('bond-app doctor (P1)', () => {
             inspectedImage = args[2];
             return okCmd('deadbeef01234567');
           }
-          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
           if (cmd === 'gh') return okCmd('gh 2.60.0');
@@ -306,7 +317,7 @@ describe('bond-app doctor (P1)', () => {
       timeout: 15_000,
     });
     assert.strictEqual(res.status, 0);
-    assert.match(res.stdout, /Usage: bond-app doctor/);
+    assert.match(res.stdout, /Usage: bond-orchestrator doctor/);
     assert.match(res.stdout, /--json/);
   });
 });

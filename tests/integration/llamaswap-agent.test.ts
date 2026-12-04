@@ -101,7 +101,7 @@ describe('Integration: 0 USD Agent Task with llamaswap (P0 continuation, H3, N7)
     const containerName = activeRun.container_name!;
 
     // P3: the run's agent terminal is an hc terminal in the container (a bash stub here);
-    // type the agent command into it, as a person would from herdr-app.
+    // type the agent command into it, as a person would from Bond.
     const terminal = activeRun.hc_terminal!;
     assert.ok(terminal, 'run exposes its hc terminal');
     const prompt = 'Create a file named ORCH_TASK.md whose only content is: orch ok. Use your write tool.';

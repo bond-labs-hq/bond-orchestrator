@@ -8,8 +8,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config.ts';
-import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
-import { install, removeApp, removeLauncher, type InstallOptions, type InstallResult } from '../../scripts/app-install.ts';
+import { MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
+import { removeLegacyApp, removeLegacyLauncher, type LegacyRemoval } from './legacy-ui.ts';
 import {
   normalizePlatform,
   readBondVersionFromEnv,
@@ -29,19 +29,27 @@ import {
 } from './service.ts';
 import {
   defaultDataDir,
-  defaultHerdrAppHome,
-  defaultHerdrAppInstallDir,
+  appExecutableIn,
+  defaultAppHome,
+  defaultAppInstallDir,
   defaultLauncherDataHome,
   defaultLocalBinDir,
+  legacyHerdrAppHome,
 } from './paths.ts';
 import { restrictPath } from './permissions.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const HERDR_APP_MANIFEST_URL = 'https://releases.herdr.dev/app/latest.json';
+/** Bond's release manifest (herdr's latest.json format: version + targets{key: {url, sha256}}). */
+export const BOND_APP_MANIFEST_URL = 'https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json';
+/** herdr-core (`hc`) is still upstream's. */
 export const HERDR_CORE_MANIFEST_URL = 'https://releases.herdr.dev/core/latest.json';
 export const NPM_PUBLIC_REGISTRY_ARG = '--@jmanuelcorral:registry=https://registry.npmjs.org/';
+/** This CLI on npm, and the name it had up to 0.3.30 (its `bond-app` bin now clashes with Bond's). */
+export const ORCHESTRATOR_PACKAGE = '@bond-labs-hq/bond-orchestrator';
+export const LEGACY_ORCHESTRATOR_PACKAGE = '@jmanuelcorral/bond-app';
+export const ORCHESTRATOR_REGISTRY_ARG = '--@bond-labs-hq:registry=https://registry.npmjs.org/';
 
 export interface ReleaseTarget {
   url: string;
@@ -66,7 +74,8 @@ export type FetchLike = (url: string) => Promise<FetchResponseLike>;
 export interface SetupRecord {
   version: string;
   at: string;
-  herdr_app: string | null;
+  /** Bond's version (`bond-app --version`). */
+  bond_app: string | null;
   hc: string | null;
   bond: string | null;
   platform: DoctorPlatform;
@@ -74,7 +83,6 @@ export interface SetupRecord {
 
 export interface SetupOptions {
   yes?: boolean;
-  noLauncher?: boolean;
   noService?: boolean;
   dryRun?: boolean;
   port?: number;
@@ -92,10 +100,11 @@ export interface SetupDeps {
   bondOrigin?: (runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>, platform: NodeJS.Platform) => Promise<BondOrigin>;
   homeDir?: string;
   dataDir?: string;
-  herdrAppHome?: string;
+  /** Bond's home (default ~/.config/bond-app or $HERDR_APP_HOME). */
+  appHome?: string;
   xdgDataHome?: string;
   localBinDir?: string;
-  herdrAppInstallDir?: string;
+  appInstallDir?: string;
   platform?: NodeJS.Platform;
   arch?: string;
   nodeVersion?: string;
@@ -104,10 +113,11 @@ export interface SetupDeps {
   prompt?: (question: string) => Promise<string>;
   log?: (line: string) => void;
   errorLog?: (line: string) => void;
-  openHerdrApp?: (opts: { home?: string | null; herdrAppBin?: string | null }) => Promise<void>;
-  installApp?: (opts: InstallOptions) => InstallResult;
-  removeApp?: (home: string) => { removed: string[]; kept: string[] };
-  removeLauncher?: (dataDir: string, opts?: { platform?: NodeJS.Platform }) => { removed: string[]; kept: string[] };
+  openBondApp?: (opts: { home?: string | null; bondAppBin?: string | null }) => Promise<void>;
+  /** The herdr-app home older versions installed into (default ~/.config/herdr-app). */
+  legacyHerdrAppHome?: string;
+  removeLegacyApp?: (home: string) => LegacyRemoval;
+  removeLegacyLauncher?: (dataDir: string, opts?: { platform?: NodeJS.Platform }) => LegacyRemoval;
   doctorDeps?: Partial<DoctorDeps>;
   serviceDeps?: ServiceDeps;
   installService?: (opts: ServiceOptions) => Promise<ServiceActionResult>;
@@ -144,7 +154,7 @@ function readPackageVersion(): string {
 
 async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 120_000): Promise<CommandOutput> {
   try {
-    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-app');
+    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-orchestrator');
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
@@ -178,8 +188,8 @@ function extractSemver(text: string): string | null {
 
 /**
  * The version of a package in npm's global install, or null when it is not there. Asking
- * `bond-app --version` is not enough: under `npx` the PATH holds npx's own copy, and bond up to
- * 1.16.8 shipped a `bond-app` shim that ran its own, older dependency.
+ * `bond-orchestrator --version` is not enough: under `npx` the PATH holds npx's own copy, and bond up to
+ * 1.16.8 shipped a `bond-app` shim that ran its own, older copy of this CLI.
  */
 export async function globalNpmVersion(
   runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
@@ -193,6 +203,37 @@ export async function globalNpmVersion(
     return typeof version === 'string' ? version : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Up to 0.3.30 this CLI was `@jmanuelcorral/bond-app`, whose `bond-app` bin now shadows Bond's
+ * `bond-app` on the PATH: setup and update uninstall it when npm's global install still has it.
+ */
+async function removeLegacyOrchestrator(
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>,
+  dryRun: boolean,
+  logStep: (icon: '✓' | '✗' | '!', label: string, detail: string, fix?: string) => void,
+  steps: SetupStepResult[]
+): Promise<void> {
+  const legacy = await globalNpmVersion(runCommand, LEGACY_ORCHESTRATOR_PACKAGE);
+  if (legacy === null) return;
+  const args = ['uninstall', '-g', LEGACY_ORCHESTRATOR_PACKAGE];
+  if (dryRun) {
+    const detail = `would run: npm ${args.join(' ')} (${legacy}, its bond-app command clashes with Bond)`;
+    logStep('✓', 'Old bond-app CLI', detail);
+    steps.push({ id: 'legacy-package', ok: true, skipped: true, detail });
+    return;
+  }
+  const res = await runCommand('npm', args, 120_000);
+  if (res.ok) {
+    const detail = `uninstalled ${LEGACY_ORCHESTRATOR_PACKAGE} ${legacy} (its bond-app command clashed with Bond)`;
+    logStep('✓', 'Old bond-app CLI', detail);
+    steps.push({ id: 'legacy-package', ok: true, detail });
+  } else {
+    const detail = `could not uninstall ${LEGACY_ORCHESTRATOR_PACKAGE}: ${(res.stderr.trim() || res.error || 'failed').split('\n').pop()}`;
+    logStep('!', 'Old bond-app CLI', detail, `npm ${args.join(' ')}`);
+    steps.push({ id: 'legacy-package', ok: true, skipped: true, detail });
   }
 }
 
@@ -367,17 +408,23 @@ function replaceSymlinkOrCopy(target: string, linkPath: string, isWindows: boole
   }
 }
 
-async function installHerdrAppFromManifest(params: {
+/**
+ * Install Bond from its release manifest, as Bond's own installers do: Linux into
+ * ~/.local/share/bond-app (archive folder `bond-app/`) linked from ~/.local/bin/bond-app;
+ * macOS `Bond.app` into ~/Applications, linked from ~/.local/bin/bond-app; Windows into
+ * %LOCALAPPDATA%\Programs\bond-app, which goes on the user PATH.
+ */
+async function installBondAppFromManifest(params: {
   fetchFn: FetchLike;
   runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
   platform: NodeJS.Platform;
   arch: string;
-  herdrAppInstallDir: string;
+  appInstallDir: string;
   localBinDir: string;
   installedVersion: string | null;
   dryRun: boolean;
 }): Promise<{ ok: boolean; version: string | null; installed: boolean; detail: string; binPath?: string }> {
-  const { fetchFn, runCommand, platform, arch, herdrAppInstallDir, localBinDir, installedVersion, dryRun } = params;
+  const { fetchFn, runCommand, platform, arch, appInstallDir, localBinDir, installedVersion, dryRun } = params;
   const targetKey = resolveTargetKey(platform, arch);
   if (!targetKey) {
     return { ok: false, version: installedVersion, installed: false, detail: `unsupported platform ${platform}/${arch}` };
@@ -385,7 +432,7 @@ async function installHerdrAppFromManifest(params: {
 
   let manifest: ReleaseManifest;
   try {
-    manifest = await fetchManifest(fetchFn, HERDR_APP_MANIFEST_URL);
+    manifest = await fetchManifest(fetchFn, BOND_APP_MANIFEST_URL);
   } catch (err: unknown) {
     return {
       ok: false,
@@ -399,13 +446,13 @@ async function installHerdrAppFromManifest(params: {
   if (!target || typeof target.url !== 'string' || typeof target.sha256 !== 'string') {
     const hint =
       platform === 'darwin' && arch === 'x64'
-        ? ' (macOS Intel is not published yet; Apple Silicon only)'
+        ? ' (macOS Intel is not published; Apple Silicon only)'
         : '';
     return {
       ok: false,
       version: installedVersion,
       installed: false,
-      detail: `no herdr-app release target for '${targetKey}'${hint}`,
+      detail: `no Bond release target for '${targetKey}'${hint}`,
     };
   }
 
@@ -423,7 +470,7 @@ async function installHerdrAppFromManifest(params: {
       ok: true,
       version: manifest.version,
       installed: false,
-      detail: `would download herdr-app ${manifest.version} (${targetKey}) and verify sha256`,
+      detail: `would download Bond ${manifest.version} (${targetKey}) and verify sha256`,
     };
   }
 
@@ -437,43 +484,51 @@ async function installHerdrAppFromManifest(params: {
     };
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-herdr-app-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-orchestrator-bond-app-'));
   try {
     const ext = target.url.endsWith('.zip') ? '.zip' : '.tar.gz';
-    const archivePath = path.join(tmpRoot, `herdr-app${ext}`);
+    const archivePath = path.join(tmpRoot, `bond-app${ext}`);
     const extractDir = path.join(tmpRoot, 'extract');
     fs.writeFileSync(archivePath, dl.buffer);
     await extractArchive(archivePath, extractDir, platform, runCommand);
 
-    const exeName = platform === 'win32' ? 'herdr-app.exe' : 'herdr-app';
-    const nestedDir = path.join(extractDir, 'herdr-app');
-    const nestedBin = path.join(nestedDir, exeName);
-    const flatBin = path.join(extractDir, exeName);
-    const srcDir = fs.existsSync(nestedBin) ? nestedDir : fs.existsSync(flatBin) ? extractDir : null;
-    if (!srcDir) {
+    // The archive's top folder: `Bond.app` on macOS, `bond-app/` elsewhere.
+    const srcDir = path.join(extractDir, platform === 'darwin' ? 'Bond.app' : 'bond-app');
+    const srcExe = appExecutableIn(srcDir, platform);
+    if (!fs.existsSync(srcExe)) {
       return {
         ok: false,
         version: installedVersion,
         installed: false,
-        detail: `archive did not contain '${exeName}'`,
+        detail: `archive did not contain '${path.relative(extractDir, srcExe)}'`,
       };
     }
 
-    const installDir = herdrAppInstallDir;
-    const stageDir = path.join(path.dirname(installDir), `.herdr-app.tmp-${process.pid}`);
+    const installDir = appInstallDir;
+    const stageDir = path.join(path.dirname(installDir), `.bond-app.tmp-${process.pid}`);
     fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(installDir), { recursive: true });
     copyDirRecursive(srcDir, stageDir);
-    const stagedBin = path.join(stageDir, exeName);
     if (platform !== 'win32') {
-      fs.chmodSync(stagedBin, 0o755);
+      fs.chmodSync(appExecutableIn(stageDir, platform), 0o755);
     }
     fs.rmSync(installDir, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(installDir), { recursive: true });
     fs.renameSync(stageDir, installDir);
 
-    const installedBin = path.join(installDir, exeName);
-    const linkPath = path.join(localBinDir, exeName);
-    replaceSymlinkOrCopy(installedBin, linkPath, platform === 'win32');
+    const installedBin = appExecutableIn(installDir, platform);
+    if (platform === 'win32') {
+      // The folder holds the exe and what it needs: it goes on the PATH as it is.
+      const onPath = await addDirToWindowsUserPath(installDir, runCommand);
+      return {
+        ok: true,
+        version: manifest.version,
+        installed: true,
+        detail: `installed ${manifest.version} to ${installDir}${onPath ? ' (added to user PATH)' : ''}`,
+        binPath: installedBin,
+      };
+    }
+    const linkPath = path.join(localBinDir, 'bond-app');
+    replaceSymlinkOrCopy(installedBin, linkPath, false);
 
     return {
       ok: true,
@@ -485,6 +540,24 @@ async function installHerdrAppFromManifest(params: {
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+}
+
+/** Bond's version and executable: `bond-app` on the PATH, else in ~/.local/bin or its install dir. */
+async function detectBondApp(
+  localBinDir: string,
+  appInstallDir: string,
+  platform: NodeJS.Platform,
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>
+): Promise<{ version: string | null; binPath: string | null }> {
+  const candidates = ['bond-app', path.join(localBinDir, 'bond-app'), appExecutableIn(appInstallDir, platform)];
+  for (const bin of candidates) {
+    if (bin !== 'bond-app' && !fs.existsSync(bin)) continue;
+    const res = await runCommand(bin, ['--version'], 10_000);
+    // Only Bond counts: the old orchestrator's own `bond-app` answers a bare version.
+    const version = res.ok ? bondAppVersion(res.stdout) : null;
+    if (version) return { version, binPath: bin };
+  }
+  return { version: null, binPath: null };
 }
 
 async function installHcFromManifest(params: {
@@ -552,7 +625,7 @@ async function installHcFromManifest(params: {
     };
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-hc-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-orchestrator-hc-'));
   try {
     const ext = target.url.endsWith('.zip') ? '.zip' : '.tar.gz';
     const archivePath = path.join(tmpRoot, `herdr-core${ext}`);
@@ -616,7 +689,7 @@ function sameSetupRecord(a: SetupRecord | null, b: SetupRecord): boolean {
   if (!a) return false;
   return (
     a.version === b.version &&
-    a.herdr_app === b.herdr_app &&
+    a.bond_app === b.bond_app &&
     a.hc === b.hc &&
     a.bond === b.bond &&
     a.platform === b.platform
@@ -633,16 +706,15 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const homeDir = deps.homeDir ?? os.homedir();
   const pathCtx = { platform, homeDir };
   const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
-  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const appHome = options.home ?? deps.appHome ?? defaultAppHome(pathCtx);
   const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
   const localBinDir = deps.localBinDir ?? defaultLocalBinDir(pathCtx);
-  const herdrAppInstallDir = deps.herdrAppInstallDir ?? defaultHerdrAppInstallDir(pathCtx);
+  const appInstallDir = deps.appInstallDir ?? defaultAppInstallDir(pathCtx);
   const pathEnv = deps.pathEnv ?? process.env.PATH ?? '';
   const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const promptFn = deps.prompt ?? defaultPrompt;
   const log = deps.log ?? console.log;
   const errorLog = deps.errorLog ?? console.error;
-  const installAppFn = deps.installApp ?? install;
   const nowFn = deps.now ?? (() => new Date());
   const dryRun = Boolean(options.dryRun);
   const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
@@ -655,14 +727,14 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     if (fix) log(`    fix: ${fix}`);
   };
 
-  log(`bond-app setup (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+  log(`bond-orchestrator setup (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
   // Step 1: Requirements (Node >= 22.15, Docker usable without sudo) via doctor
   const doctorReport = await runDoctor({
     port,
     host,
     dataDir,
-    home: herdrAppHome,
+    home: appHome,
     runnerImage: options.runnerImage,
     deps: {
       ...deps.doctorDeps,
@@ -691,37 +763,41 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   logStep(dockerCheck.status === 'warn' ? '!' : '✓', dockerCheck.name, dockerCheck.detail, dockerCheck.fix);
   steps.push({ id: 'docker', ok: true, detail: dockerCheck.detail });
 
-  // Step 2: herdr-app & hc (only install/update if missing or below minimum; verify sha256 before extract)
-  const detectedHerdrApp = await detectBinaryVersion('herdr-app', localBinDir, platform, runCommand);
-  let herdrAppVersion = detectedHerdrApp.version;
-  let herdrAppBinPath = detectedHerdrApp.binPath;
-  const herdrAppNeedsInstall =
-    !herdrAppVersion || compareVersions(herdrAppVersion, MIN_HERDR_APP_VERSION) < 0;
+  // Older versions installed the layout, mods and themes into herdr-app, and maybe a «bond»
+  // launcher; Bond ships its own. Remove those copies (only what they marked as theirs), before
+  // Bond's install replaces ~/.local/share/bond-app, where the old launcher kept its manifest.
+  legacyCleanup(deps.legacyHerdrAppHome ?? legacyHerdrAppHome(pathCtx), xdgDataHome, platform, dryRun, deps, logStep, steps);
 
-  if (!herdrAppNeedsInstall) {
-    const detail = `${herdrAppVersion} (>= ${MIN_HERDR_APP_VERSION})`;
-    logStep('✓', 'herdr-app', detail);
-    steps.push({ id: 'herdr-app', ok: true, skipped: true, detail });
+  // Step 2: Bond & hc (only install/update if missing or below minimum; verify sha256 before extract)
+  const detectedApp = await detectBondApp(localBinDir, appInstallDir, platform, runCommand);
+  let appVersion = detectedApp.version;
+  let appBinPath = detectedApp.binPath;
+  const appNeedsInstall = !appVersion || compareVersions(appVersion, MIN_BOND_APP_VERSION) < 0;
+
+  if (!appNeedsInstall) {
+    const detail = `${appVersion} (>= ${MIN_BOND_APP_VERSION})`;
+    logStep('✓', 'Bond (bond-app)', detail);
+    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
   } else {
-    const res = await installHerdrAppFromManifest({
+    const res = await installBondAppFromManifest({
       fetchFn,
       runCommand,
       platform,
       arch,
-      herdrAppInstallDir,
+      appInstallDir,
       localBinDir,
-      installedVersion: herdrAppVersion,
+      installedVersion: appVersion,
       dryRun,
     });
     if (!res.ok) {
-      logStep('✗', 'herdr-app', res.detail);
-      steps.push({ id: 'herdr-app', ok: false, detail: res.detail });
+      logStep('✗', 'Bond (bond-app)', res.detail, `Install Bond >= ${MIN_BOND_APP_VERSION} from https://github.com/bond-labs-hq/bond-app/releases/latest`);
+      steps.push({ id: 'bond-app', ok: false, detail: res.detail });
       return { ok: false, dryRun, steps, record: null };
     }
-    herdrAppVersion = res.version;
-    if (res.binPath) herdrAppBinPath = res.binPath;
-    logStep('✓', 'herdr-app', res.detail);
-    steps.push({ id: 'herdr-app', ok: true, detail: res.detail });
+    appVersion = res.version;
+    if (res.binPath) appBinPath = res.binPath;
+    logStep('✓', 'Bond (bond-app)', res.detail);
+    steps.push({ id: 'bond-app', ok: true, detail: res.detail });
   }
 
   const detectedHc = await detectBinaryVersion('hc', localBinDir, platform, runCommand);
@@ -777,7 +853,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     }
   }
 
-  // Step 3: bond CLI and bond-app global npm packages (only if missing or below minimum)
+  // Step 3: bond CLI and bond-orchestrator global npm packages (only if missing or below minimum)
   const targetBondVersion = readBondVersionFromEnv();
   const bondRes = await runCommand('bond', ['--version'], 10_000);
   let bondVersion = bondRes.ok ? extractSemver(bondRes.stdout) : null;
@@ -814,77 +890,38 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     steps.push({ id: 'bond', ok: true, detail });
   }
 
-  // bond-app must be in npm's global install (what `bond-app service` and `update` use), not
+  // bond-orchestrator must be in npm's global install (what `bond-orchestrator service` and `update` use), not
   // just on the PATH: under `npx` the PATH has npx's temporary copy.
-  const installedBondAppVer = await globalNpmVersion(runCommand, '@jmanuelcorral/bond-app');
+  const installedBondAppVer = await globalNpmVersion(runCommand, ORCHESTRATOR_PACKAGE);
   const bondAppNeedsInstall =
     installedBondAppVer === null || compareVersions(installedBondAppVer, bondAppVersion) < 0;
 
   if (!bondAppNeedsInstall) {
     const detail = `${installedBondAppVer ?? bondAppVersion} (>= ${bondAppVersion})`;
-    logStep('✓', 'bond-app CLI', detail);
-    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+    logStep('✓', 'bond-orchestrator CLI', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, skipped: true, detail });
   } else if (dryRun) {
-    const detail = `would run: npm install -g @jmanuelcorral/bond-app@${bondAppVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
-    logStep('✓', 'bond-app CLI', detail);
-    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+    const detail = `would run: npm install -g ${ORCHESTRATOR_PACKAGE}@${bondAppVersion} ${ORCHESTRATOR_REGISTRY_ARG}`;
+    logStep('✓', 'bond-orchestrator CLI', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, skipped: true, detail });
   } else {
     const npmRes = await runCommand(
       'npm',
-      ['install', '-g', `@jmanuelcorral/bond-app@${bondAppVersion}`, NPM_PUBLIC_REGISTRY_ARG],
+      ['install', '-g', `${ORCHESTRATOR_PACKAGE}@${bondAppVersion}`, ORCHESTRATOR_REGISTRY_ARG],
       180_000
     );
     if (!npmRes.ok) {
-      const fix = `npm install -g @jmanuelcorral/bond-app@${bondAppVersion} ${NPM_PUBLIC_REGISTRY_ARG}`;
-      logStep('✗', 'bond-app CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
-      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
+      const fix = `npm install -g ${ORCHESTRATOR_PACKAGE}@${bondAppVersion} ${ORCHESTRATOR_REGISTRY_ARG}`;
+      logStep('✗', 'bond-orchestrator CLI', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond-orchestrator', ok: false, detail: 'npm install failed' });
       return { ok: false, dryRun, steps, record: null };
     }
     const detail = `installed ${bondAppVersion}`;
-    logStep('✓', 'bond-app CLI', detail);
-    steps.push({ id: 'bond-app', ok: true, detail });
+    logStep('✓', 'bond-orchestrator CLI', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, detail });
   }
+  await removeLegacyOrchestrator(runCommand, dryRun, logStep, steps);
 
-  // Step 4: Layout, mods, themes + optional desktop launcher
-  let wantLauncher = false;
-  if (options.noLauncher) {
-    wantLauncher = false;
-  } else if (options.yes) {
-    wantLauncher = true;
-  } else if (isTTY && !dryRun) {
-    const ans = await promptFn('  Install desktop launcher «bond»? [y/N] ');
-    wantLauncher = isYesAnswer(ans, false);
-  }
-
-  if (dryRun) {
-    const detail = `would install layout, mods and themes into ${herdrAppHome}${wantLauncher ? ' (with launcher)' : ''}`;
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
-  } else {
-    try {
-      const tokenFile = path.join(path.resolve(dataDir), 'token');
-      const res = installAppFn({
-        home: herdrAppHome,
-        api: `http://${host}:${port}/api/v1`,
-        tokenFile,
-        check: false,
-        skipVersionCheck: true,
-        force: false,
-        launcher: wantLauncher,
-        dataHome: xdgDataHome,
-        customHome: Boolean(options.home || deps.herdrAppHome || process.env.HERDR_APP_HOME),
-        platform,
-      });
-      const detail = `installed in ${res.home} (${res.mods.length} mods, ${res.themes.length} themes${res.launcher ? ', launcher' : ''})`;
-      logStep('✓', 'Layout, mods & themes', detail);
-      steps.push({ id: 'app-integration', ok: true, detail });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logStep('✗', 'Layout, mods & themes', msg);
-      steps.push({ id: 'app-integration', ok: false, detail: msg });
-      return { ok: false, dryRun, steps, record: null };
-    }
-  }
 
   // Step 5: Data dir (~/.bond-app, 0700 / user-only ACL) and API token (0600 / user-only ACL)
   const permNote = normPlatform === 'windows' ? 'user-only ACL' : '0700/0600';
@@ -913,7 +950,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     const detail =
       imageCheck.status === 'ok'
         ? imageCheck.detail
-        : `${imageCheck.detail} — build it in the herdr-app wizard`;
+        : `${imageCheck.detail} — build it in Bond's wizard (Ajustes → Imagen)`;
     logStep(icon, 'Runner image', detail);
     steps.push({ id: 'runner-image', ok: true, detail });
   }
@@ -937,8 +974,8 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     steps.push({ id: 'service', ok: true, skipped: true, detail });
   } else if (!wantService) {
     const detail = options.noService
-      ? 'skipped (--no-service; run bond-app start in foreground)'
-      : 'skipped (run bond-app service install or bond-app start)';
+      ? 'skipped (--no-service; run bond-orchestrator start in foreground)'
+      : 'skipped (run bond-orchestrator service install or bond-orchestrator start)';
     logStep('✓', 'User service', detail);
     steps.push({ id: 'service', ok: true, skipped: true, detail });
   } else {
@@ -987,33 +1024,22 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     }
   }
 
-  // Step 7: Open herdr-app with the bond layout (without touching the window further)
+  // Step 7: Open Bond (it starts on the bond layout; the window is not touched further)
   if (dryRun) {
-    const detail = `would open herdr-app with layout 'bond'`;
-    logStep('✓', 'Open herdr-app', detail);
-    steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail });
-  } else if (deps.openHerdrApp) {
-    try {
-      await deps.openHerdrApp({ home: herdrAppHome, herdrAppBin: herdrAppBinPath });
-      const detail = 'opened with layout bond';
-      logStep('✓', 'Open herdr-app', detail);
-      steps.push({ id: 'open-herdr-app', ok: true, detail });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logStep('!', 'Open herdr-app', `${msg} (run 'bond-app open' later)`);
-      steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
-    }
+    const detail = 'would open Bond';
+    logStep('✓', 'Open Bond', detail);
+    steps.push({ id: 'open-bond-app', ok: true, skipped: true, detail });
   } else {
-    const { openHerdrApp } = await import('../cli.ts');
+    const open = deps.openBondApp ?? (await import('../cli.ts')).openBondApp;
     try {
-      await openHerdrApp({ home: herdrAppHome, herdrAppBin: herdrAppBinPath });
-      const detail = 'opened with layout bond';
-      logStep('✓', 'Open herdr-app', detail);
-      steps.push({ id: 'open-herdr-app', ok: true, detail });
+      await open({ home: appHome, bondAppBin: appBinPath });
+      const detail = 'opened';
+      logStep('✓', 'Open Bond', detail);
+      steps.push({ id: 'open-bond-app', ok: true, detail });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      logStep('!', 'Open herdr-app', `${msg} (run 'bond-app open' later)`);
-      steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
+      logStep('!', 'Open Bond', `${msg} (run 'bond-orchestrator open' later)`);
+      steps.push({ id: 'open-bond-app', ok: true, skipped: true, detail: msg });
     }
   }
 
@@ -1021,7 +1047,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const record: SetupRecord = {
     version: bondAppVersion,
     at: nowFn().toISOString(),
-    herdr_app: herdrAppVersion,
+    bond_app: appVersion,
     hc: hcVersion,
     bond: bondVersion,
     platform: normPlatform,
@@ -1060,7 +1086,7 @@ export function warnFirstRunIfNeeded(opts: { dataDir?: string; deps?: SetupDeps 
   const dataDir = opts.dataDir ?? deps.dataDir ?? defaultDataDir({ platform: deps.platform, homeDir });
   if (readSetupRecord(dataDir)) return;
   const log = deps.log ?? console.log;
-  log("bond-app: initial setup has not been run yet. Run 'bond-app setup' to configure it.");
+  log("bond-orchestrator: initial setup has not been run yet. Run 'bond-orchestrator setup' to configure it.");
 }
 
 export async function maybeHandleFirstRun(opts: {
@@ -1080,13 +1106,13 @@ export async function maybeHandleFirstRun(opts: {
   const promptFn = deps.prompt ?? defaultPrompt;
 
   if (!isTTY) {
-    log("bond-app: initial setup has not been run yet. Run 'bond-app setup' to configure it.");
+    log("bond-orchestrator: initial setup has not been run yet. Run 'bond-orchestrator setup' to configure it.");
     return { ranSetup: false, setupOk: true };
   }
 
   const msg = opts.fromStart
-    ? "bond-app has not been set up yet. Run 'bond-app setup' first? [y/N] "
-    : "bond-app has not been set up yet. Run 'bond-app setup' now? [y/N] ";
+    ? "bond-orchestrator has not been set up yet. Run 'bond-orchestrator setup' first? [y/N] "
+    : "bond-orchestrator has not been set up yet. Run 'bond-orchestrator setup' now? [y/N] ";
   const ans = await promptFn(msg);
   if (!isYesAnswer(ans, false)) {
     return { ranSetup: false, setupOk: true };
@@ -1121,10 +1147,8 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
   const homeDir = deps.homeDir ?? os.homedir();
   const pathCtx = { platform, homeDir };
   const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
-  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
-  const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
+  const appHome = options.home ?? deps.appHome ?? defaultAppHome(pathCtx);
   const log = deps.log ?? console.log;
-  const installAppFn = deps.installApp ?? install;
   const restartSvcFn = deps.restartService ?? restartService;
   const dryRun = Boolean(options.dryRun);
   const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
@@ -1136,12 +1160,12 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     if (fix) log(`    fix: ${fix}`);
   };
 
-  log(`bond-app update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+  log(`bond-orchestrator update (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
   // 1. Update bond the way it was installed, first: up to 1.16.8 it shipped its own `bond-app`
   //    bin, and npm would refuse to install bond-app over it (EEXIST). A bond from Homebrew
   //    (jmanuelcorral/tap/bond) or bond's own binary is not npm's: `npm install -g` hits EEXIST
-  //    on its file. A failure here warns and goes on: bond-app still gets updated.
+  //    on its file. A failure here warns and goes on: bond-orchestrator still gets updated.
   const bondOrigin = await (deps.bondOrigin ?? detectBondOrigin)(runCommand, platform);
   const bondUpdate: [string, string[]] = bondOrigin.kind === 'brew'
     ? ['brew', ['upgrade', BOND_BREW_FORMULA]]
@@ -1168,59 +1192,29 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     }
   }
 
-  // 2. Update @jmanuelcorral/bond-app via npm (public registry)
+  // 2. Update bond-orchestrator via npm (public registry)
   if (dryRun) {
-    const detail = `would run: npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
-    logStep('✓', 'bond-app', detail);
-    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
+    const detail = `would run: npm install -g ${ORCHESTRATOR_PACKAGE}@latest ${ORCHESTRATOR_REGISTRY_ARG}`;
+    logStep('✓', 'bond-orchestrator', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, skipped: true, detail });
   } else {
     const npmRes = await runCommand(
       'npm',
-      ['install', '-g', '@jmanuelcorral/bond-app@latest', NPM_PUBLIC_REGISTRY_ARG],
+      ['install', '-g', `${ORCHESTRATOR_PACKAGE}@latest`, ORCHESTRATOR_REGISTRY_ARG],
       180_000
     );
     if (!npmRes.ok) {
-      const fix = `npm install -g @jmanuelcorral/bond-app@latest ${NPM_PUBLIC_REGISTRY_ARG}`;
-      logStep('✗', 'bond-app', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
-      steps.push({ id: 'bond-app', ok: false, detail: 'npm install failed' });
+      const fix = `npm install -g ${ORCHESTRATOR_PACKAGE}@latest ${ORCHESTRATOR_REGISTRY_ARG}`;
+      logStep('✗', 'bond-orchestrator', npmRes.stderr.trim() || npmRes.error || 'npm install failed', fix);
+      steps.push({ id: 'bond-orchestrator', ok: false, detail: 'npm install failed' });
       return { ok: false, dryRun, steps, imageOutdated: false };
     }
-    const ver = await globalNpmVersion(runCommand, '@jmanuelcorral/bond-app');
+    const ver = await globalNpmVersion(runCommand, ORCHESTRATOR_PACKAGE);
     const detail = ver ? `updated to ${ver}` : 'updated';
-    logStep('✓', 'bond-app', detail);
-    steps.push({ id: 'bond-app', ok: true, detail });
+    logStep('✓', 'bond-orchestrator', detail);
+    steps.push({ id: 'bond-orchestrator', ok: true, detail });
   }
-
-  // 3. Reinstall layout, mods and themes into herdr-app
-  if (dryRun) {
-    const detail = `would reinstall layout, mods and themes into ${herdrAppHome}`;
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
-  } else {
-    try {
-      const tokenFile = path.join(path.resolve(dataDir), 'token');
-      const res = installAppFn({
-        home: herdrAppHome,
-        api: `http://${host}:${port}/api/v1`,
-        tokenFile,
-        check: false,
-        skipVersionCheck: true,
-        force: false,
-        launcher: false,
-        dataHome: xdgDataHome,
-        customHome: Boolean(options.home || deps.herdrAppHome || process.env.HERDR_APP_HOME),
-        platform,
-      });
-      const detail = `reinstalled in ${res.home} (${res.mods.length} mods, ${res.themes.length} themes)`;
-      logStep('✓', 'Layout, mods & themes', detail);
-      steps.push({ id: 'app-integration', ok: true, detail });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logStep('✗', 'Layout, mods & themes', msg);
-      steps.push({ id: 'app-integration', ok: false, detail: msg });
-      return { ok: false, dryRun, steps, imageOutdated: false };
-    }
-  }
+  await removeLegacyOrchestrator(runCommand, dryRun, logStep, steps);
 
   // 4. Rewrite the user service (if installed) with this version's unit/plist, then restart it:
   //    fixes to the service itself (macOS PATH, 0.3.1) reach existing installs this way.
@@ -1231,7 +1225,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     ...deps.serviceDeps,
   };
   const svcStatus = await getServiceStatus({ port, host, dataDir, deps: serviceDeps });
-  if (svcStatus.supported && svcStatus.installed) {
+  if (svcStatus.supported && (svcStatus.installed || svcStatus.legacy)) {
     if (dryRun) {
       const detail = `would rewrite and restart user service (${svcStatus.serviceName})`;
       logStep('✓', 'User service', detail);
@@ -1265,7 +1259,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     port,
     host,
     dataDir,
-    home: herdrAppHome,
+    home: appHome,
     runnerImage: options.runnerImage,
     deps: {
       ...deps.doctorDeps,
@@ -1320,13 +1314,11 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
   const homeDir = deps.homeDir ?? os.homedir();
   const pathCtx = { platform, homeDir };
   const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
-  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const legacyHome = options.home ?? deps.legacyHerdrAppHome ?? legacyHerdrAppHome(pathCtx);
   const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
   const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const promptFn = deps.prompt ?? defaultPrompt;
   const log = deps.log ?? console.log;
-  const removeAppFn = deps.removeApp ?? removeApp;
-  const removeLauncherFn = deps.removeLauncher ?? removeLauncher;
   const uninstallSvcFn = deps.uninstallService ?? uninstallService;
   const dryRun = Boolean(options.dryRun);
   const port = options.port ?? parseInt(process.env.BOND_APP_PORT || '6969', 10);
@@ -1339,7 +1331,7 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     log(`  ${icon} ${label}: ${detail}`);
   };
 
-  log(`bond-app uninstall (${normPlatform}${dryRun ? ', dry-run' : ''})`);
+  log(`bond-orchestrator uninstall (${normPlatform}${dryRun ? ', dry-run' : ''})`);
 
   // 1. User service
   const serviceDeps: ServiceDeps = {
@@ -1349,7 +1341,7 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     ...deps.serviceDeps,
   };
   const svcStatus = await getServiceStatus({ port, host, dataDir, deps: serviceDeps });
-  if (svcStatus.supported && svcStatus.installed) {
+  if (svcStatus.supported && (svcStatus.installed || svcStatus.legacy)) {
     if (dryRun) {
       const detail = `would uninstall user service (${svcStatus.serviceName})`;
       logStep('✓', 'User service', detail);
@@ -1371,37 +1363,9 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     steps.push({ id: 'service', ok: true, skipped: true, detail });
   }
 
-  // 2. Layout, mods and themes (only those installed by bond-app)
-  if (dryRun) {
-    const detail = `would remove bond-app layout, mods and themes from ${herdrAppHome}`;
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, skipped: true, detail });
-  } else {
-    const { removed, kept } = removeAppFn(herdrAppHome);
-    const detail = removed.length
-      ? `removed ${removed.length} item(s)${kept.length ? `; kept ${kept.length} foreign/edited` : ''}`
-      : kept.length
-        ? `nothing removed; kept ${kept.length} foreign/edited`
-        : 'not installed (skipped)';
-    logStep('✓', 'Layout, mods & themes', detail);
-    steps.push({ id: 'app-integration', ok: true, detail });
-  }
-
-  // 3. Desktop launcher
-  if (dryRun) {
-    const detail = `would remove bond desktop launcher from ${xdgDataHome}`;
-    logStep('✓', 'Desktop launcher', detail);
-    steps.push({ id: 'launcher', ok: true, skipped: true, detail });
-  } else {
-    const { removed, kept } = removeLauncherFn(xdgDataHome, { platform });
-    const detail = removed.length
-      ? `removed ${removed.length} file(s)${kept.length ? `; kept ${kept.length} foreign/edited` : ''}`
-      : kept.length
-        ? `nothing removed; kept ${kept.length} foreign/edited`
-        : 'not installed (skipped)';
-    logStep('✓', 'Desktop launcher', detail);
-    steps.push({ id: 'launcher', ok: true, detail });
-  }
+  // 2. What older versions installed into herdr-app (layout, mods, themes, launcher): only
+  //    the files they marked as theirs. Bond ships its own; nothing of Bond's is touched.
+  legacyCleanup(legacyHome, xdgDataHome, platform, dryRun, deps, logStep, steps);
 
   // 4. Data directory (~/.bond-app) — only with --purge and confirmation (or --yes)
   if (!options.purge) {
@@ -1443,8 +1407,47 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     }
   }
 
-  log('  Note: herdr-app, hc and bond were not uninstalled (they may be used by other projects).');
+  log('  Note: Bond, hc and bond were not uninstalled (they may be used by other projects).');
   return { ok: allOk, dryRun, purged, steps };
+}
+
+/**
+ * Remove what versions up to 0.3.30 installed: the layout, mods and themes in the herdr-app
+ * home and the optional «bond» launcher (only the files they marked as theirs; see legacy-ui.ts).
+ * Quiet when there is nothing: most machines never had them.
+ */
+function legacyCleanup(
+  home: string,
+  dataHome: string,
+  platform: NodeJS.Platform,
+  dryRun: boolean,
+  deps: SetupDeps,
+  logStep: (icon: '✓' | '✗' | '!', label: string, detail: string) => void,
+  steps: SetupStepResult[]
+): void {
+  if (dryRun) {
+    const detail = `would remove what older versions installed in ${home} and the old «bond» launcher (only their marked files)`;
+    logStep('✓', 'Old herdr-app integration', detail);
+    steps.push({ id: 'legacy-app', ok: true, skipped: true, detail });
+    return;
+  }
+  try {
+    const app = (deps.removeLegacyApp ?? removeLegacyApp)(home);
+    const launcher = (deps.removeLegacyLauncher ?? removeLegacyLauncher)(dataHome, { platform });
+    const removed = app.removed.length + launcher.removed.length;
+    const kept = app.kept.length + launcher.kept.length;
+    if (!removed && !kept) {
+      steps.push({ id: 'legacy-app', ok: true, skipped: true, detail: 'nothing to remove' });
+      return;
+    }
+    const detail = `removed ${removed} item(s) older versions installed (${home}${launcher.removed.length ? ', launcher' : ''})${kept ? `; kept ${kept} edited or not theirs` : ''}`;
+    logStep('✓', 'Old herdr-app integration', detail);
+    steps.push({ id: 'legacy-app', ok: true, detail });
+  } catch (err: unknown) {
+    const detail = `could not clean up ${home}: ${err instanceof Error ? err.message : String(err)}`;
+    logStep('!', 'Old herdr-app integration', detail);
+    steps.push({ id: 'legacy-app', ok: true, skipped: true, detail });
+  }
 }
 
 /** The Homebrew formula of bond (the jmanuelcorral tap). */

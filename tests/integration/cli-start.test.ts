@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { checkHttpHealth } from '../../src/cli.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -47,7 +47,7 @@ describe('bond-app start integration (Docker / orchestrator)', () => {
           ...process.env,
           HOME: tmpDir,
           XDG_DATA_HOME: path.join(tmpDir, 'xdg-data'),
-          HERDR_APP_HOME: path.join(tmpDir, 'herdr-app'),
+          HERDR_APP_HOME: path.join(tmpDir, 'bond-app-home'),
           BOND_APP_DATA_DIR: startDataDir,
         },
         stdio: ['ignore', 'pipe', 'pipe'],

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Silence the ExperimentalWarnings of stripTypeScriptTypes (Node >= 22.15) and node:sqlite
-// (Node 22): both are what bond-app is built on, and the warning only confuses whoever installs it.
+// (Node 22): both are what bond-orchestrator is built on, and the warning only confuses whoever installs it.
 const origEmit = process.emit;
 process.emit = function (name, data, ...args) {
   if (
@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 // Node 22+ disables type-stripping for files inside node_modules by default.
-// When installed globally via npm (e.g. npm install -g), bond-app lives in node_modules.
+// When installed globally via npm (e.g. npm install -g), bond-orchestrator lives in node_modules.
 // Registering a synchronous load hook with stripTypeScriptTypes ensures .ts files execute seamlessly.
 if (typeof registerHooks === 'function' && typeof stripTypeScriptTypes === 'function') {
   registerHooks({
@@ -48,7 +48,7 @@ runCli(process.argv.slice(2)).then(
     process.exit(exitCode ?? 0);
   },
   (err) => {
-    console.error(`bond-app: ${err.message || err}`);
+    console.error(`bond-orchestrator: ${err.message || err}`);
     process.exit(1);
   }
 );

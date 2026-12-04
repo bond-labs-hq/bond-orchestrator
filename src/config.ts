@@ -41,7 +41,7 @@ export interface AppConfig {
   stuckCheckIntervalMs: number;
   /** A pi agent with a full context (or a failed compaction) is relaunched with a handoff on its own; BOND_APP_AUTO_RELAUNCH=0 turns it off. */
   autoRelaunchContext: boolean;
-  /** Ask npm at start and once a day whether bond-app or bond have a newer version; BOND_APP_UPDATE_CHECK=0 turns it off. */
+  /** Ask npm at start and once a day whether bond-orchestrator or bond have a newer version; BOND_APP_UPDATE_CHECK=0 turns it off. */
   updateCheck: boolean;
   /** P4: time limit of each verify command. */
   verifyTimeoutMs: number;
@@ -122,7 +122,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   // D13: refuse to start on non-loopback interface
   const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
   if (!isLoopback) {
-    throw new Error(`Refusing to start on non-loopback interface '${host}'. bond-app only allows local loopback (D13).`);
+    throw new Error(`Refusing to start on non-loopback interface '${host}'. bond-orchestrator only allows local loopback (D13).`);
   }
 
   const dbPath = overrides.dbPath || process.env.BOND_APP_DB_PATH || path.join(dataDir, 'bond-app.sqlite');

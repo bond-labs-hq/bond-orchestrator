@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
  * agent in an hc terminal there as `runner`, and forgets the machine on teardown.
  *
  * hc talks to the core of the session in its environment (HC_SESSION, XDG_RUNTIME_DIR...).
- * In production that is the user's default session, the one herdr-app shows; tests point
+ * In production that is the user's default session, the one Bond (bond-app) shows; tests point
  * it at a throwaway session so they never touch the user's core.
  */
 
@@ -28,9 +28,17 @@ export class HcError extends Error {
   }
 }
 
-/** Minimum versions bond-app is tested with (P3). */
+/** Minimum versions the orchestrator is tested with: hc (herdr-core) and Bond (bond-app). */
 export const MIN_HC_VERSION = '0.1.17';
-export const MIN_HERDR_APP_VERSION = '0.1.12';
+export const MIN_BOND_APP_VERSION = '0.1.20';
+
+/**
+ * Bond's version from `bond-app --version` (`bond-app 0.1.20`). Anything else is not Bond: the
+ * `bond-app` this CLI had up to 0.3.30 answers a bare `0.3.30`.
+ */
+export function bondAppVersion(text: string): string | null {
+  return /^bond-app (\d+\.\d+\.\d+)/m.exec(text.trim())?.[1] ?? null;
+}
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CONTAINER_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
@@ -162,7 +170,7 @@ export class HcClient {
   /**
    * Start the run's agent in a background terminal on that machine. Returns its address
    * (`<machine>/t1`). No parent: the terminal must not end with whatever started the
-   * orchestrator. Labels it with herdr.space=s1 and herdr.tab=t1 with --keep so herdr-app
+   * orchestrator. Labels it with herdr.space=s1 and herdr.tab=t1 with --keep so Bond
    * adopts it into its own space without an extra shell.
    */
   async startTerminal(

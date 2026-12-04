@@ -6,12 +6,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
+import { MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
+
+/** Bond's releases (the manifest setup reads is latest.json there). */
+export const BOND_APP_RELEASES = 'https://github.com/bond-labs-hq/bond-app/releases/latest';
 import { LABEL_RECIPE, runnerRecipeHash } from '../runner/image-builder.ts';
-import { checkAppInstalled, type AppIntegrationCheckResult } from '../../scripts/app-install.ts';
 import { checkHttpHealth } from '../cli.ts';
 import { getServiceStatus, type ServiceDeps } from './service.ts';
-import { defaultDataDir, defaultHerdrAppHome } from './paths.ts';
+import { defaultAppHome, defaultDataDir } from './paths.ts';
 import { checkIcaclsOutput, currentWindowsUsername } from './permissions.ts';
 import type { AzureLoginSummary } from '../types.ts';
 
@@ -60,7 +62,6 @@ export interface DoctorDeps {
   fetchSetupState?: (host: string, port: number, token: string, timeoutMs?: number) => Promise<SetupStateSummary | null>;
   /** Issue #4: the Azure session as the orchestrator sees it (GET /api/v1/settings/azure-login). */
   fetchAzureLogin?: (host: string, port: number, token: string, timeoutMs?: number) => Promise<AzureLoginSummary | null>;
-  checkApp?: (home: string) => AppIntegrationCheckResult;
   getFreeSpaceBytes?: (targetPath: string) => number | null;
   nodeVersion?: string;
   platform?: NodeJS.Platform;
@@ -111,7 +112,7 @@ export function readBondVersionFromEnv(root: string = repoRoot): string {
 
 async function defaultRunCommand(cmd: string, args: string[], timeoutMs = 10_000): Promise<CommandOutput> {
   try {
-    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-app');
+    const needsShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'bond' || cmd === 'bond-orchestrator');
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
@@ -219,7 +220,6 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const checkHealth = deps.checkHealth ?? checkHttpHealth;
   const fetchSetupState = deps.fetchSetupState ?? defaultFetchSetupState;
   const fetchAzureLogin = deps.fetchAzureLogin ?? defaultFetchAzureLogin;
-  const checkApp = deps.checkApp ?? checkAppInstalled;
   const getFreeSpaceBytes = deps.getFreeSpaceBytes ?? defaultGetFreeSpaceBytes;
   const platform = normalizePlatform(deps.platform ?? process.platform);
 
@@ -227,7 +227,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
   const rawPlatform = deps.platform ?? process.platform;
   const dataDir = options.dataDir ?? defaultDataDir({ platform: rawPlatform });
-  const home = options.home ?? defaultHerdrAppHome({ platform: rawPlatform });
+  const home = options.home ?? defaultAppHome({ platform: rawPlatform });
   const explicitImage = options.runnerImage;
   const runnerImage = explicitImage ?? (process.env.RUNNER_IMAGE || 'bond-app-runner:p5');
 
@@ -338,37 +338,44 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     }
   }
 
-  // 3. herdr-app
-  const herdrAppRes = await runCommand('herdr-app', ['--version']);
-  const herdrAppVer = herdrAppRes.ok ? extractSemver(herdrAppRes.stdout) : null;
-  const herdrAppOk = Boolean(herdrAppVer && compareVersions(herdrAppVer, MIN_HERDR_APP_VERSION) >= 0);
+  // 3. Bond (bond-app), the desktop app
+  const appRes = await runCommand('bond-app', ['--version']);
+  const appVer = appRes.ok ? bondAppVersion(appRes.stdout) : null;
+  const appOk = Boolean(appVer && compareVersions(appVer, MIN_BOND_APP_VERSION) >= 0);
+  // A `bond-app` that is not Bond: the bin of this CLI's old package (@jmanuelcorral/bond-app).
+  const notBond = appRes.ok && !appVer;
   // Installed but unable to start: a system library is missing (usually the graphical stack on a
   // server or a minimal install, e.g. libxcb.so.1).
-  const missingLib = herdrAppRes.ok
+  const missingLib = appRes.ok
     ? null
-    : /error while loading shared libraries: ([^\s:]+)/.exec(`${herdrAppRes.stderr}\n${herdrAppRes.error ?? ''}`)?.[1] ?? null;
+    : /error while loading shared libraries: ([^\s:]+)/.exec(`${appRes.stderr}\n${appRes.error ?? ''}`)?.[1] ?? null;
+  const getBond = `Run bond-orchestrator setup, or download Bond >= ${MIN_BOND_APP_VERSION} from ${BOND_APP_RELEASES}`;
   checks.push({
-    id: 'herdr-app',
-    name: 'herdr-app',
-    status: herdrAppOk ? 'ok' : 'fail',
+    id: 'bond-app',
+    name: 'Bond (bond-app)',
+    status: appOk ? 'ok' : 'fail',
     essential: true,
     detail: missingLib
       ? `installed but cannot start: missing system library ${missingLib}`
-      : !herdrAppRes.ok
-      ? `not found (min ${MIN_HERDR_APP_VERSION})`
-      : herdrAppOk
-        ? `${herdrAppVer} (>= ${MIN_HERDR_APP_VERSION})`
-        : `${herdrAppVer ?? 'unknown'} < ${MIN_HERDR_APP_VERSION}`,
-    fix: herdrAppOk
+      : notBond
+      ? `the bond-app on PATH is not Bond (it says '${appRes.stdout.trim().slice(0, 40)}'): the old orchestrator package`
+      : !appRes.ok
+      ? `not found (min ${MIN_BOND_APP_VERSION})`
+      : appOk
+        ? `${appVer} (>= ${MIN_BOND_APP_VERSION})`
+        : `${appVer} < ${MIN_BOND_APP_VERSION}`,
+    fix: appOk
       ? undefined
       : missingLib
-      ? `Install the package that provides ${missingLib} (herdr-app is a desktop app; on Debian/Ubuntu: sudo apt install libxcb1 libxkbcommon0, on Arch: sudo pacman -S libxcb libxkbcommon)`
+      ? `Install the package that provides ${missingLib} (Bond is a desktop app; on Debian/Ubuntu: sudo apt install libxcb1 libxkbcommon0, on Arch: sudo pacman -S libxcb libxkbcommon)`
+      : notBond
+      ? `npm uninstall -g @jmanuelcorral/bond-app, then: bond-orchestrator setup`
       : fixByPlatform(platform, {
-          linux: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (linux-x86_64 or linux-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,
-          macos: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (macos-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,
-          windows: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (windows-x86_64), verify sha256, place herdr-app.exe in %LOCALAPPDATA%\\Programs\\bond and add to PATH`,
+          linux: `${getBond} (linux-x86_64 or linux-aarch64), verify sha256, extract it into ~/.local/share/bond-app and link ~/.local/bin/bond-app`,
+          macos: `${getBond} (macos-aarch64), verify sha256, put Bond.app in ~/Applications and link ~/.local/bin/bond-app to Bond.app/Contents/MacOS/Bond`,
+          windows: `${getBond} (windows-x86_64), verify sha256, extract it into %LOCALAPPDATA%\\Programs\\bond-app and add that folder to PATH`,
         }),
-    meta: { version: herdrAppVer, min: MIN_HERDR_APP_VERSION },
+    meta: { version: appVer, min: MIN_BOND_APP_VERSION },
   });
 
   // 4. hc (herdr-core)
@@ -441,41 +448,6 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     meta: { version: ghVer },
   });
 
-  // 7. Layout, mods and themes in herdr-app home
-  let appStatus: AppIntegrationCheckResult;
-  try {
-    appStatus = checkApp(home);
-  } catch (err: unknown) {
-    appStatus = {
-      installed: false,
-      upToDate: false,
-      missing: ['app'],
-      outdated: [],
-      foreign: [],
-    };
-  }
-  const appOk = appStatus.installed && appStatus.upToDate;
-  const appProblems = [...appStatus.missing, ...appStatus.outdated, ...appStatus.foreign];
-  checks.push({
-    id: 'app-integration',
-    name: 'Layout, mods & themes',
-    status: !appStatus.installed ? 'fail' : appOk ? 'ok' : 'warn',
-    essential: true,
-    detail: appOk
-      ? `installed and up to date in ${home}`
-      : !appStatus.installed
-        ? `missing in ${home}: ${appStatus.missing.join(', ')}`
-        : `outdated or modified in ${home}: ${appProblems.join(', ')}`,
-    fix: appOk
-      ? undefined
-      : fixByPlatform(platform, {
-          linux: `bond-app install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-          macos: `bond-app install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-          windows: `bond-app install --home "${home}"${appStatus.outdated.length || appStatus.foreign.length ? ' --force' : ''}`,
-        }),
-    meta: { home, ...appStatus },
-  });
-
   // 8. Data directory and token permissions
   const tokenPath = path.join(dataDir, 'token');
   if (!fs.existsSync(dataDir)) {
@@ -486,9 +458,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       essential: false,
       detail: `${dataDir} does not exist yet (created on first start)`,
       fix: fixByPlatform(platform, {
-        linux: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-app start)`,
-        macos: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-app start)`,
-        windows: `Run bond-app start to initialize ${dataDir}`,
+        linux: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-orchestrator start)`,
+        macos: `mkdir -p "${dataDir}" && chmod 700 "${dataDir}" (or run bond-orchestrator start)`,
+        windows: `Run bond-orchestrator start to initialize ${dataDir}`,
       }),
       meta: { dataDir, tokenPath },
     });
@@ -558,9 +530,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         essential: false,
         detail: `${dataDir} ok, token not created yet (generated on first start)`,
         fix: fixByPlatform(platform, {
-          linux: 'Run bond-app start once to generate the API token',
-          macos: 'Run bond-app start once to generate the API token',
-          windows: 'Run bond-app start once to generate the API token',
+          linux: 'Run bond-orchestrator start once to generate the API token',
+          macos: 'Run bond-orchestrator start once to generate the API token',
+          windows: 'Run bond-orchestrator start once to generate the API token',
         }),
         meta: { dataDir, tokenPath, tokenExists: false },
       });
@@ -593,9 +565,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     fix: healthOk
       ? undefined
       : fixByPlatform(platform, {
-          linux: `Start the orchestrator: bond-app start --port ${port}`,
-          macos: `Start the orchestrator: bond-app start --port ${port}`,
-          windows: `Start the orchestrator: bond-app start --port ${port}`,
+          linux: `Start the orchestrator: bond-orchestrator start --port ${port}`,
+          macos: `Start the orchestrator: bond-orchestrator start --port ${port}`,
+          windows: `Start the orchestrator: bond-orchestrator start --port ${port}`,
         }),
     meta: { host, port, running: healthOk },
   });
@@ -620,11 +592,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     svcStatusVal = 'ok';
   } else if (svcStatus.installed && !svcStatus.active) {
     svcStatusVal = 'warn';
-    svcFix = 'bond-app service start';
+    svcFix = 'bond-orchestrator service start';
   } else {
     svcStatusVal = 'warn';
-    svcDetail = 'not installed (orchestrator runs manually with bond-app start)';
-    svcFix = 'bond-app service install';
+    svcDetail = 'not installed (orchestrator runs manually with bond-orchestrator start)';
+    svcFix = 'bond-orchestrator service install';
   }
   checks.push({
     id: 'service',
@@ -674,9 +646,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         essential: false,
         detail: `orchestrator reports runner image not found (built in app wizard)`,
         fix: fixByPlatform(platform, {
-          linux: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          macos: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          windows: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
+          linux: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          macos: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          windows: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
         }),
         meta: { image: runnerImage, present: false, source: 'api' },
       });
@@ -725,9 +697,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         essential: false,
         detail: `image '${runnerImage}' not found (built in app wizard)`,
         fix: fixByPlatform(platform, {
-          linux: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          macos: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          windows: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
+          linux: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          macos: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          windows: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
         }),
         meta: { image: runnerImage, present: false },
       });

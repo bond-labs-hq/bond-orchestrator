@@ -50,13 +50,13 @@ describe('update check', () => {
       latestVersion: async (pkg) => {
         asked.push(pkg);
         if (!online) throw new Error('fetch failed');
-        return pkg.endsWith('bond-app') ? '0.3.1' : '1.17.0';
+        return pkg.endsWith('bond-orchestrator') ? '0.3.1' : '1.17.0';
       },
       now: () => Date.parse('2026-11-27T09:00:00Z'),
     });
     assert.strictEqual(u.get().available, false, 'nothing known before the first check');
     const s = await u.check();
-    assert.deepStrictEqual(asked.sort(), ['@jmanuelcorral/bond', '@jmanuelcorral/bond-app']);
+    assert.deepStrictEqual(asked.sort(), ['@bond-labs-hq/bond-orchestrator', '@jmanuelcorral/bond']);
     assert.deepStrictEqual(s.bond_app, { installed: '0.3.0', latest: '0.3.1', update: true });
     assert.deepStrictEqual(s.bond, { installed: '1.17.0', latest: '1.17.0', update: false });
     assert.strictEqual(s.available, true);
@@ -98,7 +98,7 @@ describe('bond-app diagnose', () => {
     db.prepare("INSERT INTO agent_credentials (agent, provider, config_json, updated_at) VALUES ('codex', 'chatgpt', ?, 'x')").run(pat);
     (db as unknown as DatabaseSync).close();
     fs.writeFileSync(path.join(dataDir, 'orchestrator.log'), [
-      `[bond-app] Orchestrator listening`,
+      `[bond-orchestrator] Orchestrator listening`,
       `Authorization: Bearer ${apiToken}`,
       `clone https://x-access-token:ghs_${'b'.repeat(36)}@github.com/o/r.git`,
       `pat ${pat} and refresh ${refresh}`,
@@ -108,7 +108,7 @@ describe('bond-app diagnose', () => {
     const secrets = knownSecrets(dataDir);
     assert.ok(secrets.includes(apiToken) && secrets.includes(pat) && secrets.includes(refresh), 'reads the token file and the credentials');
     const doctorJson = JSON.stringify({ platform: 'macos', checks: [{ status: 'fail', name: 'Docker', detail: 'docker not found', fix: 'start OrbStack' }, { status: 'ok', name: 'Node.js', detail: '22' }] });
-    const d = await collectDiagnosis({ dataDir, herdrAppHome: home, doctorJson, version: '0.3.1', service: { status: '{"active":false}', unitPath: null } });
+    const d = await collectDiagnosis({ dataDir, appHome: home, doctorJson, version: '0.3.1', service: { status: '{"active":false}', unitPath: null } });
     const files = unzip(d.zip);
     assert.ok(['info.txt', 'doctor.json', 'orchestrator.log', 'runs.json', 'service/status.txt'].every((f) => f in files), Object.keys(files).join(','));
     const all = Object.values(files).join('\n') + d.summary;
@@ -148,14 +148,14 @@ describe('an orchestrator started by hand logs to orchestrator.log too (issue #8
     console.error = (...a: unknown[]) => { printed.push(a.join(' ')); };
     try {
       teeConsoleToLog(dir);
-      console.log('[bond-app] Orchestrator listening');
+      console.log('[bond-orchestrator] Orchestrator listening');
       console.error(new Error('team launch failed'));
     } finally {
       Object.assign(console, saved);
     }
     const log = fs.readFileSync(path.join(dir, 'orchestrator.log'), 'utf8');
-    assert.match(log, /started by hand \(bond-app start\)/);
-    assert.match(log, /\[bond-app\] Orchestrator listening/);
+    assert.match(log, /started by hand \(bond-orchestrator start\)/);
+    assert.match(log, /\[bond-orchestrator\] Orchestrator listening/);
     assert.match(log, /Error: team launch failed/);
     assert.strictEqual(printed.length, 2, 'the terminal still shows it');
     fs.rmSync(dir, { recursive: true, force: true });

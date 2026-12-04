@@ -8,7 +8,7 @@ import type { CommandOutput } from './doctor.ts';
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const DEFAULT_WINDOWS_TASK_NAME = 'bond-app';
+export const DEFAULT_WINDOWS_TASK_NAME = 'bond-orchestrator';
 
 export type WindowsServiceRunner = (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
 
@@ -54,11 +54,11 @@ function winQuote(arg: string): string {
 
 /**
  * Build the `/TR` command string for `schtasks /Create` using `node` and the
- * absolute path to `bin/bond-app.js`.
+ * absolute path to `bin/bond-orchestrator.js`.
  */
 export function buildTaskCommand(opts: WindowsServiceOptions = {}): string {
   const nodePath = opts.nodePath ?? process.execPath;
-  const binPath = path.resolve(opts.binPath ?? path.join(repoRoot, 'bin', 'bond-app.js'));
+  const binPath = path.resolve(opts.binPath ?? path.join(repoRoot, 'bin', 'bond-orchestrator.js'));
   const parts = [winQuote(nodePath), winQuote(binPath), 'start', '--as-service'];
   if (opts.port !== undefined) {
     parts.push('--port', String(opts.port));

@@ -28,7 +28,7 @@ const BOND_PIN = readBondVersionFromEnv();
 const PKG_VERSION: string = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const binScript = path.join(repoRoot, 'bin', 'bond-app.js');
+const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
 
 function okCmd(stdout = ''): CommandOutput {
   return { ok: true, stdout, stderr: '' };
@@ -87,7 +87,7 @@ describe('bond-app service (P3)', () => {
     const installRes = await installService({ port: 3456, dataDir, deps });
     assert.strictEqual(installRes.ok, true);
     assert.strictEqual(installRes.manager, 'systemd');
-    const expectedUnitPath = path.join(xdgConfigHome, 'systemd', 'user', 'bond-app.service');
+    const expectedUnitPath = path.join(xdgConfigHome, 'systemd', 'user', 'bond-orchestrator.service');
     assert.strictEqual(installRes.unitPath, expectedUnitPath);
     assert.ok(fs.existsSync(expectedUnitPath));
 
@@ -111,7 +111,7 @@ describe('bond-app service (P3)', () => {
     assert.deepStrictEqual(calls, [
       'systemctl --user show-environment',
       'systemctl --user daemon-reload',
-      'systemctl --user enable --now bond-app.service',
+      'systemctl --user enable --now bond-orchestrator.service',
     ]);
 
     calls.length = 0;
@@ -128,16 +128,16 @@ describe('bond-app service (P3)', () => {
 
     assert.deepStrictEqual(calls, [
       'systemctl --user show-environment',
-      'systemctl --user is-active bond-app.service',
-      'systemctl --user is-enabled bond-app.service',
+      'systemctl --user is-active bond-orchestrator.service',
+      'systemctl --user is-enabled bond-orchestrator.service',
       'systemctl --user show-environment',
-      'systemctl --user stop bond-app.service',
+      'systemctl --user stop bond-orchestrator.service',
       'systemctl --user show-environment',
-      'systemctl --user start bond-app.service',
+      'systemctl --user start bond-orchestrator.service',
       'systemctl --user show-environment',
-      'systemctl --user restart bond-app.service',
+      'systemctl --user restart bond-orchestrator.service',
       'systemctl --user show-environment',
-      'systemctl --user disable --now bond-app.service',
+      'systemctl --user disable --now bond-orchestrator.service',
       'systemctl --user daemon-reload',
     ]);
   });
@@ -154,7 +154,57 @@ describe('bond-app service (P3)', () => {
     assert.strictEqual(res.ok, false);
     assert.strictEqual(res.available, false);
     assert.match(res.detail, /systemd --user is not available/i);
-    assert.strictEqual(fs.existsSync(path.join(xdgConfigHome, 'systemd', 'user', 'bond-app.service')), false);
+    assert.strictEqual(fs.existsSync(path.join(xdgConfigHome, 'systemd', 'user', 'bond-orchestrator.service')), false);
+  });
+
+  it('install and uninstall remove the legacy bond-app service (systemd, launchd, Windows)', async () => {
+    const calls: string[] = [];
+    const runCommand = async (cmd: string, args: string[]) => {
+      calls.push(`${cmd} ${args.join(' ')}`);
+      return okCmd('');
+    };
+    // systemd: the old unit goes before the new one starts; status says it is there.
+    const legacyUnit = path.join(xdgConfigHome, 'systemd', 'user', 'bond-app.service');
+    fs.mkdirSync(path.dirname(legacyUnit), { recursive: true });
+    fs.writeFileSync(legacyUnit, '[Unit]\n');
+    const linux: ServiceDeps = { platform: 'linux', homeDir, xdgConfigHome, nodePath: '/n', binPath: '/b.js', runCommand };
+    assert.strictEqual((await getServiceStatus({ dataDir, deps: linux })).legacy, true);
+    const inst = await installService({ dataDir, deps: linux });
+    assert.strictEqual(inst.ok, true);
+    assert.match(inst.detail, /removed legacy .*bond-app\.service/);
+    assert.strictEqual(fs.existsSync(legacyUnit), false);
+    assert.ok(calls.indexOf('systemctl --user disable --now bond-app.service') < calls.indexOf('systemctl --user enable --now bond-orchestrator.service'));
+    assert.strictEqual((await getServiceStatus({ dataDir, deps: linux })).legacy, undefined);
+
+    // A custom --name has no legacy twin: the old unit is left alone.
+    fs.writeFileSync(legacyUnit, '[Unit]\n');
+    calls.length = 0;
+    await uninstallService({ dataDir, serviceName: 'mine', deps: linux });
+    assert.ok(fs.existsSync(legacyUnit));
+    await uninstallService({ dataDir, deps: linux });
+    assert.strictEqual(fs.existsSync(legacyUnit), false);
+    assert.ok(calls.includes('systemctl --user disable --now bond-app.service'));
+
+    // launchd
+    const legacyPlist = path.join(homeDir, 'Library', 'LaunchAgents', 'dev.bond-app.orchestrator.plist');
+    fs.mkdirSync(path.dirname(legacyPlist), { recursive: true });
+    fs.writeFileSync(legacyPlist, '<plist/>');
+    calls.length = 0;
+    await uninstallService({ dataDir, deps: { platform: 'darwin', homeDir, uid: 502, runCommand } });
+    assert.strictEqual(fs.existsSync(legacyPlist), false);
+    assert.ok(calls.includes(`launchctl bootout gui/502 ${legacyPlist}`));
+
+    // Windows: the old scheduled task is ended and deleted.
+    const winCalls: string[] = [];
+    const winRun = async (cmd: string, args: string[]) => {
+      winCalls.push(`${cmd} ${args.join(' ')}`);
+      if (args[0] === '/Query') return args[2] === 'bond-app' ? okCmd('TaskName: \\bond-app\nStatus: Running\n') : failCmd('ERROR: not found');
+      return okCmd('');
+    };
+    const win = await uninstallService({ dataDir, deps: { platform: 'win32', homeDir, runCommand: winRun } });
+    assert.match(win.detail, /removed legacy task 'bond-app'/);
+    assert.ok(winCalls.includes('schtasks /End /TN bond-app'));
+    assert.ok(winCalls.includes('schtasks /Delete /TN bond-app /F'));
   });
 
   it('macOS launchd: generates exact plist with RunAtLoad/KeepAlive/logs and runs launchctl bootstrap/bootout', async () => {
@@ -183,13 +233,13 @@ describe('bond-app service (P3)', () => {
     const installRes = await installService({ port: 3000, dataDir, deps });
     assert.strictEqual(installRes.ok, true);
     assert.strictEqual(installRes.manager, 'launchd');
-    const plistPath = path.join(homeDir, 'Library', 'LaunchAgents', 'dev.bond-app.orchestrator.plist');
+    const plistPath = path.join(homeDir, 'Library', 'LaunchAgents', 'io.github.bond-labs-hq.orchestrator.plist');
     assert.strictEqual(installRes.unitPath, plistPath);
     assert.ok(fs.existsSync(plistPath));
 
     const content = fs.readFileSync(plistPath, 'utf8');
     const expectedPlist = renderLaunchdPlist({
-      label: 'dev.bond-app.orchestrator',
+      label: 'io.github.bond-labs-hq.orchestrator',
       nodePath: '/opt/homebrew/bin/node',
       binPath: '/opt/bond-app/bin/bond-app.js',
       port: 3000,
@@ -222,8 +272,8 @@ describe('bond-app service (P3)', () => {
     assert.strictEqual(fs.existsSync(plistPath), false);
 
     assert.deepStrictEqual(calls, [
-      'launchctl print gui/502/dev.bond-app.orchestrator',
-      'launchctl kickstart -k gui/502/dev.bond-app.orchestrator',
+      'launchctl print gui/502/io.github.bond-labs-hq.orchestrator',
+      'launchctl kickstart -k gui/502/io.github.bond-labs-hq.orchestrator',
       `launchctl bootout gui/502 ${plistPath}`,
       `launchctl bootout gui/502 ${plistPath}`,
     ]);
@@ -264,7 +314,7 @@ describe('bond-app service (P3)', () => {
     try {
       const unitDir = path.join(xdgConfigHome, 'systemd', 'user');
       fs.mkdirSync(unitDir, { recursive: true });
-      fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\n', 'utf8');
+      fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\n', 'utf8');
       fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(dataDir, 'setup.json'), JSON.stringify({ version: '0.1.6', at: '2026-11-25T00:00:00Z' }));
 
@@ -293,8 +343,8 @@ describe('bond-app service (P3)', () => {
       assert.strictEqual(code, 1);
       assert.strictEqual(bootstrapCalled, false);
       const out = errors.join('\n');
-      assert.match(out, /already in use by the bond-app user service/i);
-      assert.match(out, /bond-app service stop/);
+      assert.match(out, /already in use by the bond-orchestrator user service/i);
+      assert.match(out, /bond-orchestrator service stop/);
     } finally {
       console.error = origErr;
     }
@@ -336,10 +386,10 @@ describe('bond-app service (P3)', () => {
   it('bond-app doctor reports user service installed/active and installed/inactive states', async () => {
     const unitDir = path.join(xdgConfigHome, 'systemd', 'user');
     fs.mkdirSync(unitDir, { recursive: true });
-    fs.writeFileSync(path.join(unitDir, 'bond-app.service'), '[Unit]\n', 'utf8');
+    fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\n', 'utf8');
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dataDir, 'token'), 'a'.repeat(64), { mode: 0o600 });
-    const herdrHome = path.join(homeDir, '.config', 'herdr-app');
+    const herdrHome = path.join(homeDir, '.config', 'bond-app');
     fs.mkdirSync(herdrHome, { recursive: true });
 
     const makeDoctorDeps = (svcActive: boolean): DoctorDeps => ({
@@ -349,13 +399,12 @@ describe('bond-app service (P3)', () => {
       getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
       checkHealth: async () => ({ ok: svcActive }),
       fetchSetupState: async () => null,
-      checkApp: () => ({ installed: true, upToDate: true, missing: [], outdated: [], foreign: [] }),
       serviceDeps: { homeDir, xdgConfigHome },
       runCommand: async (cmd, args) => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -375,17 +424,17 @@ describe('bond-app service (P3)', () => {
     const inactiveCheck = inactiveReport.checks.find((c) => c.id === 'service')!;
     assert.strictEqual(inactiveCheck.status, 'warn');
     assert.match(inactiveCheck.detail, /installed but not active/);
-    assert.strictEqual(inactiveCheck.fix, 'bond-app service start');
+    assert.strictEqual(inactiveCheck.fix, 'bond-orchestrator service start');
   });
 
-  it('bond-app setup installs service by default with --yes, waits for API before opening herdr-app, and skips with --no-service', async () => {
+  it('bond-app setup installs service by default with --yes, waits for API before opening Bond, and skips with --no-service', async () => {
     const order: string[] = [];
     let healthPolls = 0;
 
     const commonDeps: SetupDeps = {
       homeDir,
       dataDir,
-      herdrAppHome: path.join(homeDir, '.config', 'herdr-app'),
+      appHome: path.join(homeDir, '.config', 'bond-app'),
       xdgDataHome: path.join(homeDir, '.local', 'share'),
       platform: 'linux',
       arch: 'x64',
@@ -395,15 +444,6 @@ describe('bond-app service (P3)', () => {
       log: () => {},
       errorLog: () => {},
       fetch: (async () => ({ ok: false, status: 404, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) })) as unknown as FetchLike,
-      installApp: () => ({
-        home: path.join(homeDir, '.config', 'herdr-app'),
-        layout: 'bond',
-        mods: ['bond-board'],
-        themes: ['bond-dark'],
-        launcher: null,
-        checked: [],
-        versions: { herdrApp: '0.1.18', hc: '0.1.22' },
-      }),
       doctorDeps: {
         expectedRecipeHash: () => 'deadbeef01234567',
         getFreeSpaceBytes: () => 20 * 1024 * 1024 * 1024,
@@ -413,11 +453,11 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'bond-app') return okCmd(`bond-app ${PKG_VERSION}`);
-        if (cmd === 'npm' && args[0] === 'ls') return okCmd(JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version: PKG_VERSION } } }));
+        if (cmd === 'npm' && args[0] === 'ls') return okCmd(JSON.stringify({ dependencies: { '@bond-labs-hq/bond-orchestrator': { version: PKG_VERSION } } }));
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
         return failCmd();
       },
@@ -431,8 +471,8 @@ describe('bond-app service (P3)', () => {
           available: true,
           installed: true,
           active: true,
-          unitPath: path.join(xdgConfigHome, 'systemd', 'user', 'bond-app.service'),
-          serviceName: 'bond-app',
+          unitPath: path.join(xdgConfigHome, 'systemd', 'user', 'bond-orchestrator.service'),
+          serviceName: 'bond-orchestrator',
           detail: 'installed and started',
         };
       },
@@ -441,28 +481,28 @@ describe('bond-app service (P3)', () => {
         order.push(`checkHealth#${healthPolls}`);
         return { ok: healthPolls >= 2 };
       },
-      openHerdrApp: async () => {
-        order.push('openHerdrApp');
+      openBondApp: async () => {
+        order.push('openBondApp');
       },
     };
 
     const withService = await runSetup({ yes: true, deps: commonDeps });
     assert.strictEqual(withService.ok, true);
-    assert.deepStrictEqual(order, ['installService', 'checkHealth#1', 'checkHealth#2', 'openHerdrApp']);
+    assert.deepStrictEqual(order, ['installService', 'checkHealth#1', 'checkHealth#2', 'openBondApp']);
     assert.strictEqual(withService.steps.find((s) => s.id === 'service')?.ok, true);
     assert.strictEqual(withService.steps.find((s) => s.id === 'service')?.skipped, undefined);
 
     order.length = 0;
     const withoutService = await runSetup({ yes: true, noService: true, deps: commonDeps });
     assert.strictEqual(withoutService.ok, true);
-    assert.deepStrictEqual(order, ['openHerdrApp']);
+    assert.deepStrictEqual(order, ['openBondApp']);
     assert.strictEqual(withoutService.steps.find((s) => s.id === 'service')?.skipped, true);
   });
 
   it('CLI routes bond-app service --help and subcommands cleanly', async () => {
     const res = spawnSync(process.execPath, [binScript, 'service', '--help'], { encoding: 'utf8' });
     assert.strictEqual(res.status, 0);
-    assert.match(res.stdout, /bond-app service <action>/);
+    assert.match(res.stdout, /bond-orchestrator service <action>/);
 
     const winCode = await runCli(['service', 'status'], {
       serviceDeps: { platform: 'win32', homeDir },
@@ -477,13 +517,13 @@ describe('bond-app service (P3)', () => {
     const pm = await import('node:path');
     const root = fsm.mkdtempSync(pm.join(osm.tmpdir(), 'bond-npmroot-'));
     try {
-      const npx = '/home/u/.npm/_npx/ab12/node_modules/@jmanuelcorral/bond-app/bin/bond-app.js';
+      const npx = '/home/u/.npm/_npx/ab12/node_modules/@bond-labs-hq/bond-orchestrator/bin/bond-orchestrator.js';
       assert.strictEqual(stableBinPath(npx, () => root), npx, 'no global install yet: keep the copy');
-      const global = pm.join(root, '@jmanuelcorral', 'bond-app', 'bin', 'bond-app.js');
+      const global = pm.join(root, '@bond-labs-hq', 'bond-orchestrator', 'bin', 'bond-orchestrator.js');
       fsm.mkdirSync(pm.dirname(global), { recursive: true });
       fsm.writeFileSync(global, '');
       assert.strictEqual(stableBinPath(npx, () => root), global);
-      assert.strictEqual(stableBinPath('/usr/lib/node_modules/@jmanuelcorral/bond-app/bin/bond-app.js', () => { throw new Error('not called'); }), '/usr/lib/node_modules/@jmanuelcorral/bond-app/bin/bond-app.js');
+      assert.strictEqual(stableBinPath('/usr/lib/node_modules/@bond-labs-hq/bond-orchestrator/bin/bond-orchestrator.js', () => { throw new Error('not called'); }), '/usr/lib/node_modules/@bond-labs-hq/bond-orchestrator/bin/bond-orchestrator.js');
     } finally {
       fsm.rmSync(root, { recursive: true, force: true });
     }

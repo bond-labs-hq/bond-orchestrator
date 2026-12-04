@@ -16,8 +16,6 @@ import { HubSession, isBondTeamArgv } from '../../src/core/hub-session.ts';
 import { HcClient } from '../../src/runner/hc-client.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const appDir = path.join(repoRoot, 'app');
-const modsDir = path.join(appDir, 'mods');
 
 function setup() {
   const db = initDatabase(':memory:');
@@ -48,13 +46,6 @@ function setup() {
 }
 
 describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let boardModel: any, agentsModel: any;
-  before(async () => {
-    boardModel = await import(path.join(modsDir, 'bond-board', 'model.js'));
-    agentsModel = await import(path.join(modsDir, 'bond-agents', 'model.js'));
-  });
-
   describe('Criterion 1: teamOpen con motor hc decide reutilización desde hcClient sin docker exec', () => {
     it('decides reuse from hcClient with zero dockerClient.exec calls when engine is hc', async () => {
       const { docker, hcClient } = setup();
@@ -307,86 +298,6 @@ describe('P1 Deuda: equipo hc fiable y criterios 1 a 6', () => {
       assert.notStrictEqual(teamStatus[0].agent?.status, 'idle-waiting', 'Must never be synthetic idle-waiting');
     });
 
-    it('agents panel model and board card model format as "En espera" and never output "idle-waiting"', () => {
-      // 1. Agents model
-      const sections = agentsModel.buildAgentsSections(
-        [{ id: 'run-1', ticket_id: 't-1', state: 'waiting' }],
-        [{ id: 't-1', title: 'Task 1', mode: 'hub' }],
-        'run-1',
-        {
-          'run-1': [
-            {
-              repo: 'orquestador',
-              state: 'bloqueado',
-              agent: { name: 'hub leader', status: 'en espera' },
-            },
-            {
-              repo: 'orquestador-legacy',
-              state: 'bloqueado',
-              agent: { name: 'hub leader', status: 'idle-waiting' },
-            },
-          ],
-        }
-      );
-
-      assert.strictEqual(sections[0].rows[0].agentStatus, 'en espera');
-      assert.strictEqual(sections[0].rows[0].style.label, 'En espera');
-      assert.strictEqual(sections[0].rows[0].style.icon, '⏳');
-
-      // Legacy fallback also formats cleanly as en espera
-      assert.strictEqual(sections[0].rows[1].agentStatus, 'en espera');
-      assert.strictEqual(sections[0].rows[1].style.label, 'En espera');
-
-      // 2. Board card label
-      const label1 = boardModel.agentStateLabel({ state: 'waiting' }, { status: 'en espera' });
-      assert.strictEqual(label1, 'agente: en espera');
-
-      const labelLegacy = boardModel.agentStateLabel({ state: 'waiting' }, { status: 'idle-waiting' });
-      assert.strictEqual(labelLegacy, 'agente: en espera');
-      assert.ok(!labelLegacy.includes('idle-waiting'));
-    });
-  });
-
-  describe('Criterion 5: El campo «Motor de equipo» solo aparece en tickets de modo hub', () => {
-    it('validateNewTicket ignores team_engine when mode is repo', () => {
-      const baseForm = {
-        title: 'Single Repo Ticket',
-        agent: 'pi',
-        base: 'main',
-        budget: '10',
-        timeout: '30',
-      };
-
-      // In repo mode: team_engine is stripped
-      const resRepo = boardModel.validateNewTicket({
-        ...baseForm,
-        mode: 'repo',
-        repo: 'https://github.com/org/single.git',
-        team_engine: 'hc',
-      });
-      assert.strictEqual(resRepo.ok, true);
-      assert.strictEqual(resRepo.body.team_engine, undefined, 'team_engine must not be present on repo mode tickets');
-
-      // In hub mode: team_engine is preserved
-      const resHub = boardModel.validateNewTicket({
-        ...baseForm,
-        mode: 'hub',
-        hub: 'https://github.com/org/hub.git',
-        team_engine: 'herdr',
-      });
-      assert.strictEqual(resHub.ok, true);
-      assert.strictEqual(resHub.body.team_engine, 'herdr', 'team_engine is preserved on hub tickets');
-
-      // In list mode: team_engine is preserved
-      const resList = boardModel.validateNewTicket({
-        ...baseForm,
-        mode: 'list',
-        repos: 'https://github.com/org/r1.git\nhttps://github.com/org/r2.git',
-        team_engine: 'hc',
-      });
-      assert.strictEqual(resList.ok, true);
-      assert.strictEqual(resList.body.team_engine, 'hc', 'team_engine is preserved on list tickets');
-    });
   });
 
   describe('Criterion 6: M-3 de P7 fallback de launchTeam no compite con líder y restoreDefaultAgent no compite', () => {

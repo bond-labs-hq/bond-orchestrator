@@ -5,7 +5,7 @@
 # package con 2FA ('npm stage approve <stage-id>' o la pestaña Staged Packages de
 # npmjs.com); hasta entonces la versión no queda pública. Las attestations de
 # --provenance solo se piden mientras el repo fuente es público: sigstore rechaza
-# repos privados, así que con bond-app privado la publicación va sin ellas.
+# repos privados, así que con bond-orchestrator privado la publicación va sin ellas.
 name: release
 
 on:
@@ -72,15 +72,15 @@ jobs:
           tgz="$(ls dist/*.tgz)"
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --title "bond-app $GITHUB_REF_NAME" $([ -s notes.md ] && echo "--notes-file notes.md")
+              --title "bond-orchestrator $GITHUB_REF_NAME" $([ -s notes.md ] && echo "--notes-file notes.md")
             gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$tgz" --clobber
           else
             if [ -s notes.md ]; then
               gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-                --title "bond-app $GITHUB_REF_NAME" --notes-file notes.md "$tgz"
+                --title "bond-orchestrator $GITHUB_REF_NAME" --notes-file notes.md "$tgz"
             else
               gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-                --title "bond-app $GITHUB_REF_NAME" --generate-notes "$tgz"
+                --title "bond-orchestrator $GITHUB_REF_NAME" --generate-notes "$tgz"
             fi
           fi
       # npm: staged publishing (https://docs.npmjs.com/staged-publishing/). Se deja en el
@@ -90,13 +90,13 @@ jobs:
       # de npmjs.com) y es entonces cuando la version queda publica. Autentificacion en dos
       # rutas: si el secret NPM_TOKEN esta definido, se escribe en ~/.npmrc (ya no hace falta
       # bypass de 2FA); si no, no se escribe ningun token y npm autentifica por OIDC: el
-      # trusted publisher de npmjs (repo jmanuelcorral/bond-app, workflow release.yml) debe
+      # trusted publisher de npmjs (repo bond-labs-hq/bond-orchestrator, workflow release.yml) debe
       # tener permiso para 'npm stage publish'. El token llega por variable de entorno y
       # solo se redirige al .npmrc: nunca se imprime. Con --loglevel verbose el log muestra
       # la ruta de autentificacion usada.
       # El mismo .tgz de la release, al staging de npm. --provenance solo si el repo
       # es publico: sigstore rechaza repos fuente privados ('Unsupported GitHub
-      # Actions source repository visibility: "private"'), asi que mientras bond-app
+      # Actions source repository visibility: "private"'), asi que mientras bond-orchestrator
       # sea privado la publicacion va sin attestations SLSA.
       # El stage-id se extrae de la salida del propio stage publish ('+ nombre@version
       # (staged with id <uuid>)'): los tokens OIDC de corta vida no pueden ejecutar
@@ -110,7 +110,7 @@ jobs:
           set -o pipefail
           # Registry explicito: una config de scope rara (p.ej. el scope apuntando a
           # npm.pkg.github.com) no debe desviar la publicacion.
-          printf '@jmanuelcorral:registry=https://registry.npmjs.org/\n' > "$HOME/.npmrc"
+          printf '@bond-labs-hq:registry=https://registry.npmjs.org/\n' > "$HOME/.npmrc"
           if [ -n "$NPM_TOKEN" ]; then
             echo "autenticacion npm: NPM_TOKEN (stage publish no pide 2FA ni bypass)"
             printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" >> "$HOME/.npmrc"

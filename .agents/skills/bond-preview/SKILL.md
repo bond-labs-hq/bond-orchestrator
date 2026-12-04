@@ -18,7 +18,7 @@ Los contenedores de `bond-app` no publican puertos Docker (`-p`). Para mostrar u
    - El túnel reenvía TCP puro por `docker exec` (soporta HTTP, rutas absolutas y WebSockets/HMR).
    - Para listar túneles activos: `bond-app preview list`.
    - Para cerrar un túnel: `bond-app preview close 5173`.
-3. **Comunica la URL al usuario** (o dile que también puede abrir/gestionar puertos web desde el menú **«⋯» → «Abrir puerto web…»** en `herdr-app`).
+3. **Comunica la URL al usuario** (o dile que también puede abrir/gestionar puertos web desde el menú **«⋯» → «Abrir puerto web…»** en Bond (`bond-app`)).
 
 ## Reglas importantes
 

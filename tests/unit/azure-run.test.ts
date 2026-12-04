@@ -129,15 +129,6 @@ describe('«Login de Azure» on a ticket (issue #4 P2)', () => {
     assert.deepStrictEqual(out.subscriptions.map((s: { isDefault: boolean }) => s.isDefault), [false, true]);
   });
 
-  it('the form sends it only when ticked, with the subscription when one was picked', async () => {
-    const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
-    const form = { title: 't', agent: 'pi', base: 'main', budget: '1', timeout: '0', mode: 'repo', repo: 'https://github.com/o/r.git' };
-    assert.strictEqual(board.validateNewTicket(form).body.azure_login, undefined);
-    assert.strictEqual(board.validateNewTicket({ ...form, azure_login: true }).body.azure_login, true);
-    assert.strictEqual(board.validateNewTicket({ ...form, azure_login: true }).body.azure_subscription, undefined, 'the default of Ajustes');
-    assert.strictEqual(board.validateNewTicket({ ...form, azure_login: true, azure_subscription: SUB_B }).body.azure_subscription, SUB_B);
-    assert.strictEqual(board.validateNewTicket({ ...form, azure_login: false, azure_subscription: SUB_B }).body.azure_subscription, undefined);
-  });
 });
 
 describe('hub teams take the agents the image really carries (not a pi-only default)', () => {
@@ -164,28 +155,6 @@ describe('hub teams take the agents the image really carries (not a pi-only defa
 });
 
 describe('«Login de Azure» in a new ticket: tenant and subscription among those the session sees', () => {
-  it('groups subscriptions by tenant, defaults to the session’s, and a tenant pick narrows the subscriptions', async () => {
-    const board: any = await import(path.join(import.meta.dirname, '..', '..', 'app', 'mods', 'bond-board', 'model.js'));
-    const T1 = 'aaaaaaaa-0000-0000-0000-000000000001';
-    const T2 = 'bbbbbbbb-0000-0000-0000-000000000002';
-    const session = {
-      configured: true,
-      subscription: { id: SUB_B, name: 'Prod' },
-      subscriptions: [
-        { id: SUB_A, name: 'Dev', tenant_id: T1, tenant_name: 'Contoso' },
-        { id: SUB_B, name: 'Prod', tenant_id: T1, tenant_name: 'Contoso' },
-        { id: '33333333-3333-3333-3333-333333333333', name: 'Cliente', tenant_id: T2 },
-      ],
-    };
-    const def = board.azureChoices(session);
-    assert.deepStrictEqual(def.tenants, [{ id: T1, label: 'Contoso' }, { id: T2, label: 'tenant bbbbbbbb' }]);
-    assert.deepStrictEqual([def.tenant, def.subscription, def.subs.length], [T1, SUB_B, 2], 'the session’s default');
-    const other = board.azureChoices(session, T2);
-    assert.deepStrictEqual([other.tenant, other.subscription, other.subs.map((x: any) => x.name)], [T2, '33333333-3333-3333-3333-333333333333', ['Cliente']]);
-    assert.strictEqual(board.azureChoices(session, T1, SUB_A).subscription, SUB_A);
-    assert.strictEqual(board.azureChoices(session, T2, SUB_A).subscription, '33333333-3333-3333-3333-333333333333', 'a subscription of another tenant is not kept');
-    assert.deepStrictEqual(board.azureChoices({ configured: false }), { tenants: [], tenant: null, subs: [], subscription: null });
-  });
 
   it('the session summary carries each subscription’s tenant name (from az’s profile)', async () => {
     const { azureLoginSummary } = await import('../../src/db/settings-repo.ts');
