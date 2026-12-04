@@ -774,7 +774,7 @@ export class HubSession {
       return terminal;
     }
 
-    // P9: HC engine (native panes per agent in herdr-app)
+    // P9: HC engine (native panes per agent in Bond)
     await this.runner([
       'sh', '-c',
       'mkdir -p /home/runner/.pi/agent && ' +

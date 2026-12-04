@@ -47,7 +47,7 @@ describe('bond-app start integration (Docker / orchestrator)', () => {
           ...process.env,
           HOME: tmpDir,
           XDG_DATA_HOME: path.join(tmpDir, 'xdg-data'),
-          HERDR_APP_HOME: path.join(tmpDir, 'herdr-app'),
+          HERDR_APP_HOME: path.join(tmpDir, 'bond-app-home'),
           BOND_APP_DATA_DIR: startDataDir,
         },
         stdio: ['ignore', 'pipe', 'pipe'],

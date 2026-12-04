@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { runCli, queryStatus, openHerdrApp, handleStart, checkHttpHealth, relaunchSelf } from '../../src/cli.ts';
+import { runCli, queryStatus, openBondApp, handleStart, checkHttpHealth, relaunchSelf } from '../../src/cli.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const binScript = path.join(repoRoot, 'bin', 'bond-orchestrator.js');
@@ -34,7 +34,7 @@ describe('bond-app CLI (P8)', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-cli-test-'));
     testHomeDir = path.join(tmpDir, 'user-home');
     testDataHome = path.join(tmpDir, 'xdg-data');
-    testHome = path.join(tmpDir, 'herdr-app-home');
+    testHome = path.join(tmpDir, 'bond-app-home');
     testDataDir = path.join(tmpDir, 'data-dir');
     fs.mkdirSync(testHomeDir, { recursive: true });
     fs.mkdirSync(testDataHome, { recursive: true });
@@ -185,105 +185,73 @@ describe('bond-app CLI (P8)', () => {
       assert.match(res.stdout, /--timeout/);
     });
 
-    it('fails with exit 1 when herdr-app is not on PATH', () => {
+    it('fails with exit 1 when Bond is not installed', () => {
       const res = runBin(['open'], { PATH: '/var/empty' });
       assert.strictEqual(res.status, 1);
-      assert.match(res.stderr, /herdr-app not found on PATH/);
+      assert.match(res.stderr, /Bond \(bond-app\) not found/);
     });
 
-    it('switches layout directly when herdr-app is already running (status returns 0)', async () => {
-      const mockBinDir = path.join(tmpDir, 'mock-bin-running');
-      fs.mkdirSync(mockBinDir, { recursive: true });
-      const mockHerdrApp = path.join(mockBinDir, 'herdr-app');
-      const logFile = path.join(mockBinDir, 'calls.log');
+    /** A fake `bond-app` on PATH: `--version` as Bond (or as `version` says), `status` per `state`. */
+    function mockBondApp(dir: string, body: string, version = 'bond-app 0.1.20'): string {
+      fs.mkdirSync(dir, { recursive: true });
+      const bin = path.join(dir, 'bond-app');
+      fs.writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${version}"; exit 0; fi\n${body}`, { mode: 0o755 });
+      return bin;
+    }
 
-      fs.writeFileSync(
-        mockHerdrApp,
-        `#!/bin/sh
-echo "$@" >> "${logFile}"
-if [ "$1" = "status" ]; then
-  exit 0
-fi
-if [ "$1" = "do" ] && [ "$2" = "layout.switch" ]; then
-  exit 0
-fi
-exit 0
-`,
-        { mode: 0o755 }
-      );
+    it('a bond-app that is not Bond (the old orchestrator package\'s bin) does not count', () => {
+      const mockBinDir = path.join(tmpDir, 'mock-bin-old');
+      mockBondApp(mockBinDir, 'exit 0\n', '0.3.30');
+      const res = runBin(['open'], { PATH: `${mockBinDir}:/usr/bin:/bin` });
+      assert.strictEqual(res.status, 1);
+      assert.match(res.stderr, /Bond \(bond-app\) not found/);
+    });
+
+    it('does nothing more when Bond is already open (status returns 0)', async () => {
+      const mockBinDir = path.join(tmpDir, 'mock-bin-running');
+      const logFile = path.join(mockBinDir, 'calls.log');
+      mockBondApp(mockBinDir, `echo "$@" >> "${logFile}"\nexit 0\n`);
 
       const res = runBin(['open'], { PATH: `${mockBinDir}:${process.env.PATH}` });
       assert.strictEqual(res.status, 0, res.stderr);
-      assert.match(res.stdout, /opened herdr-app with layout bond/);
-
-      const logs = fs.readFileSync(logFile, 'utf8');
-      assert.match(logs, /status/);
-      assert.match(logs, /do layout\.switch --name bond/);
+      assert.match(res.stdout, /Bond is open/);
+      assert.deepStrictEqual(fs.readFileSync(logFile, 'utf8').trim().split('\n'), ['status'], 'no layout switch: bond is its only layout');
     });
 
-    it('launches herdr-app in background and waits if not currently running', async () => {
+    it('launches Bond in background and waits if not currently running', async () => {
       const mockBinDir = path.join(tmpDir, 'mock-bin-cold');
-      fs.mkdirSync(mockBinDir, { recursive: true });
-      const mockHerdrApp = path.join(mockBinDir, 'herdr-app');
       const stateFile = path.join(mockBinDir, 'state.txt');
       const logFile = path.join(mockBinDir, 'calls.log');
-
-      fs.writeFileSync(
-        mockHerdrApp,
-        `#!/bin/sh
-echo "$@" >> "${logFile}"
+      mockBondApp(
+        mockBinDir,
+        `echo "$@" >> "${logFile}"
 if [ "$1" = "status" ]; then
-  if [ -f "${stateFile}" ]; then
-    exit 0
-  else
-    exit 1
-  fi
+  [ -f "${stateFile}" ] && exit 0 || exit 1
 fi
 if [ "$#" -eq 0 ]; then
-  # Spawned to start window
   touch "${stateFile}"
-  exit 0
-fi
-if [ "$1" = "do" ] && [ "$2" = "layout.switch" ]; then
-  exit 0
 fi
 exit 0
-`,
-        { mode: 0o755 }
+`
       );
 
       const res = runBin(['open', '--timeout', '5000'], {
         PATH: `${mockBinDir}:${process.env.PATH}`,
       });
       assert.strictEqual(res.status, 0, res.stderr);
-      assert.match(res.stdout, /opened herdr-app with layout bond/);
-
-      const logs = fs.readFileSync(logFile, 'utf8');
-      assert.match(logs, /status/);
-      assert.match(logs, /do layout\.switch --name bond/);
+      assert.match(res.stdout, /Bond is open/);
+      assert.match(fs.readFileSync(logFile, 'utf8'), /status/);
     });
 
-    it('times out and exits 1 if herdr-app never becomes ready', async () => {
+    it('times out and exits 1 if Bond never becomes ready', async () => {
       const mockBinDir = path.join(tmpDir, 'mock-bin-timeout');
-      fs.mkdirSync(mockBinDir, { recursive: true });
-      const mockHerdrApp = path.join(mockBinDir, 'herdr-app');
-
-      fs.writeFileSync(
-        mockHerdrApp,
-        `#!/bin/sh
-if [ "$1" = "status" ]; then
-  exit 1
-fi
-exit 0
-`,
-        { mode: 0o755 }
-      );
+      mockBondApp(mockBinDir, 'if [ "$1" = "status" ]; then exit 1; fi\nexit 0\n');
 
       const res = runBin(['open', '--timeout', '600'], {
         PATH: `${mockBinDir}:${process.env.PATH}`,
       });
       assert.strictEqual(res.status, 1);
-      assert.match(res.stderr, /Timed out waiting for herdr-app/);
+      assert.match(res.stderr, /Timed out waiting for the Bond window/);
     });
   });
 

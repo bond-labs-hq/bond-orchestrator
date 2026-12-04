@@ -108,7 +108,7 @@ describe('bond-app diagnose', () => {
     const secrets = knownSecrets(dataDir);
     assert.ok(secrets.includes(apiToken) && secrets.includes(pat) && secrets.includes(refresh), 'reads the token file and the credentials');
     const doctorJson = JSON.stringify({ platform: 'macos', checks: [{ status: 'fail', name: 'Docker', detail: 'docker not found', fix: 'start OrbStack' }, { status: 'ok', name: 'Node.js', detail: '22' }] });
-    const d = await collectDiagnosis({ dataDir, herdrAppHome: home, doctorJson, version: '0.3.1', service: { status: '{"active":false}', unitPath: null } });
+    const d = await collectDiagnosis({ dataDir, appHome: home, doctorJson, version: '0.3.1', service: { status: '{"active":false}', unitPath: null } });
     const files = unzip(d.zip);
     assert.ok(['info.txt', 'doctor.json', 'orchestrator.log', 'runs.json', 'service/status.txt'].every((f) => f in files), Object.keys(files).join(','));
     const all = Object.values(files).join('\n') + d.summary;

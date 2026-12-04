@@ -193,7 +193,8 @@ export function runsSummary(dataDir: string): string {
 
 export interface DiagnoseOptions {
   dataDir: string;
-  herdrAppHome: string;
+  /** Bond's home (~/.config/bond-app or $HERDR_APP_HOME). */
+  appHome: string;
   /** doctor's report as JSON (the caller runs it: it needs the same options as doctor). */
   doctorJson: string;
   /** The service's status and its unit/plist path. */
@@ -275,7 +276,7 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
     `node ${process.version}`,
     `bond ${await cmd('bond', ['--version'])}`,
     `hc ${await cmd('hc', ['--version'])}`,
-    `herdr-app ${await cmd('herdr-app', ['--version'])}`,
+    `Bond: ${await cmd('bond-app', ['--version'])}`,
     `tmux ${await cmd('tmux', ['-V'])}`,
     '',
     '## docker version',
@@ -294,7 +295,8 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
   add('doctor.json', o.doctorJson);
   add('orchestrator.log', tailFile(path.join(o.dataDir, 'orchestrator.log')));
   add('app.log', tailFile(path.join(o.dataDir, 'app.log')));
-  for (const f of ['/tmp/herdr-app.log', path.join(o.herdrAppHome, 'herdr-app.log')]) add(`herdr-app/${path.basename(f)}`, tailFile(f, 512 * 1024));
+  // Bond writes no log of its own: these are where a person may have redirected its output.
+  for (const f of ['/tmp/bond-app.log', path.join(o.appHome, 'bond-app.log')]) add(`bond-app/${path.basename(f)}`, tailFile(f, 512 * 1024));
   if (o.service) {
     add('service/status.txt', o.service.status);
     if (o.service.unitPath) add(`service/${path.basename(o.service.unitPath)}`, tailFile(o.service.unitPath, 64 * 1024));
@@ -304,8 +306,8 @@ export async function collectDiagnosis(o: DiagnoseOptions): Promise<Diagnosis> {
   try {
     for (const f of fs.readdirSync(o.dataDir).filter((n) => /^login-[a-z]+\.log$/.test(n))) add(`logins/${f}`, tailFile(path.join(o.dataDir, f), 256 * 1024));
   } catch {}
-  const installed = path.join(o.herdrAppHome, 'installed.json');
-  add('herdr-app/installed.json', tailFile(installed, 64 * 1024));
+  const installed = path.join(o.appHome, 'installed.json');
+  add('bond-app/installed.json', tailFile(installed, 64 * 1024));
 
   let failing: string[] = [];
   try {

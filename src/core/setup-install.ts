@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config.ts';
-import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
+import { MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
 import { removeLegacyApp, removeLegacyLauncher, type LegacyRemoval } from './legacy-ui.ts';
 import {
   normalizePlatform,
@@ -29,8 +29,9 @@ import {
 } from './service.ts';
 import {
   defaultDataDir,
-  defaultHerdrAppHome,
-  defaultHerdrAppInstallDir,
+  appExecutableIn,
+  defaultAppHome,
+  defaultAppInstallDir,
   defaultLauncherDataHome,
   defaultLocalBinDir,
   legacyHerdrAppHome,
@@ -40,7 +41,9 @@ import { restrictPath } from './permissions.ts';
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const HERDR_APP_MANIFEST_URL = 'https://releases.herdr.dev/app/latest.json';
+/** Bond's release manifest (herdr's latest.json format: version + targets{key: {url, sha256}}). */
+export const BOND_APP_MANIFEST_URL = 'https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json';
+/** herdr-core (`hc`) is still upstream's. */
 export const HERDR_CORE_MANIFEST_URL = 'https://releases.herdr.dev/core/latest.json';
 export const NPM_PUBLIC_REGISTRY_ARG = '--@jmanuelcorral:registry=https://registry.npmjs.org/';
 /** This CLI on npm, and the name it had up to 0.3.30 (its `bond-app` bin now clashes with Bond's). */
@@ -71,7 +74,8 @@ export type FetchLike = (url: string) => Promise<FetchResponseLike>;
 export interface SetupRecord {
   version: string;
   at: string;
-  herdr_app: string | null;
+  /** Bond's version (`bond-app --version`). */
+  bond_app: string | null;
   hc: string | null;
   bond: string | null;
   platform: DoctorPlatform;
@@ -96,10 +100,11 @@ export interface SetupDeps {
   bondOrigin?: (runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>, platform: NodeJS.Platform) => Promise<BondOrigin>;
   homeDir?: string;
   dataDir?: string;
-  herdrAppHome?: string;
+  /** Bond's home (default ~/.config/bond-app or $HERDR_APP_HOME). */
+  appHome?: string;
   xdgDataHome?: string;
   localBinDir?: string;
-  herdrAppInstallDir?: string;
+  appInstallDir?: string;
   platform?: NodeJS.Platform;
   arch?: string;
   nodeVersion?: string;
@@ -108,7 +113,7 @@ export interface SetupDeps {
   prompt?: (question: string) => Promise<string>;
   log?: (line: string) => void;
   errorLog?: (line: string) => void;
-  openHerdrApp?: (opts: { home?: string | null; herdrAppBin?: string | null }) => Promise<void>;
+  openBondApp?: (opts: { home?: string | null; bondAppBin?: string | null }) => Promise<void>;
   /** The herdr-app home older versions installed into (default ~/.config/herdr-app). */
   legacyHerdrAppHome?: string;
   removeLegacyApp?: (home: string) => LegacyRemoval;
@@ -403,17 +408,23 @@ function replaceSymlinkOrCopy(target: string, linkPath: string, isWindows: boole
   }
 }
 
-async function installHerdrAppFromManifest(params: {
+/**
+ * Install Bond from its release manifest, as Bond's own installers do: Linux into
+ * ~/.local/share/bond-app (archive folder `bond-app/`) linked from ~/.local/bin/bond-app;
+ * macOS `Bond.app` into ~/Applications, linked from ~/.local/bin/bond-app; Windows into
+ * %LOCALAPPDATA%\Programs\bond-app, which goes on the user PATH.
+ */
+async function installBondAppFromManifest(params: {
   fetchFn: FetchLike;
   runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>;
   platform: NodeJS.Platform;
   arch: string;
-  herdrAppInstallDir: string;
+  appInstallDir: string;
   localBinDir: string;
   installedVersion: string | null;
   dryRun: boolean;
 }): Promise<{ ok: boolean; version: string | null; installed: boolean; detail: string; binPath?: string }> {
-  const { fetchFn, runCommand, platform, arch, herdrAppInstallDir, localBinDir, installedVersion, dryRun } = params;
+  const { fetchFn, runCommand, platform, arch, appInstallDir, localBinDir, installedVersion, dryRun } = params;
   const targetKey = resolveTargetKey(platform, arch);
   if (!targetKey) {
     return { ok: false, version: installedVersion, installed: false, detail: `unsupported platform ${platform}/${arch}` };
@@ -421,7 +432,7 @@ async function installHerdrAppFromManifest(params: {
 
   let manifest: ReleaseManifest;
   try {
-    manifest = await fetchManifest(fetchFn, HERDR_APP_MANIFEST_URL);
+    manifest = await fetchManifest(fetchFn, BOND_APP_MANIFEST_URL);
   } catch (err: unknown) {
     return {
       ok: false,
@@ -435,13 +446,13 @@ async function installHerdrAppFromManifest(params: {
   if (!target || typeof target.url !== 'string' || typeof target.sha256 !== 'string') {
     const hint =
       platform === 'darwin' && arch === 'x64'
-        ? ' (macOS Intel is not published yet; Apple Silicon only)'
+        ? ' (macOS Intel is not published; Apple Silicon only)'
         : '';
     return {
       ok: false,
       version: installedVersion,
       installed: false,
-      detail: `no herdr-app release target for '${targetKey}'${hint}`,
+      detail: `no Bond release target for '${targetKey}'${hint}`,
     };
   }
 
@@ -459,7 +470,7 @@ async function installHerdrAppFromManifest(params: {
       ok: true,
       version: manifest.version,
       installed: false,
-      detail: `would download herdr-app ${manifest.version} (${targetKey}) and verify sha256`,
+      detail: `would download Bond ${manifest.version} (${targetKey}) and verify sha256`,
     };
   }
 
@@ -473,43 +484,51 @@ async function installHerdrAppFromManifest(params: {
     };
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-app-herdr-app-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-orchestrator-bond-app-'));
   try {
     const ext = target.url.endsWith('.zip') ? '.zip' : '.tar.gz';
-    const archivePath = path.join(tmpRoot, `herdr-app${ext}`);
+    const archivePath = path.join(tmpRoot, `bond-app${ext}`);
     const extractDir = path.join(tmpRoot, 'extract');
     fs.writeFileSync(archivePath, dl.buffer);
     await extractArchive(archivePath, extractDir, platform, runCommand);
 
-    const exeName = platform === 'win32' ? 'herdr-app.exe' : 'herdr-app';
-    const nestedDir = path.join(extractDir, 'herdr-app');
-    const nestedBin = path.join(nestedDir, exeName);
-    const flatBin = path.join(extractDir, exeName);
-    const srcDir = fs.existsSync(nestedBin) ? nestedDir : fs.existsSync(flatBin) ? extractDir : null;
-    if (!srcDir) {
+    // The archive's top folder: `Bond.app` on macOS, `bond-app/` elsewhere.
+    const srcDir = path.join(extractDir, platform === 'darwin' ? 'Bond.app' : 'bond-app');
+    const srcExe = appExecutableIn(srcDir, platform);
+    if (!fs.existsSync(srcExe)) {
       return {
         ok: false,
         version: installedVersion,
         installed: false,
-        detail: `archive did not contain '${exeName}'`,
+        detail: `archive did not contain '${path.relative(extractDir, srcExe)}'`,
       };
     }
 
-    const installDir = herdrAppInstallDir;
-    const stageDir = path.join(path.dirname(installDir), `.herdr-app.tmp-${process.pid}`);
+    const installDir = appInstallDir;
+    const stageDir = path.join(path.dirname(installDir), `.bond-app.tmp-${process.pid}`);
     fs.rmSync(stageDir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(installDir), { recursive: true });
     copyDirRecursive(srcDir, stageDir);
-    const stagedBin = path.join(stageDir, exeName);
     if (platform !== 'win32') {
-      fs.chmodSync(stagedBin, 0o755);
+      fs.chmodSync(appExecutableIn(stageDir, platform), 0o755);
     }
     fs.rmSync(installDir, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(installDir), { recursive: true });
     fs.renameSync(stageDir, installDir);
 
-    const installedBin = path.join(installDir, exeName);
-    const linkPath = path.join(localBinDir, exeName);
-    replaceSymlinkOrCopy(installedBin, linkPath, platform === 'win32');
+    const installedBin = appExecutableIn(installDir, platform);
+    if (platform === 'win32') {
+      // The folder holds the exe and what it needs: it goes on the PATH as it is.
+      const onPath = await addDirToWindowsUserPath(installDir, runCommand);
+      return {
+        ok: true,
+        version: manifest.version,
+        installed: true,
+        detail: `installed ${manifest.version} to ${installDir}${onPath ? ' (added to user PATH)' : ''}`,
+        binPath: installedBin,
+      };
+    }
+    const linkPath = path.join(localBinDir, 'bond-app');
+    replaceSymlinkOrCopy(installedBin, linkPath, false);
 
     return {
       ok: true,
@@ -521,6 +540,24 @@ async function installHerdrAppFromManifest(params: {
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+}
+
+/** Bond's version and executable: `bond-app` on the PATH, else in ~/.local/bin or its install dir. */
+async function detectBondApp(
+  localBinDir: string,
+  appInstallDir: string,
+  platform: NodeJS.Platform,
+  runCommand: (cmd: string, args: string[], timeoutMs?: number) => Promise<CommandOutput>
+): Promise<{ version: string | null; binPath: string | null }> {
+  const candidates = ['bond-app', path.join(localBinDir, 'bond-app'), appExecutableIn(appInstallDir, platform)];
+  for (const bin of candidates) {
+    if (bin !== 'bond-app' && !fs.existsSync(bin)) continue;
+    const res = await runCommand(bin, ['--version'], 10_000);
+    // Only Bond counts: the old orchestrator's own `bond-app` answers a bare version.
+    const version = res.ok ? bondAppVersion(res.stdout) : null;
+    if (version) return { version, binPath: bin };
+  }
+  return { version: null, binPath: null };
 }
 
 async function installHcFromManifest(params: {
@@ -652,7 +689,7 @@ function sameSetupRecord(a: SetupRecord | null, b: SetupRecord): boolean {
   if (!a) return false;
   return (
     a.version === b.version &&
-    a.herdr_app === b.herdr_app &&
+    a.bond_app === b.bond_app &&
     a.hc === b.hc &&
     a.bond === b.bond &&
     a.platform === b.platform
@@ -669,10 +706,10 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const homeDir = deps.homeDir ?? os.homedir();
   const pathCtx = { platform, homeDir };
   const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
-  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const appHome = options.home ?? deps.appHome ?? defaultAppHome(pathCtx);
   const xdgDataHome = deps.xdgDataHome ?? defaultLauncherDataHome(pathCtx);
   const localBinDir = deps.localBinDir ?? defaultLocalBinDir(pathCtx);
-  const herdrAppInstallDir = deps.herdrAppInstallDir ?? defaultHerdrAppInstallDir(pathCtx);
+  const appInstallDir = deps.appInstallDir ?? defaultAppInstallDir(pathCtx);
   const pathEnv = deps.pathEnv ?? process.env.PATH ?? '';
   const isTTY = deps.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const promptFn = deps.prompt ?? defaultPrompt;
@@ -697,7 +734,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     port,
     host,
     dataDir,
-    home: herdrAppHome,
+    home: appHome,
     runnerImage: options.runnerImage,
     deps: {
       ...deps.doctorDeps,
@@ -726,37 +763,41 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   logStep(dockerCheck.status === 'warn' ? '!' : '✓', dockerCheck.name, dockerCheck.detail, dockerCheck.fix);
   steps.push({ id: 'docker', ok: true, detail: dockerCheck.detail });
 
-  // Step 2: herdr-app & hc (only install/update if missing or below minimum; verify sha256 before extract)
-  const detectedHerdrApp = await detectBinaryVersion('herdr-app', localBinDir, platform, runCommand);
-  let herdrAppVersion = detectedHerdrApp.version;
-  let herdrAppBinPath = detectedHerdrApp.binPath;
-  const herdrAppNeedsInstall =
-    !herdrAppVersion || compareVersions(herdrAppVersion, MIN_HERDR_APP_VERSION) < 0;
+  // Older versions installed the layout, mods and themes into herdr-app, and maybe a «bond»
+  // launcher; Bond ships its own. Remove those copies (only what they marked as theirs), before
+  // Bond's install replaces ~/.local/share/bond-app, where the old launcher kept its manifest.
+  legacyCleanup(deps.legacyHerdrAppHome ?? legacyHerdrAppHome(pathCtx), xdgDataHome, platform, dryRun, deps, logStep, steps);
 
-  if (!herdrAppNeedsInstall) {
-    const detail = `${herdrAppVersion} (>= ${MIN_HERDR_APP_VERSION})`;
-    logStep('✓', 'herdr-app', detail);
-    steps.push({ id: 'herdr-app', ok: true, skipped: true, detail });
+  // Step 2: Bond & hc (only install/update if missing or below minimum; verify sha256 before extract)
+  const detectedApp = await detectBondApp(localBinDir, appInstallDir, platform, runCommand);
+  let appVersion = detectedApp.version;
+  let appBinPath = detectedApp.binPath;
+  const appNeedsInstall = !appVersion || compareVersions(appVersion, MIN_BOND_APP_VERSION) < 0;
+
+  if (!appNeedsInstall) {
+    const detail = `${appVersion} (>= ${MIN_BOND_APP_VERSION})`;
+    logStep('✓', 'Bond (bond-app)', detail);
+    steps.push({ id: 'bond-app', ok: true, skipped: true, detail });
   } else {
-    const res = await installHerdrAppFromManifest({
+    const res = await installBondAppFromManifest({
       fetchFn,
       runCommand,
       platform,
       arch,
-      herdrAppInstallDir,
+      appInstallDir,
       localBinDir,
-      installedVersion: herdrAppVersion,
+      installedVersion: appVersion,
       dryRun,
     });
     if (!res.ok) {
-      logStep('✗', 'herdr-app', res.detail);
-      steps.push({ id: 'herdr-app', ok: false, detail: res.detail });
+      logStep('✗', 'Bond (bond-app)', res.detail, `Install Bond >= ${MIN_BOND_APP_VERSION} from https://github.com/bond-labs-hq/bond-app/releases/latest`);
+      steps.push({ id: 'bond-app', ok: false, detail: res.detail });
       return { ok: false, dryRun, steps, record: null };
     }
-    herdrAppVersion = res.version;
-    if (res.binPath) herdrAppBinPath = res.binPath;
-    logStep('✓', 'herdr-app', res.detail);
-    steps.push({ id: 'herdr-app', ok: true, detail: res.detail });
+    appVersion = res.version;
+    if (res.binPath) appBinPath = res.binPath;
+    logStep('✓', 'Bond (bond-app)', res.detail);
+    steps.push({ id: 'bond-app', ok: true, detail: res.detail });
   }
 
   const detectedHc = await detectBinaryVersion('hc', localBinDir, platform, runCommand);
@@ -881,9 +922,6 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   }
   await removeLegacyOrchestrator(runCommand, dryRun, logStep, steps);
 
-  // Step 4: older versions installed the layout, mods and themes into herdr-app; Bond ships
-  // them now. Remove those copies (only what they marked as theirs).
-  legacyCleanup(deps.legacyHerdrAppHome ?? legacyHerdrAppHome(pathCtx), xdgDataHome, platform, dryRun, deps, logStep, steps);
 
   // Step 5: Data dir (~/.bond-app, 0700 / user-only ACL) and API token (0600 / user-only ACL)
   const permNote = normPlatform === 'windows' ? 'user-only ACL' : '0700/0600';
@@ -912,7 +950,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     const detail =
       imageCheck.status === 'ok'
         ? imageCheck.detail
-        : `${imageCheck.detail} — build it in the herdr-app wizard`;
+        : `${imageCheck.detail} — build it in Bond's wizard (Ajustes → Imagen)`;
     logStep(icon, 'Runner image', detail);
     steps.push({ id: 'runner-image', ok: true, detail });
   }
@@ -986,33 +1024,22 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     }
   }
 
-  // Step 7: Open herdr-app with the bond layout (without touching the window further)
+  // Step 7: Open Bond (it starts on the bond layout; the window is not touched further)
   if (dryRun) {
-    const detail = `would open herdr-app with layout 'bond'`;
-    logStep('✓', 'Open herdr-app', detail);
-    steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail });
-  } else if (deps.openHerdrApp) {
-    try {
-      await deps.openHerdrApp({ home: herdrAppHome, herdrAppBin: herdrAppBinPath });
-      const detail = 'opened with layout bond';
-      logStep('✓', 'Open herdr-app', detail);
-      steps.push({ id: 'open-herdr-app', ok: true, detail });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logStep('!', 'Open herdr-app', `${msg} (run 'bond-orchestrator open' later)`);
-      steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
-    }
+    const detail = 'would open Bond';
+    logStep('✓', 'Open Bond', detail);
+    steps.push({ id: 'open-bond-app', ok: true, skipped: true, detail });
   } else {
-    const { openHerdrApp } = await import('../cli.ts');
+    const open = deps.openBondApp ?? (await import('../cli.ts')).openBondApp;
     try {
-      await openHerdrApp({ home: herdrAppHome, herdrAppBin: herdrAppBinPath });
-      const detail = 'opened with layout bond';
-      logStep('✓', 'Open herdr-app', detail);
-      steps.push({ id: 'open-herdr-app', ok: true, detail });
+      await open({ home: appHome, bondAppBin: appBinPath });
+      const detail = 'opened';
+      logStep('✓', 'Open Bond', detail);
+      steps.push({ id: 'open-bond-app', ok: true, detail });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      logStep('!', 'Open herdr-app', `${msg} (run 'bond-orchestrator open' later)`);
-      steps.push({ id: 'open-herdr-app', ok: true, skipped: true, detail: msg });
+      logStep('!', 'Open Bond', `${msg} (run 'bond-orchestrator open' later)`);
+      steps.push({ id: 'open-bond-app', ok: true, skipped: true, detail: msg });
     }
   }
 
@@ -1020,7 +1047,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   const record: SetupRecord = {
     version: bondAppVersion,
     at: nowFn().toISOString(),
-    herdr_app: herdrAppVersion,
+    bond_app: appVersion,
     hc: hcVersion,
     bond: bondVersion,
     platform: normPlatform,
@@ -1120,7 +1147,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
   const homeDir = deps.homeDir ?? os.homedir();
   const pathCtx = { platform, homeDir };
   const dataDir = options.dataDir ?? deps.dataDir ?? defaultDataDir(pathCtx);
-  const herdrAppHome = options.home ?? deps.herdrAppHome ?? defaultHerdrAppHome(pathCtx);
+  const appHome = options.home ?? deps.appHome ?? defaultAppHome(pathCtx);
   const log = deps.log ?? console.log;
   const restartSvcFn = deps.restartService ?? restartService;
   const dryRun = Boolean(options.dryRun);
@@ -1232,7 +1259,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     port,
     host,
     dataDir,
-    home: herdrAppHome,
+    home: appHome,
     runnerImage: options.runnerImage,
     deps: {
       ...deps.doctorDeps,
@@ -1380,7 +1407,7 @@ export async function runUninstall(options: UninstallOptions = {}): Promise<Unin
     }
   }
 
-  log('  Note: herdr-app, hc and bond were not uninstalled (they may be used by other projects).');
+  log('  Note: Bond, hc and bond were not uninstalled (they may be used by other projects).');
   return { ok: allOk, dryRun, purged, steps };
 }
 

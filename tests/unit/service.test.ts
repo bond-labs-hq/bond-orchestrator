@@ -389,7 +389,7 @@ describe('bond-app service (P3)', () => {
     fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'), '[Unit]\n', 'utf8');
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dataDir, 'token'), 'a'.repeat(64), { mode: 0o600 });
-    const herdrHome = path.join(homeDir, '.config', 'herdr-app');
+    const herdrHome = path.join(homeDir, '.config', 'bond-app');
     fs.mkdirSync(herdrHome, { recursive: true });
 
     const makeDoctorDeps = (svcActive: boolean): DoctorDeps => ({
@@ -404,7 +404,7 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -427,14 +427,14 @@ describe('bond-app service (P3)', () => {
     assert.strictEqual(inactiveCheck.fix, 'bond-orchestrator service start');
   });
 
-  it('bond-app setup installs service by default with --yes, waits for API before opening herdr-app, and skips with --no-service', async () => {
+  it('bond-app setup installs service by default with --yes, waits for API before opening Bond, and skips with --no-service', async () => {
     const order: string[] = [];
     let healthPolls = 0;
 
     const commonDeps: SetupDeps = {
       homeDir,
       dataDir,
-      herdrAppHome: path.join(homeDir, '.config', 'herdr-app'),
+      appHome: path.join(homeDir, '.config', 'bond-app'),
       xdgDataHome: path.join(homeDir, '.local', 'share'),
       platform: 'linux',
       arch: 'x64',
@@ -453,7 +453,7 @@ describe('bond-app service (P3)', () => {
         if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
         if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
         if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-        if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+        if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
         if (cmd === 'hc') return okCmd('hc 0.1.22');
         if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
         if (cmd === 'bond-app') return okCmd(`bond-app ${PKG_VERSION}`);
@@ -481,21 +481,21 @@ describe('bond-app service (P3)', () => {
         order.push(`checkHealth#${healthPolls}`);
         return { ok: healthPolls >= 2 };
       },
-      openHerdrApp: async () => {
-        order.push('openHerdrApp');
+      openBondApp: async () => {
+        order.push('openBondApp');
       },
     };
 
     const withService = await runSetup({ yes: true, deps: commonDeps });
     assert.strictEqual(withService.ok, true);
-    assert.deepStrictEqual(order, ['installService', 'checkHealth#1', 'checkHealth#2', 'openHerdrApp']);
+    assert.deepStrictEqual(order, ['installService', 'checkHealth#1', 'checkHealth#2', 'openBondApp']);
     assert.strictEqual(withService.steps.find((s) => s.id === 'service')?.ok, true);
     assert.strictEqual(withService.steps.find((s) => s.id === 'service')?.skipped, undefined);
 
     order.length = 0;
     const withoutService = await runSetup({ yes: true, noService: true, deps: commonDeps });
     assert.strictEqual(withoutService.ok, true);
-    assert.deepStrictEqual(order, ['openHerdrApp']);
+    assert.deepStrictEqual(order, ['openBondApp']);
     assert.strictEqual(withoutService.steps.find((s) => s.id === 'service')?.skipped, true);
   });
 

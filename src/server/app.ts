@@ -84,7 +84,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
     }
 
     // No CORS for any origin (P2 review H1). P3 (D19): the web board is gone; the
-    // frontend is herdr-app, whose mods call this API with the D13 token from its file.
+    // frontend is Bond (bond-app), whose mods call this API with the D13 token from its file.
 
     const host = req.headers.host || '127.0.0.1';
     const parsedUrl = new URL(req.url || '/', `http://${host}`);

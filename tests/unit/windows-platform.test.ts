@@ -7,8 +7,9 @@ import path from 'node:path';
 
 import {
   defaultDataDir,
-  defaultHerdrAppHome,
-  defaultHerdrAppInstallDir,
+  defaultAppHome,
+  defaultAppInstallDir,
+  legacyHerdrAppHome,
   defaultLauncherDataHome,
   defaultLocalBinDir,
   windowsStartMenuShortcutPath,
@@ -21,7 +22,7 @@ import {
 } from '../../src/core/permissions.ts';
 import { runDoctor, type CommandOutput, type DoctorDeps } from '../../src/core/doctor.ts';
 import {
-  HERDR_APP_MANIFEST_URL,
+  BOND_APP_MANIFEST_URL,
   HERDR_CORE_MANIFEST_URL,
   runSetup,
 } from '../../src/core/setup-install.ts';
@@ -88,16 +89,22 @@ describe('P5 Windows platform support', () => {
       );
 
       assert.strictEqual(
-        defaultHerdrAppHome({ platform: 'win32', homeDir: home, env: { APPDATA: appData } }),
-        path.join(home, '.config', 'herdr-app')
+        defaultAppHome({ platform: 'win32', homeDir: home, env: { APPDATA: appData } }),
+        path.join(home, '.config', 'bond-app')
       );
       assert.strictEqual(
-        defaultHerdrAppHome({ platform: 'win32', homeDir: home, env: { APPDATA: appData, HERDR_APP_HOME: path.join(tmpDir, 'custom-herdr') } }),
-        path.join(tmpDir, 'custom-herdr')
+        defaultAppHome({ platform: 'win32', homeDir: home, env: { APPDATA: appData, HERDR_APP_HOME: path.join(tmpDir, 'custom-home') } }),
+        path.join(tmpDir, 'custom-home'),
+        'Bond keeps upstream\'s HERDR_APP_HOME'
       );
       assert.strictEqual(
-        defaultHerdrAppHome({ platform: 'linux', homeDir: home, env: {} }),
-        path.join(home, '.config', 'herdr-app')
+        defaultAppHome({ platform: 'linux', homeDir: home, env: {} }),
+        path.join(home, '.config', 'bond-app')
+      );
+      assert.strictEqual(
+        legacyHerdrAppHome({ platform: 'linux', homeDir: home, env: { HERDR_APP_HOME: path.join(tmpDir, 'custom-home') } }),
+        path.join(home, '.config', 'herdr-app'),
+        'the old integration lived in herdr-app\'s default home'
       );
 
       assert.strictEqual(
@@ -105,9 +112,12 @@ describe('P5 Windows platform support', () => {
         path.join(localAppData, 'Programs', 'bond')
       );
       assert.strictEqual(
-        defaultHerdrAppInstallDir({ platform: 'win32', homeDir: home, env: { LOCALAPPDATA: localAppData } }),
-        path.join(localAppData, 'Programs', 'bond', 'herdr-app')
+        defaultAppInstallDir({ platform: 'win32', homeDir: home, env: { LOCALAPPDATA: localAppData } }),
+        path.join(localAppData, 'Programs', 'bond-app')
       );
+      assert.strictEqual(defaultAppInstallDir({ platform: 'darwin', homeDir: home, env: {} }), path.join(home, 'Applications', 'Bond.app'));
+      assert.strictEqual(defaultAppInstallDir({ platform: 'linux', homeDir: home, env: {} }), path.join(home, '.local', 'share', 'bond-app'));
+      assert.strictEqual(defaultAppInstallDir({ platform: 'linux', homeDir: home, env: { XDG_DATA_HOME: '/xdg' } }), path.join('/xdg', 'bond-app'));
       assert.strictEqual(
         defaultLauncherDataHome({ platform: 'win32', homeDir: home, env: { APPDATA: appData } }),
         appData
@@ -219,7 +229,7 @@ describe('P5 Windows platform support', () => {
             if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
             if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
             if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-            if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+            if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
             if (cmd === 'hc') return okCmd('hc 0.1.22');
             if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
             if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -249,7 +259,7 @@ describe('P5 Windows platform support', () => {
             if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
             if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
             if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-            if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+            if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
             if (cmd === 'hc') return okCmd('hc 0.1.22');
             if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
             if (cmd === 'gh') return okCmd('gh version 2.60.0');
@@ -291,13 +301,13 @@ describe('P5 Windows platform support', () => {
   });
 
   describe('setup-install.ts on Windows', () => {
-    it('extracts .zip archives via Expand-Archive, copies .exe without symlinks, and applies icacls', async () => {
+    it('extracts archives, installs Bond in Programs\\bond-app on the user PATH, copies hc.exe without symlinks, and applies icacls', async () => {
       const winHome = path.join(tmpDir, 'Users', 'jose');
       const dataDir = path.join(winHome, '.bond-app');
-      const herdrHome = path.join(winHome, '.config', 'herdr-app');
+      const appHome = path.join(winHome, '.config', 'bond-app');
       const appData = path.join(winHome, 'AppData', 'Roaming');
       const localBinDir = path.join(winHome, 'AppData', 'Local', 'Programs', 'bond');
-      const herdrInstallDir = path.join(localBinDir, 'herdr-app');
+      const appInstallDir = path.join(winHome, 'AppData', 'Local', 'Programs', 'bond-app');
       fs.mkdirSync(winHome, { recursive: true });
 
       const appZipBuf = Buffer.from('FAKE_APP_ZIP');
@@ -312,16 +322,16 @@ describe('P5 Windows platform support', () => {
           arch: 'x64',
           homeDir: winHome,
           dataDir,
-          herdrAppHome: herdrHome,
+          appHome,
           xdgDataHome: appData,
           localBinDir,
-          herdrAppInstallDir: herdrInstallDir,
+          appInstallDir,
           nodeVersion: '22.15.0',
           pathEnv: localBinDir,
           isTTY: false,
           log: () => {},
           errorLog: () => {},
-          openHerdrApp: async () => {},
+          openBondApp: async () => {},
           now: () => new Date('2026-11-25T16:00:00.000Z'),
           doctorDeps: {
             expectedRecipeHash: () => 'deadbeef01234567',
@@ -330,15 +340,15 @@ describe('P5 Windows platform support', () => {
             fetchSetupState: async () => null,
           },
           fetch: async (url) => {
-            if (url === HERDR_APP_MANIFEST_URL) {
+            if (url === BOND_APP_MANIFEST_URL) {
               return {
                 ok: true,
                 status: 200,
                 json: async () => ({
-                  version: '0.1.18',
+                  version: '0.1.20',
                   targets: {
                     'windows-x86_64': {
-                      url: 'https://releases.herdr.dev/app/0.1.18/herdr-app-windows-x86_64.zip',
+                      url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.20/bond-app-windows-x86_64.zip',
                       sha256: sha256Hex(appZipBuf),
                     },
                   },
@@ -362,7 +372,7 @@ describe('P5 Windows platform support', () => {
                 arrayBuffer: async () => hcZipBuf.buffer.slice(hcZipBuf.byteOffset, hcZipBuf.byteOffset + hcZipBuf.byteLength),
               };
             }
-            if (url === 'https://releases.herdr.dev/app/0.1.18/herdr-app-windows-x86_64.zip') {
+            if (url === 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.20/bond-app-windows-x86_64.zip') {
               return {
                 ok: true,
                 status: 200,
@@ -391,9 +401,9 @@ describe('P5 Windows platform support', () => {
               assert.ok(m, 'Expand-Archive destination path');
               const dest = m[1];
               fs.mkdirSync(dest, { recursive: true });
-              if (joined.includes('herdr-app.zip')) {
-                fs.mkdirSync(path.join(dest, 'herdr-app'), { recursive: true });
-                fs.writeFileSync(path.join(dest, 'herdr-app', 'herdr-app.exe'), 'WIN_HERDR_APP');
+              if (joined.includes('bond-app.zip')) {
+                fs.mkdirSync(path.join(dest, 'bond-app'), { recursive: true });
+                fs.writeFileSync(path.join(dest, 'bond-app', 'bond-app.exe'), 'WIN_BOND_APP');
                 appInstalled = true;
               } else if (joined.includes('herdr-core.zip')) {
                 fs.writeFileSync(path.join(dest, 'herdr-core.exe'), 'WIN_HERDR_CORE');
@@ -401,10 +411,9 @@ describe('P5 Windows platform support', () => {
               }
               return okCmd('');
             }
-            if (cmd === 'herdr-app') return appInstalled ? okCmd('herdr-app 0.1.18') : failCmd('missing');
+            if (cmd === 'bond-app') return appInstalled ? okCmd('bond-app 0.1.20') : failCmd('missing');
             if (cmd === 'hc') return hcInstalled ? okCmd('hc 0.1.22') : failCmd('missing');
             if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
-            if (cmd === 'bond-app') return okCmd(PKG_VERSION);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
             if (cmd === 'icacls') return okCmd('processed');
             return failCmd(`unexpected ${cmd}`);
@@ -413,8 +422,12 @@ describe('P5 Windows platform support', () => {
       });
 
       assert.strictEqual(res.ok, true);
-      assert.ok(fs.existsSync(path.join(herdrInstallDir, 'herdr-app.exe')));
-      assert.ok(fs.existsSync(path.join(localBinDir, 'herdr-app.exe')));
+      assert.ok(fs.existsSync(path.join(appInstallDir, 'bond-app.exe')));
+      assert.ok(!fs.existsSync(path.join(localBinDir, 'bond-app.exe')), 'Bond stays in its own folder');
+      assert.ok(
+        commands.some((c) => c.cmd === 'powershell' && c.args.join(' ').includes(`$dir = '${appInstallDir}'`)),
+        'its folder goes on the user PATH'
+      );
       assert.ok(fs.existsSync(path.join(localBinDir, 'herdr-core.exe')));
       assert.ok(fs.existsSync(path.join(localBinDir, 'hc.exe')));
       // No symlinks on Windows: hc.exe is a copy of herdr-core.exe

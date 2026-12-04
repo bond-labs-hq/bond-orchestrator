@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
-  HERDR_APP_MANIFEST_URL,
+  BOND_APP_MANIFEST_URL,
   HERDR_CORE_MANIFEST_URL,
   NPM_PUBLIC_REGISTRY_ARG,
   ORCHESTRATOR_REGISTRY_ARG,
@@ -89,6 +89,7 @@ describe('bond-app setup (P2)', () => {
   let homeDir: string;
   let dataDir: string;
   let herdrAppHome: string;
+  let appHome: string;
   let xdgDataHome: string;
 
   beforeEach(() => {
@@ -96,6 +97,7 @@ describe('bond-app setup (P2)', () => {
     homeDir = path.join(tmpDir, 'home');
     dataDir = path.join(homeDir, '.bond-app');
     herdrAppHome = path.join(homeDir, '.config', 'herdr-app');
+    appHome = path.join(homeDir, '.config', 'bond-app');
     xdgDataHome = path.join(homeDir, '.local', 'share');
     fs.mkdirSync(homeDir, { recursive: true });
   });
@@ -109,7 +111,8 @@ describe('bond-app setup (P2)', () => {
     return {
       homeDir,
       dataDir,
-      herdrAppHome,
+      appHome,
+      appInstallDir: path.join(xdgDataHome, 'bond-app'),
       legacyHerdrAppHome: herdrAppHome,
       xdgDataHome,
       platform: 'linux',
@@ -119,7 +122,7 @@ describe('bond-app setup (P2)', () => {
       isTTY: false,
       log: (line) => logs.push(line),
       errorLog: (line) => logs.push(line),
-      openHerdrApp: async () => {},
+      openBondApp: async () => {},
       now: () => new Date('2026-11-25T16:00:00.000Z'),
       doctorDeps: {
         expectedRecipeHash: () => 'deadbeef01234567',
@@ -173,13 +176,13 @@ describe('bond-app setup (P2)', () => {
     assert.ok(dockerLogs.some((l) => l.includes('open -a Docker')));
   });
 
-  it('downloads herdr-app and hc, verifies sha256, extracts, installs npm/mods/token, opens herdr-app, writes setup.json, and is idempotent', async () => {
+  it('downloads Bond and hc, verifies sha256, extracts, installs npm/token, cleans up the old herdr-app integration, opens Bond, writes setup.json, and is idempotent', async () => {
     const archiveWork = path.join(tmpDir, 'archives');
     fs.mkdirSync(archiveWork, { recursive: true });
 
-    const herdrAppTar = createTestTarGz(archiveWork, 'herdr-app.tar.gz', {
-      'herdr-app/herdr-app': '#!/bin/sh\necho "herdr-app 0.1.18"\n',
-      'herdr-app/LICENSE': 'MIT\n',
+    const bondAppTar = createTestTarGz(archiveWork, 'bond-app.tar.gz', {
+      'bond-app/bond-app': '#!/bin/sh\necho "bond-app 0.1.20"\n',
+      'bond-app/bond-app.svg': '<svg/>\n',
     });
     const hcTar = createTestTarGz(archiveWork, 'herdr-core.tar.gz', {
       'herdr-core': '#!/bin/sh\necho "hc 0.1.22"\n',
@@ -189,16 +192,16 @@ describe('bond-app setup (P2)', () => {
     const fetchCalls: string[] = [];
     const fakeFetch: FetchLike = async (url) => {
       fetchCalls.push(url);
-      if (url === HERDR_APP_MANIFEST_URL) {
+      if (url === BOND_APP_MANIFEST_URL) {
         return {
           ok: true,
           status: 200,
           json: async () => ({
-            version: '0.1.18',
+            version: '0.1.20',
             targets: {
               'linux-x86_64': {
-                url: 'https://releases.herdr.dev/app/0.1.18/herdr-app-linux-x86_64.tar.gz',
-                sha256: sha256Hex(herdrAppTar),
+                url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.20/bond-app-linux-x86_64.tar.gz',
+                sha256: sha256Hex(bondAppTar),
               },
             },
           }),
@@ -221,12 +224,12 @@ describe('bond-app setup (P2)', () => {
           arrayBuffer: async () => new ArrayBuffer(0),
         };
       }
-      if (url.endsWith('herdr-app-linux-x86_64.tar.gz')) {
+      if (url.endsWith('bond-app-linux-x86_64.tar.gz')) {
         return {
           ok: true,
           status: 200,
           json: async () => ({}),
-          arrayBuffer: async () => Uint8Array.from(herdrAppTar).buffer,
+          arrayBuffer: async () => Uint8Array.from(bondAppTar).buffer,
         };
       }
       if (url.endsWith('herdr-core-linux-x86_64.tar.gz')) {
@@ -249,7 +252,7 @@ describe('bond-app setup (P2)', () => {
     const deps = baseDeps({
       fetch: fakeFetch,
       log: (l) => logs.push(l),
-      openHerdrApp: async (opts) => {
+      openBondApp: async (opts) => {
         openedHome = opts.home;
       },
       runCommand: async (cmd, args) => {
@@ -261,9 +264,9 @@ describe('bond-app setup (P2)', () => {
           execFileSync('tar', args);
           return okCmd('');
         }
-        if (cmd === 'herdr-app' || cmd.endsWith('/herdr-app')) {
-          const bin = path.join(homeDir, '.local', 'bin', 'herdr-app');
-          return fs.existsSync(bin) ? okCmd('herdr-app 0.1.18') : failCmd('not found');
+        if (cmd === 'bond-app' || cmd.endsWith('/bond-app')) {
+          const bin = path.join(homeDir, '.local', 'bin', 'bond-app');
+          return fs.existsSync(bin) ? okCmd('bond-app 0.1.20') : failCmd('not found');
         }
         if (cmd === 'hc' || cmd.endsWith('/hc')) {
           const bin = path.join(homeDir, '.local', 'bin', 'hc');
@@ -271,9 +274,6 @@ describe('bond-app setup (P2)', () => {
         }
         if (cmd === 'bond') {
           return bondInstalled ? okCmd(`bond ${BOND_PIN}`) : failCmd('not found');
-        }
-        if (cmd === 'bond-app') {
-          return bondAppInstalled ? okCmd(PKG_VERSION) : failCmd('not found');
         }
         if (cmd === 'npm' && args[0] === 'ls') return okCmd(bondAppInstalled ? npmLsGlobal(PKG_VERSION) : '{}');
         if (cmd === 'npm' && args[0] === 'install') {
@@ -290,16 +290,18 @@ describe('bond-app setup (P2)', () => {
     const res = await runSetup({ yes: true, deps });
     assert.strictEqual(res.ok, true);
     assert.ok(res.record);
-    assert.strictEqual(res.record.herdr_app, '0.1.18');
+    assert.strictEqual(res.record.bond_app, '0.1.20');
     assert.strictEqual(res.record.hc, '0.1.22');
     assert.strictEqual(res.record.bond, BOND_PIN);
     assert.strictEqual(res.record.platform, 'linux');
 
     // Extracted binaries & symlinks
-    const installedHerdrApp = path.join(homeDir, '.local', 'share', 'herdr-app', 'herdr-app');
-    const herdrAppLink = path.join(homeDir, '.local', 'bin', 'herdr-app');
-    assert.ok(fs.existsSync(installedHerdrApp));
-    assert.strictEqual(fs.readlinkSync(herdrAppLink), installedHerdrApp);
+    // Bond where its own installer puts it, linked from ~/.local/bin
+    const installedBondApp = path.join(xdgDataHome, 'bond-app', 'bond-app');
+    const bondAppLink = path.join(homeDir, '.local', 'bin', 'bond-app');
+    assert.ok(fs.existsSync(installedBondApp));
+    assert.ok(fs.existsSync(path.join(xdgDataHome, 'bond-app', 'bond-app.svg')), 'the whole folder, not just the binary');
+    assert.strictEqual(fs.readlinkSync(bondAppLink), installedBondApp);
 
     const installedCore = path.join(homeDir, '.local', 'bin', 'herdr-core');
     const hcLink = path.join(homeDir, '.local', 'bin', 'hc');
@@ -315,9 +317,9 @@ describe('bond-app setup (P2)', () => {
       npmCalls.map((c) => c.args[2]),
       [`@jmanuelcorral/bond@${BOND_PIN}`, `@bond-labs-hq/bond-orchestrator@${PKG_VERSION}`]
     );
-    // bond-app is looked up in npm's global install, not on the PATH (npx puts its copy there).
+    // bond-orchestrator is looked up in npm's global install, not on the PATH (npx puts its copy there).
     assert.ok(commandsRun.some((c) => c.cmd === 'npm' && c.args[0] === 'ls' && c.args.includes('@bond-labs-hq/bond-orchestrator')));
-    assert.ok(!commandsRun.some((c) => c.cmd === 'bond-app'));
+    assert.ok(!commandsRun.some((c) => c.cmd === 'bond-orchestrator'));
     assert.ok(npmCalls[0].args.includes(NPM_PUBLIC_REGISTRY_ARG));
     assert.ok(npmCalls[1].args.includes(ORCHESTRATOR_REGISTRY_ARG));
 
@@ -337,7 +339,7 @@ describe('bond-app setup (P2)', () => {
       assert.strictEqual(fs.statSync(dataDir).mode & 0o777, 0o700);
       assert.strictEqual(fs.statSync(path.join(dataDir, 'token')).mode & 0o777, 0o600);
     }
-    assert.strictEqual(openedHome, herdrAppHome);
+    assert.strictEqual(openedHome, appHome);
     assert.deepStrictEqual(readSetupRecord(dataDir), res.record);
 
     // Idempotency: second run fetches nothing, installs nothing, keeps setup.json timestamp
@@ -356,32 +358,32 @@ describe('bond-app setup (P2)', () => {
   });
 
   it('aborts on sha256 mismatch without touching existing installed binary', { skip: process.platform === 'win32' }, async () => {
-    const existingDir = path.join(homeDir, '.local', 'share', 'herdr-app');
+    const existingDir = path.join(xdgDataHome, 'bond-app');
     const binDir = path.join(homeDir, '.local', 'bin');
     fs.mkdirSync(existingDir, { recursive: true });
     fs.mkdirSync(binDir, { recursive: true });
-    const existingBin = path.join(existingDir, 'herdr-app');
+    const existingBin = path.join(existingDir, 'bond-app');
     fs.writeFileSync(existingBin, 'ORIGINAL_BINARY', { mode: 0o755 });
-    fs.symlinkSync(existingBin, path.join(binDir, 'herdr-app'));
+    fs.symlinkSync(existingBin, path.join(binDir, 'bond-app'));
 
     const archiveWork = path.join(tmpDir, 'bad-archives');
     fs.mkdirSync(archiveWork, { recursive: true });
-    const badTar = createTestTarGz(archiveWork, 'herdr-app-bad.tar.gz', {
-      'herdr-app/herdr-app': 'TAMPERED_BINARY',
+    const badTar = createTestTarGz(archiveWork, 'bond-app-bad.tar.gz', {
+      'bond-app/bond-app': 'TAMPERED_BINARY',
     });
 
     const res = await runSetup({
       deps: baseDeps({
         fetch: async (url) => {
-          if (url === HERDR_APP_MANIFEST_URL) {
+          if (url === BOND_APP_MANIFEST_URL) {
             return {
               ok: true,
               status: 200,
               json: async () => ({
-                version: '0.1.18',
+                version: '0.1.21',
                 targets: {
                   'linux-x86_64': {
-                    url: 'https://releases.herdr.dev/app/0.1.18/herdr-app.tar.gz',
+                    url: 'https://github.com/bond-labs-hq/bond-app/releases/download/v0.1.21/bond-app-linux-x86_64.tar.gz',
                     sha256: '0'.repeat(64),
                   },
                 },
@@ -400,14 +402,14 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-          if (cmd === 'herdr-app' || cmd.endsWith('/herdr-app')) return okCmd('herdr-app 0.1.10');
+          if (cmd === 'bond-app' || cmd.endsWith('/bond-app')) return okCmd('bond-app 0.1.19');
           return failCmd('unexpected');
         },
       }),
     });
 
     assert.strictEqual(res.ok, false);
-    assert.match(res.steps.find((s) => s.id === 'herdr-app')!.detail, /sha256 mismatch/);
+    assert.match(res.steps.find((s) => s.id === 'bond-app')!.detail, /sha256 mismatch/);
     assert.strictEqual(fs.readFileSync(existingBin, 'utf8'), 'ORIGINAL_BINARY');
   });
 
@@ -419,10 +421,9 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return failCmd('no image');
-          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
-          if (cmd === 'bond-app') return okCmd(PKG_VERSION);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
           return failCmd('not found');
         },
@@ -433,7 +434,7 @@ describe('bond-app setup (P2)', () => {
     assert.strictEqual(res.dryRun, true);
     assert.ok(!fs.existsSync(path.join(dataDir, 'setup.json')));
     assert.ok(!fs.existsSync(path.join(dataDir, 'token')));
-    assert.ok(!fs.existsSync(path.join(herdrAppHome, 'layouts', 'bond.json')));
+    assert.ok(!fs.existsSync(path.join(xdgDataHome, 'bond-app')));
   });
 
   it('first-run bare invocation warns in non-TTY and prompts in TTY without running unconfirmed', async () => {
@@ -464,10 +465,9 @@ describe('bond-app setup (P2)', () => {
           if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
           if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
           if (cmd === 'docker' && args[0] === 'image') return okCmd('deadbeef01234567');
-          if (cmd === 'herdr-app') return okCmd('herdr-app 0.1.18');
+          if (cmd === 'bond-app') return okCmd('bond-app 0.1.20');
           if (cmd === 'hc') return okCmd('hc 0.1.22');
           if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
-          if (cmd === 'bond-app') return okCmd(PKG_VERSION);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
           return failCmd('not found');
         },
@@ -517,7 +517,6 @@ describe('bond-app setup (P2)', () => {
               npmCalls.push(args);
               return okCmd('added 1 package');
             }
-            if (cmd === 'bond-app') return okCmd('0.1.7');
             if (cmd === 'bond') return okCmd('bond 1.16.9');
             if (cmd === 'systemctl') {
               systemctlCalls.push(args);
@@ -603,6 +602,64 @@ describe('bond-app setup (P2)', () => {
     assert.strictEqual(classifyBondPath('/home/a/.local/bin/bond', '/usr/lib/node_modules'), 'binary');
   });
 
+  it('update uninstalls the old @jmanuelcorral/bond-app package, whose bond-app bin shadows Bond', async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-legacy-'));
+    try {
+      const calls: string[] = [];
+      const res = await runUpdate({
+        dataDir: path.join(homeDir, '.bond-app'),
+        deps: {
+          homeDir,
+          platform: 'linux',
+          log: () => {},
+          runCommand: async (cmd, args) => {
+            calls.push(`${cmd} ${args.join(' ')}`);
+            if (cmd === 'npm' && args[0] === 'ls' && args.includes('@jmanuelcorral/bond-app')) {
+              return okCmd(JSON.stringify({ dependencies: { '@jmanuelcorral/bond-app': { version: '0.3.30' } } }));
+            }
+            return okCmd('{}');
+          },
+          bondOrigin: async () => ({ kind: 'npm', path: null }),
+          serviceDeps: { xdgConfigHome: path.join(homeDir, '.config') },
+          doctorDeps: { checkHealth: async () => ({ ok: false }) },
+        },
+      });
+      assert.strictEqual(res.ok, true);
+      assert.ok(calls.includes('npm uninstall -g @jmanuelcorral/bond-app'), calls.join('\n'));
+      assert.ok(res.steps.some((st) => st.id === 'legacy-package' && st.ok));
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('setup does not take the old orchestrator\'s bond-app bin for Bond', async () => {
+    const res = await runSetup({
+      dryRun: true,
+      deps: baseDeps({
+        fetch: async (url) => ({
+          ok: true,
+          status: 200,
+          json: async () =>
+            url === BOND_APP_MANIFEST_URL
+              ? { version: '0.1.20', targets: { 'linux-x86_64': { url: 'https://example.invalid/bond-app.tar.gz', sha256: '0'.repeat(64) } } }
+              : { version: '0.1.22', targets: {} },
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }),
+        runCommand: async (cmd, args) => {
+          if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
+          if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
+          if (cmd === 'bond-app') return okCmd('0.3.30'); // the old orchestrator CLI, not Bond
+          if (cmd === 'hc') return okCmd('hc 0.1.22');
+          if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
+          if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
+          return failCmd('not found');
+        },
+      }),
+    });
+    assert.strictEqual(res.ok, true);
+    assert.match(res.steps.find((st) => st.id === 'bond-app')!.detail, /would download Bond 0\.1\.20/);
+  });
+
   it('update --dry-run makes no changes', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-update-dry-'));
     try {
@@ -676,7 +733,7 @@ describe('bond-app setup (P2)', () => {
       assert.strictEqual(fs.existsSync(foreignMod), true);
       assert.strictEqual(fs.existsSync(foreignTheme), true);
       assert.strictEqual(fs.existsSync(path.join(dataDir, 'token')), true);
-      assert.ok(logs.some((l) => l.includes('herdr-app, hc and bond were not uninstalled')));
+      assert.ok(logs.some((l) => l.includes('Bond, hc and bond were not uninstalled')));
 
       // --purge without --yes in non-TTY refuses to delete ~/.bond-app
       const nonTtyPurge = await runUninstall({
@@ -780,14 +837,14 @@ describe('bond-app setup (P2)', () => {
             return okCmd('');
           }
           if (cmd === 'docker') return okCmd('27.0.0');
-          if (cmd === 'herdr-app') return okCmd('0.1.50');
+          if (cmd === 'bond-app') return okCmd('bond-app 0.1.50');
           if (cmd === 'hc') return okCmd('0.1.50');
           if (cmd === 'bond') return okCmd(BOND_PIN);
           if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
           if (cmd === 'schtasks') return okCmd('');
           return okCmd('');
         },
-        openHerdrApp: async () => {},
+        openBondApp: async () => {},
       });
 
     const dryLogs: string[] = [];

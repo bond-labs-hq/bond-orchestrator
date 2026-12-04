@@ -2043,7 +2043,7 @@ export class Orchestrator {
   /**
    * P4 criterion 6 (P3 debt M-3): a `running` run whose agent terminal finished leaves
    * `running` at once: exit code 0 finishes it; any other code (a crash, or its tab closed
-   * in herdr-app, which ends the terminal) moves it to `waiting` with a notice, keeping the
+   * in Bond, which ends the terminal) moves it to `waiting` with a notice, keeping the
    * container and its work: a message (nudge) starts a new agent terminal (plan
    * bond-app-pestanas-paneles, E5). Without hc (or with the machine lost, which M-1
    * fixes) nothing is decided: the next sweep looks again.
@@ -3161,7 +3161,7 @@ export class Orchestrator {
   }
 
   /**
-   * Criterion 4: a person's nudge from herdr-app. It reaches the agent (typed into its
+   * Criterion 4: a person's nudge from Bond. It reaches the agent (typed into its
    * terminal, or a new agent terminal if it had exited) and a `blocked` run goes back to
    * `running` with its failure count reset. A `running` run just gets the message.
    */
@@ -5728,7 +5728,7 @@ export class Orchestrator {
   /**
    * P3: the command for the run's hc terminal: BOND_APP_AGENT_COMMAND if set, else the
    * ticket's agent with the ticket prompt as its first message (interactive, so the user
-   * can watch and steer it from herdr-app).
+   * can watch and steer it from Bond).
    */
   agentCommandFor(ticket: Ticket, promptOverride?: string): string[] {
     if (this.config.agentCommand && this.config.agentCommand.length > 0) {

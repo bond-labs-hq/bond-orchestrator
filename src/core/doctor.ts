@@ -6,11 +6,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION, compareVersions } from '../runner/hc-client.ts';
+import { MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
+
+/** Bond's releases (the manifest setup reads is latest.json there). */
+export const BOND_APP_RELEASES = 'https://github.com/bond-labs-hq/bond-app/releases/latest';
 import { LABEL_RECIPE, runnerRecipeHash } from '../runner/image-builder.ts';
 import { checkHttpHealth } from '../cli.ts';
 import { getServiceStatus, type ServiceDeps } from './service.ts';
-import { defaultDataDir, defaultHerdrAppHome } from './paths.ts';
+import { defaultAppHome, defaultDataDir } from './paths.ts';
 import { checkIcaclsOutput, currentWindowsUsername } from './permissions.ts';
 import type { AzureLoginSummary } from '../types.ts';
 
@@ -224,7 +227,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const host = options.host ?? process.env.BOND_APP_HOST ?? '127.0.0.1';
   const rawPlatform = deps.platform ?? process.platform;
   const dataDir = options.dataDir ?? defaultDataDir({ platform: rawPlatform });
-  const home = options.home ?? defaultHerdrAppHome({ platform: rawPlatform });
+  const home = options.home ?? defaultAppHome({ platform: rawPlatform });
   const explicitImage = options.runnerImage;
   const runnerImage = explicitImage ?? (process.env.RUNNER_IMAGE || 'bond-app-runner:p5');
 
@@ -335,37 +338,44 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     }
   }
 
-  // 3. herdr-app
-  const herdrAppRes = await runCommand('herdr-app', ['--version']);
-  const herdrAppVer = herdrAppRes.ok ? extractSemver(herdrAppRes.stdout) : null;
-  const herdrAppOk = Boolean(herdrAppVer && compareVersions(herdrAppVer, MIN_HERDR_APP_VERSION) >= 0);
+  // 3. Bond (bond-app), the desktop app
+  const appRes = await runCommand('bond-app', ['--version']);
+  const appVer = appRes.ok ? bondAppVersion(appRes.stdout) : null;
+  const appOk = Boolean(appVer && compareVersions(appVer, MIN_BOND_APP_VERSION) >= 0);
+  // A `bond-app` that is not Bond: the bin of this CLI's old package (@jmanuelcorral/bond-app).
+  const notBond = appRes.ok && !appVer;
   // Installed but unable to start: a system library is missing (usually the graphical stack on a
   // server or a minimal install, e.g. libxcb.so.1).
-  const missingLib = herdrAppRes.ok
+  const missingLib = appRes.ok
     ? null
-    : /error while loading shared libraries: ([^\s:]+)/.exec(`${herdrAppRes.stderr}\n${herdrAppRes.error ?? ''}`)?.[1] ?? null;
+    : /error while loading shared libraries: ([^\s:]+)/.exec(`${appRes.stderr}\n${appRes.error ?? ''}`)?.[1] ?? null;
+  const getBond = `Run bond-orchestrator setup, or download Bond >= ${MIN_BOND_APP_VERSION} from ${BOND_APP_RELEASES}`;
   checks.push({
-    id: 'herdr-app',
-    name: 'herdr-app',
-    status: herdrAppOk ? 'ok' : 'fail',
+    id: 'bond-app',
+    name: 'Bond (bond-app)',
+    status: appOk ? 'ok' : 'fail',
     essential: true,
     detail: missingLib
       ? `installed but cannot start: missing system library ${missingLib}`
-      : !herdrAppRes.ok
-      ? `not found (min ${MIN_HERDR_APP_VERSION})`
-      : herdrAppOk
-        ? `${herdrAppVer} (>= ${MIN_HERDR_APP_VERSION})`
-        : `${herdrAppVer ?? 'unknown'} < ${MIN_HERDR_APP_VERSION}`,
-    fix: herdrAppOk
+      : notBond
+      ? `the bond-app on PATH is not Bond (it says '${appRes.stdout.trim().slice(0, 40)}'): the old orchestrator package`
+      : !appRes.ok
+      ? `not found (min ${MIN_BOND_APP_VERSION})`
+      : appOk
+        ? `${appVer} (>= ${MIN_BOND_APP_VERSION})`
+        : `${appVer} < ${MIN_BOND_APP_VERSION}`,
+    fix: appOk
       ? undefined
       : missingLib
-      ? `Install the package that provides ${missingLib} (herdr-app is a desktop app; on Debian/Ubuntu: sudo apt install libxcb1 libxkbcommon0, on Arch: sudo pacman -S libxcb libxkbcommon)`
+      ? `Install the package that provides ${missingLib} (Bond is a desktop app; on Debian/Ubuntu: sudo apt install libxcb1 libxkbcommon0, on Arch: sudo pacman -S libxcb libxkbcommon)`
+      : notBond
+      ? `npm uninstall -g @jmanuelcorral/bond-app, then: bond-orchestrator setup`
       : fixByPlatform(platform, {
-          linux: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (linux-x86_64 or linux-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,
-          macos: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (macos-aarch64), verify sha256, and place binary in ~/.local/bin/herdr-app`,
-          windows: `Download herdr-app >= ${MIN_HERDR_APP_VERSION} from https://releases.herdr.dev/app/latest.json (windows-x86_64), verify sha256, place herdr-app.exe in %LOCALAPPDATA%\\Programs\\bond and add to PATH`,
+          linux: `${getBond} (linux-x86_64 or linux-aarch64), verify sha256, extract it into ~/.local/share/bond-app and link ~/.local/bin/bond-app`,
+          macos: `${getBond} (macos-aarch64), verify sha256, put Bond.app in ~/Applications and link ~/.local/bin/bond-app to Bond.app/Contents/MacOS/Bond`,
+          windows: `${getBond} (windows-x86_64), verify sha256, extract it into %LOCALAPPDATA%\\Programs\\bond-app and add that folder to PATH`,
         }),
-    meta: { version: herdrAppVer, min: MIN_HERDR_APP_VERSION },
+    meta: { version: appVer, min: MIN_BOND_APP_VERSION },
   });
 
   // 4. hc (herdr-core)
@@ -636,9 +646,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         essential: false,
         detail: `orchestrator reports runner image not found (built in app wizard)`,
         fix: fixByPlatform(platform, {
-          linux: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          macos: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          windows: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
+          linux: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          macos: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          windows: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
         }),
         meta: { image: runnerImage, present: false, source: 'api' },
       });
@@ -687,9 +697,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         essential: false,
         detail: `image '${runnerImage}' not found (built in app wizard)`,
         fix: fixByPlatform(platform, {
-          linux: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          macos: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
-          windows: `Open herdr-app wizard or Settings → Image to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
+          linux: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          macos: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: DOCKER_BUILDKIT=0 docker build -t ${runnerImage} runner/)`,
+          windows: `Open Bond's wizard or Ajustes → Imagen to build '${runnerImage}' (or: docker build -t ${runnerImage} runner/)`,
         }),
         meta: { image: runnerImage, present: false },
       });

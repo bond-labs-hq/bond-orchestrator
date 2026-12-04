@@ -228,7 +228,7 @@ describe('Integration: P5 hub runs against the private test hub', { skip }, () =
     assert.deepStrictEqual(team.map((w) => w.repo).sort(), ['repos/bond-app-sandbox-2', 'repos/bond-app-sandbox-3']);
     assert.ok(team.every((w) => w.branch === ticket.target_branch && w.agent === 'pi'), JSON.stringify(team));
     assert.ok(done.hc_terminal, 'the run exposes its herdr session in hc');
-    // Criterion 4 (without the herdr-app window): the run's hc terminal is herdr's TUI with
+    // Criterion 4 (without the Bond window): the run's hc terminal is herdr's TUI with
     // a pane per agent, and each agent pane takes typed text.
     const screen = await hcSandbox!.hc(['read', done.hc_terminal!]);
     assert.strictEqual(screen.code, 0, screen.stderr);

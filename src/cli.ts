@@ -2,7 +2,7 @@
  * bond-orchestrator CLI: binary commands for running and integrating bond-orchestrator.
  * Subcommands:
  *   - start: start orchestrator in the foreground (default data dir ~/.bond-app).
- *   - open: open herdr-app and switch to the bond layout.
+ *   - open: open Bond (bond-app), the desktop app.
  *   - status: check health of orchestrator and integration status.
  *   - --version, --help.
  */
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 import { bootstrap } from './index.ts';
 import type { ServerHooks } from './server/app.ts';
-import { MIN_HC_VERSION, MIN_HERDR_APP_VERSION } from './runner/hc-client.ts';
+import { bondAppVersion } from './runner/hc-client.ts';
 import { runDoctor, type DoctorDeps, type DoctorReport } from './core/doctor.ts';
 import { collectDiagnosis, ISSUE_REPO } from './core/diagnose.ts';
 import { inspectCleanup, runCleanup, type CleanupReport, type CleanupResult } from './core/cleanup.ts';
@@ -37,7 +37,7 @@ import {
   type ServiceAction,
   type ServiceDeps,
 } from './core/service.ts';
-import { defaultDataDir, defaultHerdrAppHome, defaultLocalBinDir } from './core/paths.ts';
+import { appExecutableIn, defaultAppHome, defaultAppInstallDir, defaultDataDir, defaultLocalBinDir } from './core/paths.ts';
 import { restrictPathSync } from './core/permissions.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -114,67 +114,69 @@ export function checkHttpHealth(
   });
 }
 
+/**
+ * Bond's executable: `bond-app` on the PATH, in ~/.local/bin, or in its install dir. Only one
+ * that answers `--version` as Bond counts: up to 0.3.30 this CLI's own bin was `bond-app` too.
+ */
+export function findBondApp(platform: NodeJS.Platform = process.platform): string | null {
+  const candidates = [
+    findExecutable('bond-app', undefined, platform),
+    findExecutable('bond-app', defaultLocalBinDir({ platform }), platform),
+    appExecutableIn(defaultAppInstallDir({ platform }), platform),
+  ];
+  for (const bin of candidates) {
+    if (!bin || !fs.existsSync(bin)) continue;
+    try {
+      const out = execFileSync(bin, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+      if (bondAppVersion(out)) return bin;
+    } catch {
+      // not runnable: try the next one
+    }
+  }
+  return null;
+}
+
 export interface OpenOptions {
   home?: string | null;
   timeoutMs?: number;
-  herdrAppBin?: string | null;
+  bondAppBin?: string | null;
 }
 
-export async function openHerdrApp(opts: OpenOptions = {}): Promise<void> {
+/** Open Bond (`bond-app`) if its window is not up yet. It starts on the bond layout, its only one. */
+export async function openBondApp(opts: OpenOptions = {}): Promise<void> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   if (opts.home) {
     env.HERDR_APP_HOME = opts.home;
   }
-  const herdrApp =
-    opts.herdrAppBin ||
-    findExecutable('herdr-app') ||
-    findExecutable('herdr-app', defaultLocalBinDir());
-  if (!herdrApp) {
-    throw new Error('herdr-app not found on PATH');
+  const bondApp = opts.bondAppBin || findBondApp();
+  if (!bondApp) {
+    throw new Error('Bond (bond-app) not found: install it with bond-orchestrator setup');
   }
 
   const isRunning = () => {
     try {
-      execFileSync(herdrApp, ['status'], { env, stdio: 'ignore', timeout: 5000 });
+      execFileSync(bondApp, ['status'], { env, stdio: 'ignore', timeout: 5000 });
       return true;
     } catch {
       return false;
     }
   };
 
-  if (!isRunning()) {
-    const child = spawn(herdrApp, [], {
-      env,
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
+  if (isRunning()) return;
+  const child = spawn(bondApp, [], {
+    env,
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
 
-    const start = Date.now();
-    const timeout = opts.timeoutMs ?? 10_000;
-    let up = false;
-    while (Date.now() - start < timeout) {
-      await new Promise((r) => setTimeout(r, 200));
-      if (isRunning()) {
-        up = true;
-        break;
-      }
-    }
-    if (!up) {
-      throw new Error('Timed out waiting for herdr-app window to start');
-    }
+  const start = Date.now();
+  const timeout = opts.timeoutMs ?? 10_000;
+  while (Date.now() - start < timeout) {
+    await new Promise((r) => setTimeout(r, 200));
+    if (isRunning()) return;
   }
-
-  try {
-    execFileSync(herdrApp, ['do', 'layout.switch', '--name', 'bond'], {
-      env,
-      stdio: 'pipe',
-      timeout: 10_000,
-    });
-  } catch (err: any) {
-    const msg = err?.stderr?.toString()?.trim() || err?.message || String(err);
-    throw new Error(`Failed to switch layout to bond: ${msg}`);
-  }
+  throw new Error('Timed out waiting for the Bond window to start');
 }
 
 export interface StatusOptions {
@@ -183,15 +185,17 @@ export interface StatusOptions {
   dataDir: string;
   home: string;
   timeoutMs?: number;
-  herdrAppBin?: string | null;
+  bondAppBin?: string | null;
 }
 
 export interface StatusResult {
   running: boolean;
   url: string;
   dataDir: string;
-  herdrAppHome: string;
-  herdrAppOpen: boolean;
+  /** Bond's home (`~/.config/bond-app` or $HERDR_APP_HOME). */
+  appHome: string;
+  /** Bond's window is open (`bond-app status`). */
+  appOpen: boolean;
   health?: any;
 }
 
@@ -210,18 +214,18 @@ export async function queryStatus(opts: StatusOptions): Promise<StatusResult> {
     running = false;
   }
 
-  let herdrAppOpen = false;
-  const herdrApp = opts.herdrAppBin || findExecutable('herdr-app');
-  if (herdrApp) {
+  let appOpen = false;
+  const bondApp = opts.bondAppBin || findBondApp();
+  if (bondApp) {
     try {
-      execFileSync(herdrApp, ['status'], {
+      execFileSync(bondApp, ['status'], {
         env: { ...process.env, HERDR_APP_HOME: opts.home },
         stdio: 'ignore',
         timeout: 2000,
       });
-      herdrAppOpen = true;
+      appOpen = true;
     } catch {
-      herdrAppOpen = false;
+      appOpen = false;
     }
   }
 
@@ -229,8 +233,8 @@ export async function queryStatus(opts: StatusOptions): Promise<StatusResult> {
     running,
     url,
     dataDir: opts.dataDir,
-    herdrAppHome: opts.home,
-    herdrAppOpen,
+    appHome: opts.home,
+    appOpen,
     health,
   };
 }
@@ -490,8 +494,8 @@ export async function handleOpen(args: string[]): Promise<number> {
     }
   }
 
-  await openHerdrApp({ home, timeoutMs });
-  console.log('bond-orchestrator: opened herdr-app with layout bond');
+  await openBondApp({ home, timeoutMs });
+  console.log('bond-orchestrator: Bond is open');
   return 0;
 }
 
@@ -499,7 +503,7 @@ export async function handleStatus(args: string[]): Promise<number> {
   let port = parseInt(process.env.BOND_APP_PORT || '6969', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let dataDir = defaultDataDir();
-  let home = defaultHerdrAppHome();
+  let home = defaultAppHome();
   let json = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -543,8 +547,8 @@ export async function handleStatus(args: string[]): Promise<number> {
     console.log('bond-orchestrator: stopped');
   }
   console.log(`  data dir: ${res.dataDir}`);
-  console.log(`  herdr-app home: ${res.herdrAppHome}`);
-  console.log(`  herdr-app window: ${res.herdrAppOpen ? 'open' : 'not open'}`);
+  console.log(`  Bond home: ${res.appHome}`);
+  console.log(`  Bond window: ${res.appOpen ? 'open' : 'not open'}`);
 
   return res.running ? 0 : 1;
 }
@@ -578,7 +582,7 @@ export function revealIssueAndZipCommands(
 
 export async function handleDiagnose(args: string[]): Promise<number> {
   let dataDir = defaultDataDir();
-  let home = defaultHerdrAppHome();
+  let home = defaultAppHome();
   let port = parseInt(process.env.BOND_APP_PORT || '6969', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let out: string | null = null;
@@ -601,7 +605,7 @@ export async function handleDiagnose(args: string[]): Promise<number> {
     else if (arg === '-h' || arg === '--help') {
       console.log(`Usage: bond-orchestrator diagnose [--out <file.zip>] [--issue [--yes]] [--data-dir <dir>] [--home <dir>]
 
-Zips the orchestrator and herdr-app logs, bond-orchestrator doctor, versions (bond, hc, herdr-app,
+Zips the orchestrator and Bond logs, bond-orchestrator doctor, versions (bond, hc, bond-app,
 docker), the user service and the last runs, with tokens and credentials replaced by ***.
 --issue shows the summary it will send and opens an issue in ${ISSUE_REPO} with gh; then
 drag the zip into the issue.`);
@@ -616,7 +620,7 @@ drag the zip into the issue.`);
     const st = await getServiceStatus({ dataDir });
     service = { status: JSON.stringify(st, null, 2), unitPath: st.unitPath };
   } catch {}
-  const d = await collectDiagnosis({ dataDir, herdrAppHome: home, doctorJson: JSON.stringify(report, null, 2), service, version: VERSION });
+  const d = await collectDiagnosis({ dataDir, appHome: home, doctorJson: JSON.stringify(report, null, 2), service, version: VERSION });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const zipPath = out ?? path.join(dataDir, 'diagnostics', `bond-orchestrator-diagnose-${stamp}.zip`);
   fs.mkdirSync(path.dirname(zipPath), { recursive: true, mode: 0o700 });
@@ -795,7 +799,7 @@ export async function handleDoctor(args: string[], deps?: DoctorDeps): Promise<n
   let port = parseInt(process.env.BOND_APP_PORT || '6969', 10);
   let host = process.env.BOND_APP_HOST || '127.0.0.1';
   let dataDir = defaultDataDir();
-  let home = defaultHerdrAppHome();
+  let home = defaultAppHome();
   let runnerImage: string | undefined = undefined;
   let json = false;
 
@@ -1088,13 +1092,13 @@ export function printHelp(): void {
   console.log(`Usage: bond-orchestrator <command> [options]
 
 Commands:
-  setup     Check requirements, install binaries, prepare ~/.bond-app and open herdr-app
+  setup     Check requirements, install Bond, hc and bond, prepare ~/.bond-app and open Bond
   update    Update bond-orchestrator and bond via npm, restart service and check image
   uninstall Remove the service and what older versions put in herdr-app (data only with --purge)
   service   Manage the orchestrator user service (status|install|start|stop|restart|uninstall)
   start     Run the orchestrator in the foreground (default data dir: ~/.bond-app)
-  open      Open herdr-app and switch to the bond layout
-  status    Check the status of the orchestrator and herdr-app integration
+  open      Open Bond (bond-app), the desktop app
+  status    Check the status of the orchestrator and of Bond's window
   doctor    Diagnose requirements, binaries, data dir, orchestrator and image
   clean     Remove orphaned bond-orchestrator containers, volumes, networks and captures
   diagnose  Zip logs and diagnostics (no secrets) to report a problem; --issue opens a GitHub issue
@@ -1122,11 +1126,11 @@ Options:
 function printOpenHelp(): void {
   console.log(`Usage: bond-orchestrator open [options]
 
-Open herdr-app (if not running) and switch to the bond layout.
+Open Bond (bond-app) if its window is not open yet; it starts on the bond layout.
 
 Options:
-  --home <dir>      Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
-  --timeout <ms>    Timeout in milliseconds waiting for herdr-app to open (default: 10000)
+  --home <dir>      Bond's home (default: ~/.config/bond-app or $HERDR_APP_HOME)
+  --timeout <ms>    Timeout in milliseconds waiting for Bond to open (default: 10000)
   -h, --help        Show this help
 `);
 }
@@ -1134,14 +1138,14 @@ Options:
 function printStatusHelp(): void {
   console.log(`Usage: bond-orchestrator status [options]
 
-Check the status of the orchestrator and herdr-app integration.
+Check the status of the orchestrator and of Bond's window.
 Exits 0 if running (or if --json is used), 1 if stopped or on error.
 
 Options:
   --port <port>      Orchestrator port to query (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host to query (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
-  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --home <dir>       Bond's home (default: ~/.config/bond-app or $HERDR_APP_HOME)
   --json             Output status in JSON format (always exits 0 if query succeeds)
   -h, --help         Show this help
 `);
@@ -1174,7 +1178,7 @@ Options:
   --port <port>      Orchestrator port to query (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host to query (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
-  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --home <dir>       Bond's home (default: ~/.config/bond-app or $HERDR_APP_HOME)
   --image <name>     Runner image name (default: bond-app-runner:p5 or $RUNNER_IMAGE)
   --json             Output report in JSON format
   -h, --help         Show this help
@@ -1184,9 +1188,10 @@ Options:
 function printSetupHelp(): void {
   console.log(`Usage: bond-orchestrator setup [options]
 
-Idempotent installer: checks Node and Docker, installs/updates herdr-app and hc
+Idempotent installer: checks Node and Docker, installs/updates Bond (bond-app) and hc
 (with sha256 verification), installs bond CLI and bond-orchestrator, removes what older
-versions installed into herdr-app (only their marked files), prepares ~/.bond-app and token, checks runner image, opens herdr-app and writes setup.json.
+versions installed into herdr-app (only their marked files), prepares ~/.bond-app and token,
+checks runner image, opens Bond and writes setup.json.
 
 Options:
   --yes, -y          Accept defaults without interactive prompts (installs the user service)
@@ -1195,7 +1200,7 @@ Options:
   --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
-  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --home <dir>       Bond's home (default: ~/.config/bond-app or $HERDR_APP_HOME)
   --image <name>     Runner image name (default: bond-app-runner:p5 or $RUNNER_IMAGE)
   -h, --help         Show this help
 `);
@@ -1211,7 +1216,7 @@ Options:
   --port <port>      Orchestrator port (default: 6969 or $BOND_APP_PORT)
   --host <host>      Orchestrator host (default: 127.0.0.1 or $BOND_APP_HOST)
   --data-dir <path>  Data directory (default: ~/.bond-app or $BOND_APP_DATA_DIR)
-  --home <dir>       Target herdr-app config directory (default: ~/.config/herdr-app or $HERDR_APP_HOME)
+  --home <dir>       Bond's home (default: ~/.config/bond-app or $HERDR_APP_HOME)
   --image <name>     Runner image name (default: bond-app-runner:p5 or $RUNNER_IMAGE)
   -h, --help         Show this help
 `);
@@ -1222,7 +1227,7 @@ function printUninstallHelp(): void {
 
 Remove the orchestrator user service (also the legacy bond-app one), and what older versions
 installed into herdr-app: the bond layout, mods, themes and desktop launcher (only their marked
-files; Bond's own copies are never touched). Preserves ~/.bond-app unless --purge is given. Never uninstalls herdr-app, hc or bond.
+files; Bond's own copies are never touched). Preserves ~/.bond-app unless --purge is given. Never uninstalls Bond, hc or bond.
 
 Options:
   --purge            Also remove ~/.bond-app (database, token and credentials)
