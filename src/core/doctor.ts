@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
+import { HC_VERSION, MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
 
 /** Bond's releases (the manifest setup reads is latest.json there). */
 export const BOND_APP_RELEASES = 'https://github.com/bond-labs-hq/bond-app/releases/latest';
@@ -395,9 +395,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     fix: hcOk
       ? undefined
       : fixByPlatform(platform, {
-          linux: `Download herdr-core >= ${MIN_HC_VERSION} from https://releases.herdr.dev/core/latest.json, verify sha256, install herdr-core in ~/.local/bin and symlink hc -> herdr-core`,
-          macos: `Download herdr-core >= ${MIN_HC_VERSION} from https://releases.herdr.dev/core/latest.json, verify sha256, install herdr-core in ~/.local/bin and symlink hc -> herdr-core`,
-          windows: `Download herdr-core >= ${MIN_HC_VERSION} from https://releases.herdr.dev/core/latest.json (windows-x86_64.zip), verify sha256, place herdr-core.exe and hc.exe in %LOCALAPPDATA%\\Programs\\bond and add to PATH`,
+          linux: `Download herdr-core ${HC_VERSION} from https://releases.herdr.dev/core/${HC_VERSION}/manifest.json, verify sha256, install herdr-core in ~/.local/bin and symlink hc -> herdr-core`,
+          macos: `Download herdr-core ${HC_VERSION} from https://releases.herdr.dev/core/${HC_VERSION}/manifest.json, verify sha256, install herdr-core in ~/.local/bin and symlink hc -> herdr-core`,
+          windows: `Download herdr-core ${HC_VERSION} from https://releases.herdr.dev/core/${HC_VERSION}/manifest.json (windows-x86_64.zip), verify sha256, place herdr-core.exe and hc.exe in %LOCALAPPDATA%\\Programs\\bond and add to PATH`,
         }),
     meta: { version: hcVer, min: MIN_HC_VERSION },
   });

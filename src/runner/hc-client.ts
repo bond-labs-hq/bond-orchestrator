@@ -30,6 +30,13 @@ export class HcError extends Error {
 
 /** Minimum versions the orchestrator is tested with: hc (herdr-core) and Bond (bond-app). */
 export const MIN_HC_VERSION = '0.1.17';
+/**
+ * The herdr-core version bond pins (decision 2026-12-04, Bond independent from upstream):
+ * setup installs exactly this one on the host, the runner image carries it
+ * (runner/Dockerfile ARG HC_VERSION) and Bond pins the same one (src/brand.rs CORE_VERSION).
+ * upstream's latest is never installed on its own; raising it is a deliberate change in all three.
+ */
+export const HC_VERSION = '0.1.22';
 export const MIN_BOND_APP_VERSION = '0.1.20';
 
 /**

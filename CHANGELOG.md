@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- **herdr-core fijado a 0.1.22.** `setup` instala esa versión exacta (`core/0.1.22/manifest.json`), nunca la última de upstream; la imagen del runner pasa de hc 0.1.17 a 0.1.22 (hay que reconstruirla desde Ajustes → Imagen). Es la misma versión que fija Bond. Subirla es un cambio deliberado en `HC_VERSION`, el Dockerfile y Bond.
+
 ### Cambios importantes
 
 - **El orquestador pasa a ser `bond-orchestrator`.** El paquete npm es ahora `@bond-labs-hq/bond-orchestrator` (repo [bond-labs-hq/bond-orchestrator](https://github.com/bond-labs-hq/bond-orchestrator)) y su comando `bond-orchestrator` (`bin/bond-orchestrator.js`): `bond-app` es desde ahora **Bond**, la app de escritorio (fork de herdr-app). Se instala con `npx -y @bond-labs-hq/bond-orchestrator@latest setup`; los `bond-app update` de versiones anteriores siguen instalando el paquete viejo, así que hay que pasar una vez por ese `setup`. `setup` y `update` desinstalan `@jmanuelcorral/bond-app` (su `bond-app` taparía al de Bond en el `PATH`). Se conservan `~/.bond-app`, el token, las variables `BOND_APP_*`, `BOND_APP=1`, los nombres de contenedores, redes y máquinas de hc, la API y el comando `bond-app` de dentro de cada run (`pr`, `ask`, `answer`, `loop`, `preview`).

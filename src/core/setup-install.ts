@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../config.ts';
-import { MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
+import { HC_VERSION, MIN_BOND_APP_VERSION, MIN_HC_VERSION, bondAppVersion, compareVersions } from '../runner/hc-client.ts';
 import { removeLegacyApp, removeLegacyLauncher, type LegacyRemoval } from './legacy-ui.ts';
 import {
   normalizePlatform,
@@ -44,7 +44,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 /** Bond's release manifest (herdr's latest.json format: version + targets{key: {url, sha256}}). */
 export const BOND_APP_MANIFEST_URL = 'https://github.com/bond-labs-hq/bond-app/releases/latest/download/latest.json';
 /** herdr-core (`hc`) is still upstream's. */
-export const HERDR_CORE_MANIFEST_URL = 'https://releases.herdr.dev/core/latest.json';
+export const HERDR_CORE_MANIFEST_URL = `https://releases.herdr.dev/core/${HC_VERSION}/manifest.json`;
 export const NPM_PUBLIC_REGISTRY_ARG = '--@jmanuelcorral:registry=https://registry.npmjs.org/';
 /** This CLI on npm, and the name it had up to 0.3.30 (its `bond-app` bin now clashes with Bond's). */
 export const ORCHESTRATOR_PACKAGE = '@bond-labs-hq/bond-orchestrator';
