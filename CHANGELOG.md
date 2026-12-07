@@ -1,5 +1,9 @@
 # Changelog
 
+## Sin publicar
+
+- **Bond tiene su icono y su entrada en el menú en Linux.** `setup` instalaba Bond sin `bond-app.desktop` ni su icono, así que Plasma mostraba un icono genérico (la «W» de Wayland) en su ventana. Ahora los escribe como el `install.sh` de Bond (`~/.local/share/applications/bond-app.desktop` con `StartupWMClass=bond-app`, y el icono en `icons/hicolor/scalable/apps/bond-app.svg`, copiado de la carpeta de Bond) y avisa al menú y a Plasma. Si Bond ya estaba instalado, solo los escribe cuando falta alguno, así que volver a pasar `setup` arregla las instalaciones de antes sin tocar una entrada editada ([src/core/linux-launcher.ts](src/core/linux-launcher.ts)).
+
 ## v0.5.0 — 2026-12-07
 
 - **La API responde en inglés o en español según `Accept-Language`.** Los mods de Bond mandan `Accept-Language: en` o `es` con el idioma elegido en Bond; sin cabecera, inglés. Nuevo [src/i18n.ts](src/i18n.ts): `langFrom` (español si la primera preferencia es español), un catálogo de textos con clave, inglés y español y variables `{nombre}`, `msg(idioma, clave, vars)` y `localize`, que reconoce un texto del catálogo en cualquiera de los dos idiomas y lo devuelve en el pedido. Se traducen los mensajes de error de las respuestas JSON (los que escribe [src/server/app.ts](src/server/app.ts) y los que lanza el núcleo: validación de tickets, runs, loop, hubs, fuentes PR/rama, Ajustes, túneles y artefactos), el detalle y el error del progreso de la imagen (`GET /api/v1/system/rebuild`), el paso de la creación de hubs y catálogos, los motivos de «Relanzar con resumen» y los nombres y descripciones de los grupos de herramientas de `GET /api/v1/setup`. Las respuestas llevan `Content-Language`.
