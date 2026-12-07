@@ -1,3 +1,4 @@
+import { msg, type MsgKey } from '../i18n.ts';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -133,6 +134,8 @@ export interface BuildProgress {
   total: number;
   /** What it is doing, in words: the last setup.sh line or the step's instruction. */
   detail: string;
+  /** When `detail` is a catalog text (src/i18n.ts), its key: the API renders it in each client's language. */
+  detail_key?: MsgKey;
 }
 
 /**
@@ -148,7 +151,7 @@ export function parseBuildLine(line: string, prev: BuildProgress): BuildProgress
     return { step: Number(step[1]), total: Number(step[2]), detail: instr.length > 90 ? `${instr.slice(0, 89)}…` : instr };
   }
   const setup = clean.match(/^setup\.sh: (?!ERROR)(.*)$/);
-  if (setup) return { ...prev, detail: setup[1].slice(0, 120) };
+  if (setup) return { step: prev.step, total: prev.total, detail: setup[1].slice(0, 120) };
   return prev;
 }
 
@@ -348,7 +351,7 @@ export async function rebuildRunnerImage(
 
   const cleanup = stageBuildContext(runnerBuildContext, { config_dir, credentials_file, data_dir });
   try {
-    let progress: BuildProgress = { step: 0, total: 0, detail: 'Preparando el build…' };
+    let progress: BuildProgress = { step: 0, total: 0, detail: msg('es', 'rebuild.preparing'), detail_key: 'rebuild.preparing' };
     onProgress?.(progress);
     await exec('docker', [...args, '-t', image, runnerBuildContext], {
       env: { ...process.env, DOCKER_BUILDKIT: '0' },

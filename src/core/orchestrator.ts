@@ -1,3 +1,4 @@
+import { localize, msg, type Lang, type MsgKey } from '../i18n.ts';
 import fs from 'node:fs';
 import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
@@ -349,9 +350,11 @@ export class Orchestrator {
     step: number;
     total: number;
     detail: string;
+    /** `detail` as a catalog key (when it is one), rendered per request in its language. */
+    detail_key: MsgKey | null;
     ok: boolean | null;
     error: string | null;
-  } = { running: false, started_at: null, finished_at: null, step: 0, total: 0, detail: '', ok: null, error: null };
+  } = { running: false, started_at: null, finished_at: null, step: 0, total: 0, detail: '', detail_key: null, ok: null, error: null };
   private rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void>;
   // P4: deliveries in progress (verify, commit, push, PR), one per run.
   private deliveries = new Map<string, Promise<Run>>();
@@ -6399,7 +6402,7 @@ export class Orchestrator {
       throw new RebuildInProgressError('A rebuild is already in progress');
     }
     this.rebuildInFlight = true;
-    this.rebuildStatus = { running: true, started_at: new Date().toISOString(), finished_at: null, step: 0, total: 0, detail: 'Preparando el build…', ok: null, error: null };
+    this.rebuildStatus = { running: true, started_at: new Date().toISOString(), finished_at: null, step: 0, total: 0, detail: msg('es', 'rebuild.preparing'), detail_key: 'rebuild.preparing', ok: null, error: null };
     try {
       // Without an explicit list, the image keeps the agents chosen in the wizard: a bare
       // «Rebuild…» from Ajustes used to drop to the minimal image (pi), losing agy/claude.
@@ -6420,10 +6423,10 @@ export class Orchestrator {
         ...(aptExtra ? { apt_extra: aptExtra } : {}),
         data_dir: this.config.dataDir,
         on_progress: (p) => {
-          this.rebuildStatus = { ...this.rebuildStatus, step: p.step, total: p.total, detail: p.detail };
+          this.rebuildStatus = { ...this.rebuildStatus, step: p.step, total: p.total, detail: p.detail, detail_key: p.detail_key ?? null };
         },
       });
-      this.rebuildStatus = { ...this.rebuildStatus, running: false, finished_at: new Date().toISOString(), ok: true, detail: 'Imagen lista' };
+      this.rebuildStatus = { ...this.rebuildStatus, running: false, finished_at: new Date().toISOString(), ok: true, detail: msg('es', 'rebuild.ready'), detail_key: 'rebuild.ready' };
       await this.refreshImageAgents();
       return {
         image: this.config.runnerImage,
@@ -6460,9 +6463,20 @@ export class Orchestrator {
     } catch {}
   }
 
-  /** Where the image build is (or how the last one ended), for Ajustes' progress bar. */
-  getRebuildStatus(): typeof this.rebuildStatus {
-    return { ...this.rebuildStatus };
+  /**
+   * Where the image build is (or how the last one ended), for Ajustes' progress bar. The
+   * status is shared by every client, so it keeps the detail's catalog key and each
+   * request gets its own language; without `lang`, the stored (Spanish) texts. docker's
+   * and setup.sh's own lines are not catalog texts and stay as they are.
+   */
+  getRebuildStatus(lang?: Lang): Omit<typeof this.rebuildStatus, 'detail_key'> {
+    const { detail_key: key, ...status } = this.rebuildStatus;
+    if (!lang) return status;
+    return {
+      ...status,
+      detail: key ? msg(lang, key) : status.detail,
+      error: status.error === null ? null : localize(lang, status.error),
+    };
   }
 
   /** The wizard's agent selection, or undefined when nothing was chosen (setup.sh's default). */

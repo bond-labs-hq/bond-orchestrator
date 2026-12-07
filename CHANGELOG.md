@@ -1,5 +1,12 @@
 # Changelog
 
+## Sin publicar
+
+- **La API responde en inglés o en español según `Accept-Language`.** Los mods de Bond mandan `Accept-Language: en` o `es` con el idioma elegido en Bond; sin cabecera, inglés. Nuevo [src/i18n.ts](src/i18n.ts): `langFrom` (español si la primera preferencia es español), un catálogo de textos con clave, inglés y español y variables `{nombre}`, `msg(idioma, clave, vars)` y `localize`, que reconoce un texto del catálogo en cualquiera de los dos idiomas y lo devuelve en el pedido. Se traducen los mensajes de error de las respuestas JSON (los que escribe [src/server/app.ts](src/server/app.ts) y los que lanza el núcleo: validación de tickets, runs, loop, hubs, fuentes PR/rama, Ajustes, túneles y artefactos), el detalle y el error del progreso de la imagen (`GET /api/v1/system/rebuild`), el paso de la creación de hubs y catálogos, los motivos de «Relanzar con resumen» y los nombres y descripciones de los grupos de herramientas de `GET /api/v1/setup`. Las respuestas llevan `Content-Language`.
+- El español es el de siempre; el inglés, traducción nueva (y al revés para los textos que ya estaban en inglés). No cambian los códigos (`source_invalid`, `github_not_configured`…), los estados HTTP ni los campos.
+- El progreso de la imagen es uno para todos los clientes: guarda la clave del detalle (`detail_key`, interna) y cada petición lo recibe en su idioma; las líneas de docker y de `setup.sh` siguen tal cual.
+- No se traducen los logs, la CLI, `doctor`, lo que va dentro de los runs (prompts, skills, handoffs, el comando `bond-app` del run) ni los `failure_reason` de los runs y los textos de los eventos, porque el mod bond-agents de Bond los analiza con expresiones en español: los motivos de agente atascado o sin presupuesto («<agente>: contexto lleno…», «<agente>: presupuesto agotado (se restablece a las …)», «Se reanudará a las …», de [src/core/stuck.ts](src/core/stuck.ts) y `scheduleResume`), los `cooldowns` de `GET /api/v1/setup`, los textos de espera («esperando respuesta») y los estados de los runs.
+
 ## v0.4.2 — 2026-12-04
 
 - **Túneles a un puerto local fijo.** `bond-app preview <puerto> [puerto_local|--same]` dentro del run y `POST /api/v1/runs/:id/tunnels` con `local_port` abren el túnel en ese puerto de `127.0.0.1` (o en el mismo que el del contenedor con `--same`); si está ocupado, lo dicen. Sin él, puerto automático como antes. El diálogo «Puertos web» del tablero llega con Bond.

@@ -32,6 +32,7 @@ import { keepPiKeys } from '../db/settings-repo.ts';
 import { listProviderModels, normalizeProviderBase, ProviderModelsError } from '../core/setup.ts';
 import { runDoctor, type DoctorDeps, type DoctorOptions, type DoctorReport } from '../core/doctor.ts';
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
+import { isMsgKey, langFrom, localize, localizeBody, msg, type MsgKey, type MsgVars } from '../i18n.ts';
 import { HubCreateError, parseCatalogCreateInput, parseHubCreateInput } from '../core/hub-create.ts';
 import {
   isValidAgent,
@@ -70,16 +71,34 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
     return out;
   };
   return http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    // Bond's language (Accept-Language: en | es; English without it). Human texts in the
+    // answer go through the catalog: the ones written here with t(), and the ones the core
+    // throws or stores (error, detail, message, note, step) re-rendered by localizeBody.
+    const lang = langFrom(req.headers['accept-language']);
+    const t = (key: MsgKey, vars?: MsgVars) => msg(lang, key, vars);
+    /** The tool groups of Ajustes → Imagen in the request's language (ids, sizes and defaults as they are). */
+    const localizeSetup = <S extends { catalog: Array<{ id: string; label: string; description: string }> }>(state: S): S => ({
+      ...state,
+      catalog: state.catalog.map((g) => {
+        const label = `tool.${g.id}.label`;
+        const description = `tool.${g.id}.description`;
+        return {
+          ...g,
+          label: isMsgKey(label) ? t(label) : g.label,
+          description: isMsgKey(description) ? t(description) : g.description,
+        };
+      }),
+    });
     const sendJson = (statusCode: number, data: unknown) => {
-      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(data));
+      res.writeHead(statusCode, { 'Content-Type': 'application/json', 'Content-Language': lang });
+      res.end(JSON.stringify(localizeBody(lang, data)));
     };
 
     // D13 & H1: Loopback Host header validation
     const hostHeader = req.headers.host || '';
     const isLoopbackHost = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader);
     if (!isLoopbackHost) {
-      sendJson(403, { error: 'Access forbidden: Host header must be loopback (D13)' });
+      sendJson(403, { error: t('http.forbidden_host') });
       return;
     }
 
@@ -127,7 +146,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         }
       }
       if (!bearerOk && !cookieOk) {
-        sendJson(401, { error: 'Unauthorized: valid session or Bearer token required' });
+        sendJson(401, { error: t('http.unauthorized_session') });
         return;
       }
     } else if (!isHealthEndpoint) {
@@ -140,7 +159,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       const providedToken = tokenFromHeader || tokenFromQuery;
 
       if (!providedToken || !safeCompare(providedToken, orchestrator.config.authToken)) {
-        sendJson(401, { error: 'Unauthorized: valid Bearer token required (D13, N6)' });
+        sendJson(401, { error: t('http.unauthorized_token') });
         return;
       }
     }
@@ -154,7 +173,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           bytes += chunk.length;
           if (bytes > maxBytes) {
             req.pause();
-            reject(new PayloadTooLargeError('Payload too large'));
+            reject(new PayloadTooLargeError(t('http.payload_too_large')));
             return;
           }
           body += chunk.toString();
@@ -167,12 +186,12 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           try {
             const parsed = JSON.parse(body);
             if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-              reject(new JsonParseError('JSON body must be an object'));
+              reject(new JsonParseError(t('http.json_not_object')));
               return;
             }
             resolve(parsed);
           } catch {
-            reject(new JsonParseError('Invalid JSON'));
+            reject(new JsonParseError(t('http.invalid_json')));
           }
         });
         req.on('error', reject);
@@ -220,7 +239,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const body = (await readJson()) as unknown as CreateTicketInput;
           // P5: a ticket names one repo (repo_url), a list (repos) or an existing hub (hub_url).
           if (!body.source_pr_url && (!body.title || (!body.repo_url && !body.repos && !body.hub_url))) {
-            sendJson(400, { error: "Field 'title' and one of 'repo_url', 'repos' or 'hub_url' are required" });
+            sendJson(400, { error: t('ticket.fields_required') });
             return;
           }
           // The hub-team check needs the agents the image really carries.
@@ -248,7 +267,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (pathname === '/api/v1/issues/assigned' && method === 'GET') {
         const provider = parsedUrl.searchParams.get('provider') || 'github';
         if (provider !== 'github' && provider !== 'jira') {
-          sendJson(400, { error: `Unknown issue provider: ${provider}` });
+          sendJson(400, { error: t('issues.unknown_provider', { provider }) });
           return;
         }
         if (provider === 'jira') {
@@ -389,7 +408,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const body = await readJson();
           const list: unknown = body.favorites;
           if (!Array.isArray(list) || list.some((u) => typeof u !== 'string' || !validateRepoUrl(u))) {
-            sendJson(400, { error: "'favorites' must be a list of GitHub or Azure Repos URLs" });
+            sendJson(400, { error: t('repos.favorites_invalid') });
             return;
           }
           sendJson(200, { favorites: orchestrator.settingsRepo.setFavoriteRepos(list as string[]) });
@@ -504,7 +523,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'GET') {
           const ticket = orchestrator.ticketRepo.get(ticketId);
           if (!ticket) {
-            sendJson(404, { error: 'Ticket not found' });
+            sendJson(404, { error: t('ticket.not_found') });
             return;
           }
           sendJson(200, ticket);
@@ -523,7 +542,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             await orchestrator.refreshImageAgents();
             const updated = orchestrator.ticketRepo.update(ticketId, body);
             if (!updated) {
-              sendJson(404, { error: 'Ticket not found' });
+              sendJson(404, { error: t('ticket.not_found') });
               return;
             }
             sendJson(200, updated);
@@ -569,7 +588,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const body = await readJson();
           const ticketId = String(body.ticket_id || '');
           if (!ticketId) {
-            sendJson(400, { error: "'ticket_id' is required" });
+            sendJson(400, { error: t('run.ticket_id_required') });
             return;
           }
           try {
@@ -593,7 +612,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         const runId = runStartMatch[1];
         const existingRun = orchestrator.runRepo.get(runId);
         if (!existingRun) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         const body = await readJson();
@@ -626,7 +645,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         const runId = runCancelMatch[1];
         const existingRun = orchestrator.runRepo.get(runId);
         if (!existingRun) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         const resObj = await orchestrator.cancelRun(runId, 'cancelled');
@@ -640,7 +659,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runDeliverMatch && method === 'POST') {
         const runId = runDeliverMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         try {
@@ -663,7 +682,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runUpgradeMatch && method === 'POST') {
         const runId = runUpgradeMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         const body = await readJson();
@@ -684,7 +703,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runProceedMatch && method === 'POST') {
         const runId = runProceedMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         try {
@@ -704,7 +723,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runApproveMatch && method === 'POST') {
         const runId = runApproveMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         try {
@@ -725,7 +744,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runNudgeMatch && method === 'POST') {
         const runId = runNudgeMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         const body = await readJson(64 * 1024);
@@ -887,7 +906,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         const runId = decodeURIComponent(artifactsSessionMatch[1]);
         const run = orchestrator.runRepo.get(runId);
         if (!run) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         const now = Date.now();
@@ -943,7 +962,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             res.end(file.content);
             return;
           }
-          sendJson(404, { error: 'Not found' });
+          sendJson(404, { error: t('http.not_found') });
         } catch (err: unknown) {
           if (err instanceof NotFoundError || err instanceof ArtifactNotFoundError) {
             sendJson(404, { error: err.message });
@@ -974,7 +993,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             const to = parsedUrl.searchParams.get('agent') || options.from;
             const reason = parsedUrl.searchParams.get('reason') || 'relanzado a mano';
             const handoff = await orchestrator.relaunchHandoff(runId, name, to, reason.slice(0, 200));
-            sendJson(200, { ...options, handoff });
+            // The handoff is for the agent (it goes into the run): never translated.
+            const agents = options.agents.map((a) => ({ ...a, ...(a.reason ? { reason: localize(lang, a.reason) } : {}) }));
+            sendJson(200, { ...options, agents, handoff });
           } else {
             const body = await readJson(128 * 1024);
             sendJson(200, await orchestrator.relaunchAgent(runId, name, body));
@@ -998,7 +1019,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runFinishMatch && method === 'POST') {
         const runId = runFinishMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         try {
@@ -1019,7 +1040,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runTeamStatusMatch && method === 'GET') {
         const runId = runTeamStatusMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         try {
@@ -1040,7 +1061,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (runTerminalsMatch && method === 'GET') {
         const runId = runTerminalsMatch[1];
         if (!orchestrator.runRepo.get(runId)) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         try {
@@ -1061,21 +1082,21 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         const runId = runTransitionMatch[1];
         const existingRun = orchestrator.runRepo.get(runId);
         if (!existingRun) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         const body = await readJson();
         const newState = body.state as RunState;
         const reason = body.reason ? String(body.reason) : undefined;
         if (!newState) {
-          sendJson(400, { error: "'state' is required" });
+          sendJson(400, { error: t('run.state_required') });
           return;
         }
         // D1: /transition only allows cancel and transitions that do not skip verification or PR
         const DISALLOWED_STATES = new Set<RunState>(['finished', 'pr_ready', 'verifying']);
         if (DISALLOWED_STATES.has(newState)) {
           sendJson(400, {
-            error: `Transition to '${newState}' is not allowed: /transition only allows cancel and transitions that do not skip verification or PR (D1)`,
+            error: t('run.transition_not_allowed', { state: newState }),
           });
           return;
         }
@@ -1089,13 +1110,13 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         const runId = runCostMatch[1];
         const existingRun = orchestrator.runRepo.get(runId);
         if (!existingRun) {
-          sendJson(404, { error: `Run '${runId}' not found` });
+          sendJson(404, { error: t('run.not_found_id', { id: runId }) });
           return;
         }
         const body = await readJson();
         const costUsd = Number(body.cost_usd);
         if (isNaN(costUsd) || !isFinite(costUsd) || costUsd < 0) {
-          sendJson(400, { error: "'cost_usd' must be a non-negative finite number" });
+          sendJson(400, { error: t('run.cost_invalid') });
           return;
         }
         orchestrator.costTracker.recordCost(runId, costUsd);
@@ -1110,7 +1131,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'GET') {
           const run = orchestrator.runRepo.get(runId);
           if (!run) {
-            sendJson(404, { error: 'Run not found' });
+            sendJson(404, { error: t('run.not_found') });
             return;
           }
           sendJson(200, orchestrator.annotateRun(run));
@@ -1119,7 +1140,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'DELETE') {
           const r = orchestrator.runRepo.get(runId);
           if (!r) {
-            sendJson(404, { error: 'Run not found' });
+            sendJson(404, { error: t('run.not_found') });
             return;
           }
           const force = parsedUrl.searchParams.get('force') === 'true';
@@ -1168,14 +1189,14 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         }
         if (method === 'PUT') {
           if (!isValidAgent(agent)) {
-            sendJson(400, { error: `Invalid agent '${agent}' (N8)` });
+            sendJson(400, { error: t('settings.invalid_agent_n8', { agent }) });
             return;
           }
           const body = await readJson();
           const configJson = String(body.config_json || '');
           const provider = body.provider ? String(body.provider) : undefined;
           if (!configJson) {
-            sendJson(400, { error: "'config_json' is required" });
+            sendJson(400, { error: t('settings.config_json_required') });
             return;
           }
           // pi: a provider saved without a key keeps the stored one (Ajustes never shows it).
@@ -1224,7 +1245,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const extra: string[] = [];
           if (loginMatch[1] === 'azure' && body.tenant !== undefined && body.tenant !== null && body.tenant !== '') {
             if (typeof body.tenant !== 'string' || !AZURE_TENANT_RE.test(body.tenant.trim())) {
-              sendJson(400, { error: "'tenant' must be a tenant id (GUID) or domain (contoso.onmicrosoft.com)" });
+              sendJson(400, { error: t('settings.tenant_invalid') });
               return;
             }
             extra.push('--tenant', body.tenant.trim());
@@ -1241,7 +1262,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (sub === '/code' && method === 'POST') {
           const body = await readJson();
           if (typeof body.code !== 'string' || !body.code.trim()) {
-            sendJson(400, { error: "'code' must be a non-empty string" });
+            sendJson(400, { error: t('settings.code_invalid') });
             return;
           }
           try {
@@ -1274,7 +1295,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'PUT') {
           const body = await readJson();
           if (typeof body.subscription_id !== 'string' || !/^[0-9a-fA-F-]{36}$/.test(body.subscription_id)) {
-            sendJson(400, { error: "'subscription_id' must be a subscription id (GUID)" });
+            sendJson(400, { error: t('settings.subscription_invalid') });
             return;
           }
           try {
@@ -1301,12 +1322,12 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'PUT') {
           const body = await readJson();
           if (!validateGitHubToken(body.token)) {
-            sendJson(400, { error: "'token' must be a GitHub token (letters, digits and _)" });
+            sendJson(400, { error: t('settings.github_token_invalid') });
             return;
           }
           const login = body.login === undefined || body.login === null || body.login === '' ? null : body.login;
           if (login !== null && !validateGitHubLogin(login)) {
-            sendJson(400, { error: "'login' is not a valid GitHub login" });
+            sendJson(400, { error: t('settings.github_login_invalid') });
             return;
           }
           sendJson(200, orchestrator.settingsRepo.setGitHubCredential(body.token, login));
@@ -1333,11 +1354,11 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const agentsEnabled = body.agents_enabled !== false;
 
           if (!validateJiraSite(site)) {
-            sendJson(400, { error: "'site' must be a Jira Cloud URL (https://<name>.atlassian.net)" });
+            sendJson(400, { error: t('settings.jira_site_invalid') });
             return;
           }
           if (!validateJiraEmail(email)) {
-            sendJson(400, { error: "'email' is required and must be a valid email" });
+            sendJson(400, { error: t('settings.jira_email_invalid') });
             return;
           }
           let token = typeof body.token === 'string' ? body.token.trim() : '';
@@ -1347,7 +1368,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             // changed without retyping the token (the API never shows it).
             const existing = orchestrator.settingsRepo.getJiraCredential();
             if (!existing) {
-              sendJson(400, { error: "'token' is required" });
+              sendJson(400, { error: t('settings.jira_token_required') });
               return;
             }
             token = existing.token;
@@ -1397,12 +1418,12 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const body = await readJson();
           const agents = body.agents_enabled === undefined ? undefined : body.agents_enabled;
           if (agents !== undefined && typeof agents !== 'boolean') {
-            sendJson(400, { error: "'agents_enabled' must be a boolean" });
+            sendJson(400, { error: t('settings.ado_agents_enabled_invalid') });
             return;
           }
           if (body.pat === undefined && body.org_url === undefined) {
             if (agents === undefined || !repo.getAzureDevOpsCredential()) {
-              sendJson(400, { error: "'org_url' and 'pat' are required" });
+              sendJson(400, { error: t('settings.ado_required') });
               return;
             }
             sendJson(200, repo.setAzureDevOpsAgentsEnabled(agents));
@@ -1410,12 +1431,12 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           }
           const orgUrl = normalizeAzureOrgUrl(String(body.org_url ?? ''));
           if (!orgUrl) {
-            sendJson(400, { error: "'org_url' must be https://dev.azure.com/<organización>" });
+            sendJson(400, { error: t('settings.ado_org_url_invalid') });
             return;
           }
           const pat = String(body.pat ?? '').trim();
           if (!/^[A-Za-z0-9]{20,200}$/.test(pat)) {
-            sendJson(400, { error: "'pat' must be an Azure DevOps personal access token" });
+            sendJson(400, { error: t('settings.ado_pat_invalid') });
             return;
           }
           let who: { name: string; email?: string };
@@ -1474,7 +1495,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
 
       if (pathname === '/api/v1/setup') {
         if (method === 'GET') {
-          const setup = await orchestrator.getSetupState();
+          const setup = localizeSetup(await orchestrator.getSetupState());
           sendJson(200, { ...setup, cooldowns: orchestrator.getAgentBudgetCooldowns() });
           return;
         }
@@ -1493,7 +1514,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             const sel: unknown = body.agents_selected;
             if (!Array.isArray(sel) || sel.some((a) => typeof a !== 'string' || !isSetupAgent(a))) {
               sendJson(400, {
-                error: `'agents_selected' must be a list of the agents the image supports: ${SETUP_AGENTS.join(', ')}`,
+                error: t('setup.agents_selected_invalid', { agents: SETUP_AGENTS.join(', ') }),
               });
               return;
             }
@@ -1501,7 +1522,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           }
           if (body.setup_done !== undefined) {
             if (typeof body.setup_done !== 'boolean') {
-              sendJson(400, { error: "'setup_done' must be a boolean" });
+              sendJson(400, { error: t('setup.setup_done_invalid') });
               return;
             }
             selection.setup_done = body.setup_done;
@@ -1514,7 +1535,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             if (v === null) selection.suggestions_model = null;
             else if (typeof v === 'string') selection.suggestions_model = v.trim() || null;
             else {
-              sendJson(400, { error: "'suggestions_model' must be a string or null" });
+              sendJson(400, { error: t('setup.suggestions_model_invalid') });
               return;
             }
           }
@@ -1523,14 +1544,14 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             if (v === null) selection.default_model = null;
             else if (typeof v === 'string') selection.default_model = v.trim() || null;
             else {
-              sendJson(400, { error: "'default_model' must be a string or null" });
+              sendJson(400, { error: t('setup.default_model_invalid') });
               return;
             }
           }
           if (body.models !== undefined) {
             const m = body.models;
             if (!Array.isArray(m) || m.some((x) => typeof x !== 'string')) {
-              sendJson(400, { error: "'models' must be an array of strings" });
+              sendJson(400, { error: t('setup.models_invalid') });
               return;
             }
             const sanitized = (m as string[]).map((x) => x.trim()).filter(Boolean);
@@ -1545,7 +1566,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             return;
           }
           orchestrator.saveSetup(selection);
-          sendJson(200, await orchestrator.getSetupState());
+          sendJson(200, localizeSetup(await orchestrator.getSetupState()));
           return;
         }
       }
@@ -1556,7 +1577,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         const body = await readJson(16 * 1024);
         const baseUrl = typeof body.base_url === 'string' ? body.base_url.trim() : '';
         if (!baseUrl || !normalizeProviderBase(baseUrl)) {
-          sendJson(400, { error: "'base_url' must be an http(s) URL" });
+          sendJson(400, { error: t('setup.base_url_invalid') });
           return;
         }
         const apiKey = typeof body.api_key === 'string' && body.api_key.trim() ? body.api_key.trim() : undefined;
@@ -1568,7 +1589,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           if (err instanceof ProviderModelsError) {
             sendJson(502, { error: err.message });
           } else {
-            sendJson(502, { error: 'could not list the provider models' });
+            sendJson(502, { error: t('setup.models_failed') });
           }
         }
         return;
@@ -1585,7 +1606,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (pathname === '/api/v1/system/restart' && method === 'POST') {
         const onRestart = hooks.onRestart;
         if (!onRestart) {
-          sendJson(501, { error: 'this orchestrator process cannot restart itself' });
+          sendJson(501, { error: t('system.cannot_restart') });
           return;
         }
         res.once('finish', () => setImmediate(onRestart));
@@ -1630,7 +1651,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (pathname === '/api/v1/repos/branches' && method === 'GET') {
         const url = String(parsedUrl.searchParams.get('url') || '').trim();
         if (!validateRepoUrl(url)) {
-          sendJson(400, { error: "'url' must be a GitHub or Azure Repos URL" });
+          sendJson(400, { error: t('repos.url_invalid') });
           return;
         }
         sendJson(200, await orchestrator.repoBranches(url));
@@ -1639,7 +1660,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (pathname === '/api/v1/repos/hubs' && method === 'GET') {
         const url = String(parsedUrl.searchParams.get('url') || '').trim();
         if (!validateRepoUrl(url)) {
-          sendJson(400, { error: "'url' must be a GitHub or Azure Repos URL" });
+          sendJson(400, { error: t('repos.url_invalid') });
           return;
         }
         sendJson(200, { hubs: await orchestrator.hubsUsingRepo(url) });
@@ -1648,7 +1669,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (pathname === '/api/v1/hubs/empty' && method === 'GET') {
         const url = String(parsedUrl.searchParams.get('url') || '').trim();
         if (!validateRepoUrl(url)) {
-          sendJson(400, { error: "'url' must be a GitHub or Azure Repos URL" });
+          sendJson(400, { error: t('repos.url_invalid') });
           return;
         }
         sendJson(200, await orchestrator.hubRepoEmpty(url));
@@ -1659,14 +1680,14 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         const name = String(parsedUrl.searchParams.get('name') || '').trim();
         const token = orchestrator.settingsRepo.getGitHubToken();
         if (!token) {
-          sendJson(200, { ok: false, error: 'Sin sesión de GitHub: conéctala en Ajustes' });
+          sendJson(200, { ok: false, error: t('hubs.no_github_session') });
           return;
         }
         try {
           const info = await orchestrator.github.orgInfo(token, name);
-          if (!info.exists) sendJson(200, { ok: false, error: `No encuentro la organización «${name}» en GitHub (o tu sesión no la ve)` });
-          else if (info.member === false) sendJson(200, { ok: false, error: `No eres miembro de «${name}»: no podrás crear el repo ahí` });
-          else sendJson(200, { ok: true, note: info.member === null ? 'Existe; si no tienes permiso para crear repos ahí, GitHub lo dirá al crear el hub' : null });
+          if (!info.exists) sendJson(200, { ok: false, error: t('hubs.org_not_found', { name }) });
+          else if (info.member === false) sendJson(200, { ok: false, error: t('hubs.not_member', { name }) });
+          else sendJson(200, { ok: true, note: info.member === null ? t('hubs.org_exists_note') : null });
         } catch (err: unknown) {
           sendJson(200, { ok: false, error: (err as Error).message });
         }
@@ -1712,7 +1733,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
 
       // Progress of the image build in flight, or how the last one ended (Ajustes → Imagen).
       if (pathname === '/api/v1/system/rebuild' && method === 'GET') {
-        sendJson(200, orchestrator.getRebuildStatus());
+        sendJson(200, orchestrator.getRebuildStatus(lang));
         return;
       }
 
@@ -1737,21 +1758,21 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         } = {};
         if (body.agents !== undefined) {
           if (!Array.isArray(body.agents) || body.agents.length === 0) {
-            sendJson(400, { error: "'agents' must be a non-empty array of agent names" });
+            sendJson(400, { error: t('rebuild.agents_invalid') });
             return;
           }
           extras.agents = body.agents.map((a) => String(a));
         }
         if (body.tools !== undefined) {
           if (!Array.isArray(body.tools)) {
-            sendJson(400, { error: "'tools' must be an array of tool group ids" });
+            sendJson(400, { error: t('rebuild.tools_invalid') });
             return;
           }
           extras.tools = body.tools.map((t) => String(t));
         }
         if (body.apt_extra !== undefined) {
           if (!Array.isArray(body.apt_extra)) {
-            sendJson(400, { error: "'apt_extra' must be an array of Debian package names" });
+            sendJson(400, { error: t('rebuild.apt_extra_invalid') });
             return;
           }
           extras.apt_extra = body.apt_extra.map((t) => String(t));
@@ -1770,7 +1791,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       }
 
       // Not found
-      sendJson(404, { error: 'Not found' });
+      sendJson(404, { error: t('http.not_found') });
     } catch (err: unknown) {
       if (err instanceof RebuildInProgressError || err instanceof ConflictError) {
         sendJson(409, { error: (err as Error).message });
@@ -1798,7 +1819,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
       const e = err as Error;
-      sendJson(500, { error: e.message || 'Internal server error' });
+      sendJson(500, { error: e.message || t('http.internal_error') });
     }
   });
 }
