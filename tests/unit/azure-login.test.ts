@@ -221,7 +221,7 @@ describe('Azure login (issue #4 P1)', () => {
 
     assert.strictEqual((await request('/api/v1/settings/azure-login', 'PUT', { subscription_id: 'nope' })).status, 400);
     const other = '44444444-4444-4444-4444-444444444444';
-    assert.match((await request('/api/v1/settings/azure-login', 'PUT', { subscription_id: other })).body.error, /no es de esta sesión/);
+    assert.match((await request('/api/v1/settings/azure-login', 'PUT', { subscription_id: other })).body.error, /is not from this Azure session/, 'English without Accept-Language');
     const put = await request('/api/v1/settings/azure-login', 'PUT', { subscription_id: SUB_B });
     assert.deepStrictEqual(put.body.subscription, { id: SUB_B, name: 'Prod' });
     assert.strictEqual(settingsRepo.getAzureLogin()!.subscription_id, SUB_B);

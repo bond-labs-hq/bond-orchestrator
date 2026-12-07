@@ -355,10 +355,14 @@ describe('HTTP REST API & SSE', () => {
     const startRes400 = await request(`/api/v1/runs/${run.id}/start`, {
       method: 'POST',
       body: {},
+      headers: { 'Accept-Language': 'es' },
     });
     assert.strictEqual(startRes400.status, 400);
     assert.strictEqual(startRes400.body.code, 'github_credential_missing');
     assert.match(startRes400.body.error, /Ajustes/);
+    const startResEn = await request(`/api/v1/runs/${run.id}/start`, { method: 'POST', body: {} });
+    assert.strictEqual(startResEn.body.code, 'github_credential_missing', 'the code does not change with the language');
+    assert.match(startResEn.body.error, /^No GitHub credential: connect it in Settings/);
     assert.strictEqual(orchestrator.runRepo.get(run.id)!.state, 'ready', 'refused before any container; relaunchable once GitHub is connected');
 
     // 2. Mock an infrastructure error in dockerClient -> 500

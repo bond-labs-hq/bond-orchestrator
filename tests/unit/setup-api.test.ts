@@ -80,12 +80,13 @@ async function start(h: Harness): Promise<{ port: number; baseUrl: string }> {
 function makeRequest(h: Harness, port: number) {
   return async (
     urlPath: string,
-    options: { method?: string; body?: unknown; token?: string | null } = {}
+    options: { method?: string; body?: unknown; token?: string | null; lang?: string } = {}
   ): Promise<{ status: number; body: any }> => {
     return new Promise((resolve, reject) => {
       const reqHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
         Host: `127.0.0.1:${port}`,
+        ...(options.lang ? { 'Accept-Language': options.lang } : {}),
       };
       if (options.token !== null) {
         reqHeaders['Authorization'] = `Bearer ${options.token ?? h.orchestrator.config.authToken}`;
@@ -594,7 +595,7 @@ describe('LOOP P1: «Modo loop» through the API', () => {
       const hub = await req('/api/v1/tickets', { method: 'POST', body: { title: 'h', hub_url: 'https://github.com/o/hub.git', target_branch: 'feat/x', loop: { enabled: true } } });
       assert.strictEqual(hub.status, 201, JSON.stringify(hub.body));
       assert.deepStrictEqual(hub.body.loop, { enabled: true, max_iterations: 15 });
-      const single = await req('/api/v1/tickets', { method: 'POST', body: { title: 's', repo_url: 'https://github.com/o/r.git', loop: { enabled: true } } });
+      const single = await req('/api/v1/tickets', { method: 'POST', lang: 'es-ES,es;q=0.9,en;q=0.8', body: { title: 's', repo_url: 'https://github.com/o/r.git', loop: { enabled: true } } });
       assert.strictEqual(single.status, 400);
       assert.match(String(single.body.error), /tickets de hub/);
 
@@ -866,6 +867,91 @@ describe('PUT /settings/credentials/pi: la clave del provider no se pierde al re
       const res = await req('/api/v1/settings/credentials/codex', { method: 'PUT', body: { config_json: doc() } });
       assert.strictEqual(res.status, 200);
       assert.ok(!('apiKey' in JSON.parse(h.settingsRepo.getCredential('codex')!.config_json).providers.lan), 'solo pi');
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Accept-Language: the API answers in English or Spanish', () => {
+  it('error texts follow the header; codes, statuses and fields do not', async () => {
+    const h = makeHarness();
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      const en = await req('/api/v1/nope');
+      const es = await req('/api/v1/nope', { lang: 'es' });
+      assert.deepStrictEqual([en.status, en.body], [404, { error: 'Not found' }]);
+      assert.deepStrictEqual([es.status, es.body], [404, { error: 'No encontrado' }]);
+
+      // A text the core throws (ticket-repo, in Spanish) is re-rendered per request.
+      const body = { title: 's', repo_url: 'https://github.com/o/r.git', loop: { enabled: true } };
+      assert.strictEqual((await req('/api/v1/tickets', { method: 'POST', body })).body.error, 'Loop mode is only available on hub tickets');
+      assert.strictEqual((await req('/api/v1/tickets', { method: 'POST', body, lang: 'es' })).body.error, 'El modo loop solo está disponible en tickets de hub');
+      // ...and one written in English (with a variable) too.
+      const noTitle = { title: '', repo_url: 'https://github.com/o/r.git', base_branch: 'b@d..' };
+      assert.match(String((await req('/api/v1/tickets', { method: 'POST', body: { ...noTitle, title: 't' }, lang: 'es' })).body.error), /^base_branch no válida 'b@d\.\.'$/);
+
+      // Codes stay as they are in both languages.
+      assert.deepStrictEqual((await req('/api/v1/hubs/jobs/0123456789ab', { lang: 'es' })).body, { error: 'hub_job_not_found' });
+      assert.deepStrictEqual((await req('/api/v1/hubs/jobs/0123456789ab')).body, { error: 'hub_job_not_found' });
+
+      // A header with English first stays English; no header is English.
+      assert.strictEqual((await req('/api/v1/nope', { lang: 'en-US,es;q=0.9' })).body.error, 'Not found');
+      assert.strictEqual((await req('/api/v1/nope', { lang: 'en;q=0.5,es-MX' })).body.error, 'No encontrado');
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /system/rebuild: the shared build status is rendered in each client language', async () => {
+    const h = makeHarness();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let progressed!: () => void;
+    const started = new Promise<void>((resolve) => { progressed = resolve; });
+    (h.orchestrator as unknown as { rebuildImpl: (i: string, o?: { on_progress?: (p: unknown) => void }) => Promise<void> }).rebuildImpl =
+      async (_image, options) => {
+        options?.on_progress?.({ step: 0, total: 0, detail: 'Preparando el build…', detail_key: 'rebuild.preparing' });
+        progressed();
+        await gate;
+      };
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      const build = req('/api/v1/system/rebuild', { method: 'POST', body: {} });
+      await started;
+      assert.strictEqual((await req('/api/v1/system/rebuild')).body.detail, 'Preparing the build…');
+      assert.strictEqual((await req('/api/v1/system/rebuild', { lang: 'es' })).body.detail, 'Preparando el build…');
+      // A second build at the same time: 409 in the client's language.
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: {}, lang: 'es' })).body.error, 'Ya hay una reconstrucción en marcha');
+      assert.strictEqual((await req('/api/v1/system/rebuild', { method: 'POST', body: {} })).body.error, 'A rebuild is already in progress');
+      release();
+      assert.strictEqual((await build).status, 200);
+      const en = (await req('/api/v1/system/rebuild')).body;
+      assert.strictEqual(en.detail, 'Image ready');
+      assert.strictEqual(en.detail_key, undefined, 'the key stays inside');
+      assert.strictEqual((await req('/api/v1/system/rebuild', { lang: 'es' })).body.detail, 'Imagen lista');
+    } finally {
+      h.server.close();
+      fs.rmSync(h.tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /setup: the tool groups of Ajustes → Imagen in the client language', async () => {
+    const h = makeHarness();
+    const { port } = await start(h);
+    const req = makeRequest(h, port);
+    try {
+      const pick = (body: any, id: string) => body.catalog.find((g: { id: string }) => g.id === id);
+      const en = (await req('/api/v1/setup')).body;
+      const es = (await req('/api/v1/setup', { lang: 'es' })).body;
+      assert.deepStrictEqual([pick(en, 'busqueda').label, pick(en, 'busqueda').description], ['Code search', 'ast-grep and shellcheck']);
+      assert.deepStrictEqual([pick(es, 'busqueda').label, pick(es, 'busqueda').description], ['Búsqueda de código', 'ast-grep y shellcheck']);
+      assert.strictEqual(pick(en, 'busqueda').size_mb, pick(es, 'busqueda').size_mb);
+      assert.deepStrictEqual(en.catalog.map((g: { id: string }) => g.id), es.catalog.map((g: { id: string }) => g.id));
     } finally {
       h.server.close();
       fs.rmSync(h.tempDir, { recursive: true, force: true });
