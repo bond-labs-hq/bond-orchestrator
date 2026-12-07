@@ -404,7 +404,9 @@ Los dos se distribuyen con manifiestos JSON con `url` y `sha256` por plataforma
     `~/.local/bin/bond-app -> Bond.app/Contents/MacOS/Bond`; en Windows,
     `%LOCALAPPDATA%\Programs\bond-app\`, que se añade al `PATH` del usuario.
   - Su home es `~/.config/bond-app` (o `$HERDR_APP_HOME`, la variable de herdr-app que Bond
-    conserva). Bond tiene su propio lanzador de escritorio.
+    conserva). En Linux, `setup` escribe además su entrada de escritorio
+    (`applications/bond-app.desktop`) y su icono (`icons/hicolor/scalable/apps/bond-app.svg`)
+    como el `install.sh` de Bond; si ya estaba instalado, solo cuando falta alguno.
 - **`hc` (`herdr-core`)** — Sigue siendo el de herdr. Manifiesto: `https://releases.herdr.dev/core/latest.json` (y `https://releases.herdr.dev/core/<versión>/manifest.json`)
   - Formato: `{ version, generation, notes, targets: { "<target>": { url, sha256 } } }` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64` en `.tar.gz`, y `windows-x86_64` en `.zip`).
   - Contenido del archivo: binario `herdr-core` (`herdr-core.exe` en Windows) (más `LICENSE`, `THIRD-PARTY-NOTICES`).

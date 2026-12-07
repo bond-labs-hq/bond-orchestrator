@@ -333,8 +333,14 @@ describe('bond-app setup (P2)', () => {
     // versions put in herdr-app (oldInstall, before the run).
     assert.ok(!fs.existsSync(path.join(herdrAppHome, 'layouts', 'bond.json')));
     assert.ok(!fs.existsSync(path.join(herdrAppHome, 'mods', 'bond-board')));
-    assert.ok(!fs.existsSync(path.join(xdgDataHome, 'applications', 'bond-app.desktop')));
     assert.ok(res.steps.some((st) => st.id === 'legacy-app' && /removed 6 item/.test(st.detail)), JSON.stringify(res.steps));
+    // The old launcher's entry made way for Bond's own, as its install.sh writes it.
+    const desktop = fs.readFileSync(path.join(xdgDataHome, 'applications', 'bond-app.desktop'), 'utf8');
+    assert.match(desktop, /^StartupWMClass=bond-app$/m);
+    assert.match(desktop, /^Icon=bond-app$/m);
+    assert.ok(desktop.includes(`Exec=${bondAppLink}\n`), desktop);
+    assert.strictEqual(fs.readFileSync(path.join(xdgDataHome, 'icons', 'hicolor', 'scalable', 'apps', 'bond-app.svg'), 'utf8'), '<svg/>\n');
+    assert.ok(commandsRun.some((c) => c.cmd === 'update-desktop-database'));
 
     // Data dir 0700 & token 0600 & setup.json
     if (process.platform !== 'win32') {
@@ -357,6 +363,54 @@ describe('bond-app setup (P2)', () => {
     assert.strictEqual(fetchCalls.length, 0);
     assert.ok(!commandsRun.some((c) => c.cmd === 'npm' && c.args[0] === 'install'));
     assert.strictEqual(readSetupRecord(dataDir)!.at, '2026-11-25T16:00:00.000Z');
+  });
+
+  it('restores Bond\'s launcher entry and icon when Bond is installed without them, and keeps an edited one', { skip: process.platform === 'win32' }, async () => {
+    const installDir = path.join(xdgDataHome, 'bond-app');
+    const binDir = path.join(homeDir, '.local', 'bin');
+    fs.mkdirSync(installDir, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'bond-app'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(installDir, 'bond-app.svg'), '<svg id="bond"/>\n');
+    fs.symlinkSync(path.join(installDir, 'bond-app'), path.join(binDir, 'bond-app'));
+    fs.writeFileSync(path.join(binDir, 'hc'), '#!/bin/sh\n', { mode: 0o755 });
+
+    const commandsRun: string[] = [];
+    const deps = baseDeps({
+      fetch: async () => {
+        throw new Error('nothing to download');
+      },
+      runCommand: async (cmd, args) => {
+        commandsRun.push(cmd);
+        if (cmd === 'docker' && args[0] === '--version') return okCmd('Docker version 27.3.1');
+        if (cmd === 'docker' && args[0] === 'info') return okCmd('27.3.1');
+        if (cmd === 'docker' && args[0] === 'image') return failCmd('No such image');
+        if (cmd === 'bond-app' || cmd.endsWith('/bond-app')) return okCmd('bond-app 1.0.0');
+        if (cmd === 'hc' || cmd.endsWith('/hc')) return okCmd('hc 0.1.22');
+        if (cmd === 'bond') return okCmd(`bond ${BOND_PIN}`);
+        if (cmd === 'npm' && args[0] === 'ls') return okCmd(npmLsGlobal(PKG_VERSION));
+        return failCmd(`unexpected: ${cmd}`);
+      },
+    });
+
+    const desktop = path.join(xdgDataHome, 'applications', 'bond-app.desktop');
+    const icon = path.join(xdgDataHome, 'icons', 'hicolor', 'scalable', 'apps', 'bond-app.svg');
+
+    const dry = await runSetup({ yes: true, dryRun: true, deps });
+    assert.ok(dry.steps.some((st) => st.id === 'launcher' && st.detail.startsWith('would write')), JSON.stringify(dry.steps));
+    assert.ok(!fs.existsSync(desktop));
+
+    const res = await runSetup({ yes: true, deps });
+    assert.ok(res.steps.some((st) => st.id === 'launcher' && st.ok && !st.skipped), JSON.stringify(res.steps));
+    assert.match(fs.readFileSync(desktop, 'utf8'), /^StartupWMClass=bond-app$/m);
+    assert.strictEqual(fs.readFileSync(icon, 'utf8'), '<svg id="bond"/>\n');
+    assert.ok(commandsRun.includes('dbus-send'));
+
+    // Bond was already there: an entry the user edited stays as it is.
+    fs.writeFileSync(desktop, 'edited');
+    const again = await runSetup({ yes: true, deps });
+    assert.ok(!again.steps.some((st) => st.id === 'launcher'), JSON.stringify(again.steps));
+    assert.strictEqual(fs.readFileSync(desktop, 'utf8'), 'edited');
   });
 
   it('aborts on sha256 mismatch without touching existing installed binary', { skip: process.platform === 'win32' }, async () => {

@@ -37,6 +37,7 @@ import {
   legacyHerdrAppHome,
 } from './paths.ts';
 import { restrictPath } from './permissions.ts';
+import { installLinuxLauncher, linuxLauncherPaths } from './linux-launcher.ts';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -898,6 +899,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
   let appVersion = detectedApp.version;
   let appBinPath = detectedApp.binPath;
   const appNeedsInstall = !appVersion || compareVersions(appVersion, MIN_BOND_APP_VERSION) < 0;
+  let bondAppInstalledNow = false;
 
   if (!appNeedsInstall) {
     const detail = `${appVersion} (>= ${MIN_BOND_APP_VERSION})`;
@@ -923,6 +925,38 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
     if (res.binPath) appBinPath = res.binPath;
     logStep('✓', 'Bond (bond-app)', res.detail);
     steps.push({ id: 'bond-app', ok: true, detail: res.detail });
+    bondAppInstalledNow = res.installed;
+  }
+
+  // Bond's launcher entry and icon, as its install.sh writes them; also restores them when an
+  // earlier setup installed Bond without them (the window then showed a generic icon).
+  if (platform === 'linux') {
+    const launcher = linuxLauncherPaths(xdgDataHome);
+    const missing = !fs.existsSync(launcher.desktop) || !fs.existsSync(launcher.icon);
+    if (dryRun) {
+      if (bondAppInstalledNow || missing) {
+        const detail = `would write ${launcher.desktop} and ${launcher.icon}`;
+        logStep('✓', 'Bond launcher', detail);
+        steps.push({ id: 'launcher', ok: true, skipped: true, detail });
+      }
+    } else {
+      const res = await installLinuxLauncher({
+        xdgDataHome,
+        appInstallDir,
+        bondAppBin: path.join(localBinDir, 'bond-app'),
+        force: bondAppInstalledNow,
+        runCommand,
+      });
+      if (res.status === 'written') {
+        const detail = `${res.paths.desktop} and its icon`;
+        logStep('✓', 'Bond launcher', detail);
+        steps.push({ id: 'launcher', ok: true, detail });
+      } else if (res.status === 'no-icon' && missing) {
+        const detail = `no ${res.iconSource} to take the icon from; Bond's install.sh adds the launcher`;
+        logStep('!', 'Bond launcher', detail);
+        steps.push({ id: 'launcher', ok: true, skipped: true, detail });
+      }
+    }
   }
 
   const detectedHc = await detectBinaryVersion('hc', localBinDir, platform, runCommand);
