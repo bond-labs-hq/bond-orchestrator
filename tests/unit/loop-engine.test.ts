@@ -343,6 +343,23 @@ describe('the loop engine (LOOP P3)', () => {
     assert.match(String(run.failure_reason), /evaluación negativa: revisa docs\/loops\/r\.md/);
   });
 
+  it('a finished loop starts again while the run lives (ticket ea927101)', async () => {
+    const { o, hc, runId } = await setup();
+    await o.startLoop(runId);
+    await o.handleLoopRequest(runId, { cmd: 'loop-next', agent: 'claude/gru', progress: true, summary: 'vuelta' }, async () => {});
+    await o.handleLoopRequest(runId, { cmd: 'loop-finish', agent: 'claude/gru', result: 'fail', report: 'docs/loops/r.md' }, async () => {});
+    let run = o.runRepo.get(runId)!;
+    assert.strictEqual(run.loop_state, 'finished');
+    assert.strictEqual(run.state, 'waiting');
+    // The person starts another loop: it restarts from iteration 0 and the run goes on.
+    run = await o.startLoop(runId, { instructions: 'otra vez' });
+    assert.strictEqual(run.loop_state, 'running');
+    assert.strictEqual(run.loop_iteration, 0);
+    assert.strictEqual(run.state, 'running');
+    assert.match(hc.sent.at(-1)!.text, /\[bond-app loop\] Arranca el modo loop/);
+    assert.ok(events(o, runId).filter((e) => e.payload.event === 'loop.started').length >= 2);
+  });
+
   it('the person pauses and stops; a question waiting when the loop stops gets an answer that says so', async () => {
     const { o, hc, runId } = await setup();
     await o.startLoop(runId);
