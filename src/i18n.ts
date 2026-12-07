@@ -268,6 +268,7 @@ export const CATALOG = {
   'ticket.hub_base_only_hub': { en: "hub_base only applies to a ticket with 'hub_url'", es: "hub_base solo se aplica a un ticket con 'hub_url'" },
   'ticket.base_only_single': { en: "base_branch only applies to a single-repo ticket; change 'repos' or 'hub_base'", es: "base_branch solo se aplica a un ticket de un solo repo; cambia 'repos' o 'hub_base'" },
   'ticket.azure_subscription_invalid': { en: "Field 'azure_subscription' must be a subscription id (GUID) or null", es: "El campo 'azure_subscription' debe ser un id de suscripción (GUID) o null" },
+  'ticket.memory_gib_invalid': { en: "Field 'memory_gib' must be an integer from {min} to {max} GiB, or null to inherit the orchestrator's memory", es: "El campo 'memory_gib' debe ser un entero de {min} a {max} GiB, o null para heredar la memoria del orquestador" },
 
   // --- Settings ---------------------------------------------------------------------------------
   'settings.invalid_agent_n8': { en: "Invalid agent '{agent}' (N8)", es: "Agente no válido '{agent}' (N8)" },

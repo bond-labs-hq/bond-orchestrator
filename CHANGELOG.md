@@ -2,6 +2,7 @@
 
 ## Sin publicar
 
+- **Memoria del contenedor por ticket.** Los tickets llevan ahora una columna `memory_gib` (entero de 2 a 64 GiB, `NULL` = la memoria del orquestador, `BOND_APP_MEMORY`): el contenedor se crea con ese tamaño al lanzar el run y `PATCH /api/v1/tickets/:id` con `memory_gib` la cambia en cualquier momento y, si hay run vivo con contenedor, la aplica en caliente con `docker update --memory` sin reiniciar el contenedor. La interfaz («Memoria del contenedor…» en el menú de la tarjeta y «Memoria GiB» al crear el ticket) llega con Bond. El texto de validación va por el catálogo i18n (`ticket.memory_gib_invalid`).
 - **Bond tiene su icono y su entrada en el menú en Linux.** `setup` instalaba Bond sin `bond-app.desktop` ni su icono, así que Plasma mostraba un icono genérico (la «W» de Wayland) en su ventana. Ahora los escribe como el `install.sh` de Bond (`~/.local/share/applications/bond-app.desktop` con `StartupWMClass=bond-app`, y el icono en `icons/hicolor/scalable/apps/bond-app.svg`, copiado de la carpeta de Bond) y avisa al menú y a Plasma. Si Bond ya estaba instalado, solo los escribe cuando falta alguno, así que volver a pasar `setup` arregla las instalaciones de antes sin tocar una entrada editada ([src/core/linux-launcher.ts](src/core/linux-launcher.ts)).
 
 ## v0.5.0 — 2026-12-07
