@@ -3,16 +3,16 @@
     ".agents/skills/code-context/SKILL.md": "876a66b19f0235803bf0773488e2e53853bbe3496a76f133c30c6c32bf588cb5",
     ".agents/skills/code-context/scripts/repo-map": "7790b2f69bfa04d80fd8d75b1cd0e6ffb3c7d28e9a390a3c4d10ce127883ec84",
     ".agents/skills/git-conventional-commit/LICENSE": "e9a6a5b0fc0dd43dac8d92d5f812df9c5c09782091d78aa1819ea2747dcae721",
-    ".agents/skills/git-conventional-commit/SKILL.md": "8f065caef56ca834f1459119261062e0ba98689b47e8eaadf6238f223471d426",
-    ".agents/skills/git-conventional-commit/references/commit-messages.md": "ad9ba0cb98cf9ada79305d8ce57e169cde9b79fa50849a1e98af24be0586aa0d",
+    ".agents/skills/git-conventional-commit/SKILL.md": "2046ecc5aea15fddd58f685532eba87b4ba1db3ad3e439d02f488c4e328b6bc0",
+    ".agents/skills/git-conventional-commit/references/commit-messages.md": "4b0c38d8ef194f6af33ef6d66f9ba06d1ac2bd324b2b69a62372341a6d40db59",
     ".agents/skills/plan-create/LICENSE": "e9a6a5b0fc0dd43dac8d92d5f812df9c5c09782091d78aa1819ea2747dcae721",
     ".agents/skills/plan-create/SKILL.md": "537d3bba822074e44a99e630c6133d304e4ad8586ea16e95a1ab3a835d1c6355",
     ".agents/skills/plan-create/references/plan-template.md": "c9fa80c40f0cf6a6c1bbdabf64b049a1d5b3a4b38845bfedf51b5935b4d8959e",
-    ".agents/skills/decision-record/SKILL.md": "88246c3e8975ea60d031845900b5299b67f39d3d601203f2ac1a4a70e150d68d",
-    ".agents/skills/decision-record/references/decision-template.md": "51cf19c694929b78ac4c5f1ca495cb0eebc645971556f127847746050630e196",
-    ".agents/skills/decision-record/references/run-template.md": "bb9332a5f27f7fa9444823dbdbb4ec1c872fbc169ce2d4ffae879b706df84b1e",
+    ".agents/skills/decision-record/SKILL.md": "91dba0b14f3680afe4fee5f49a7f87357b91241e76919f8afaa3fb849bf36928",
+    ".agents/skills/decision-record/references/decision-template.md": "01a41bec08e1883a2b802dac3d47458bd339b492518d2a29bca2f72007d99f73",
+    ".agents/skills/decision-record/references/run-template.md": "c2803583cff134ed3db4757d25192cbaa383cb5f7159a92d58033d482601f633",
     ".agents/skills/plan-execute/LICENSE": "e9a6a5b0fc0dd43dac8d92d5f812df9c5c09782091d78aa1819ea2747dcae721",
-    ".agents/skills/plan-execute/SKILL.md": "fd46ccdd68c6e4a4637b2d5832d63feef41d93e0830660a222515c0d4a503bb2",
+    ".agents/skills/plan-execute/SKILL.md": "d6360f7c7cefb783bf453ee99ebf3afc9f832903c44713b451147936d299ee88",
     ".agents/skills/plan-execute/references/execution.md": "9b2d0bd91bbc55a7afa46663d647daaeaf8e880a405bcd055867d227df355c66",
     ".agents/skills/plan-execute/references/progress.md": "eda5ad5178c9e289ec063e2db230fd9d142072fd744aadd892e120b85b39eb34",
     ".claude/commands/accept.md": "484f4085c8d4d74f159ec0d2de28d7bf26585cafc130566afc7dbfdb5fbf9c26",
@@ -35,7 +35,9 @@
     ".claude/skills/git-conventional-commit": "../../.agents/skills/git-conventional-commit",
     ".claude/skills/plan-create": "../../.agents/skills/plan-create",
     ".claude/skills/decision-record": "../../.agents/skills/decision-record",
-    ".claude/skills/plan-execute": "../../.agents/skills/plan-execute"
+    ".claude/skills/plan-execute": "../../.agents/skills/plan-execute",
+    ".claude/skills/bond-artifacts": "../../.agents/skills/bond-artifacts",
+    ".claude/skills/bond-preview": "../../.agents/skills/bond-preview"
   },
   "json": {
     ".pi/mcp.json": [

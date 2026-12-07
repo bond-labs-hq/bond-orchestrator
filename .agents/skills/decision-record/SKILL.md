@@ -48,8 +48,8 @@ in doubt, leave it out; noise is worse than a gap, and `bond decisions check` (a
      --decision "..." --alternatives "..." --link "kind: value"` (repeat `--link` per
      reference), or the same object as JSON on stdin with `--stdin`.
    bond computes the id (`YYYY-MM-DD-slug`, suffix `-2` on same-day collision), the
-   authorship (`decided_by` from your Herdr pane — you do not need to know your own name;
-   outside Herdr it is `user`), links the current branch and HEAD, and writes
+   authorship (`decided_by` from the Herdr pane or the hc agent's `BOND_AGENT`
+   environment variable, with `user` as the fallback), links the current branch and HEAD, and writes
    `<dir>/<id>.md` in the format documented in the
    [decision template](references/decision-template.md). There is no shared index file:
    `bond decisions` lists the records, so parallel branches never conflict over a README.
@@ -91,6 +91,10 @@ in doubt, leave it out; noise is worse than a gap, and `bond decisions check` (a
 9. Report the created id, its status, and any links. If the decision awaits user
    acceptance, say so ("proposed, awaiting your acceptance"). Do not present a `proposed`
    decision as agreed.
+
+## Loop mode (bond-app)
+
+When `printenv BOND_LOOP` prints `1`, nobody from the conversation can accept a decision: record yours as `proposed`. The loop's leader (gru) does not accept them either. It endorses the ones it agrees with with `bond decisions endorse <id>...`, which sets `endorsed_by` and keeps the status, and the person accepts them at the end (`/accept`). Never use `--confirmed-by` in a loop unless you are quoting something the person actually wrote.
 
 ## Runs (delegation records)
 
