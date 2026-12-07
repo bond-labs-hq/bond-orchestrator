@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.1 — 2026-12-07
+
+- Test de regresión: un loop terminado se puede volver a arrancar mientras el run vive (reinicia en la iteración 0 y el run se reanuda). Sin cambios visibles para la persona; la UI que ofrecía «Iniciar loop» de nuevo va en Bond 1.2.1.
+
 ## v0.6.0 — 2026-12-07
 
 - **Memoria del contenedor por ticket.** Los tickets llevan ahora una columna `memory_gib` (entero de 2 a 64 GiB, `NULL` = la memoria del orquestador, `BOND_APP_MEMORY`): el contenedor se crea con ese tamaño al lanzar el run y `PATCH /api/v1/tickets/:id` con `memory_gib` la cambia en cualquier momento y, si hay run vivo con contenedor, la aplica en caliente con `docker update --memory` sin reiniciar el contenedor. La interfaz («Memoria del contenedor…» en el menú de la tarjeta y «Memoria GiB» al crear el ticket) llega con Bond. El texto de validación va por el catálogo i18n (`ticket.memory_gib_invalid`).
