@@ -64,6 +64,7 @@ describe('host tickets: what goes with «Sin contenedor»', () => {
     assert.doesNotThrow(() => validateHostFields({ host: true }, false, 'linux'));
     assert.throws(() => validateHostFields({ host: true, memory_gib: 8 }, false, 'linux'), /memory_gib/);
     assert.doesNotThrow(() => validateHostFields({ host: true, memory_gib: null }, false, 'linux'));
+    assert.throws(() => validateHostFields({ host: true, host_path: '/tmp' }, false, 'linux'), /host_path/);
     assert.doesNotThrow(() => validateHostFields({ host: false, docker: true }, true, 'win32'));
     for (const k of ['docker', 'host_browser', 'compress_context', 'azure_login']) {
       assert.throws(() => validateHostFields({ host: true, [k]: true }, false, 'linux'), new RegExp(`'${k}' does not apply`));

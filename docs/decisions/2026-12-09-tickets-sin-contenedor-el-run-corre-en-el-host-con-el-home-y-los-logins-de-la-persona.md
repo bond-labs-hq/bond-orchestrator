@@ -32,3 +32,5 @@ Worktree de un clon local de la persona (ata el run a ese clon); HOME propio por
 Excepción explícita a la regla de aislamiento del AGENTS.md, solo para tickets host. reconcile no vigila contenedores para estos runs; la carpeta del run hace de volumen y se borra en el teardown.
 
 Para que pi no pregunte por la confianza de la carpeta del run (el contenedor lo trae en la imagen), la carpeta de runs (`~/.bond-app/runs`) se añade una vez a `~/.pi/agent/trust.json` de la persona cuando pi está configurado allí.
+
+Convive con `2026-12-09-tickets-dockerless-en-una-carpeta-del-host` (publicada en 0.7.0): aquel ticket trabaja en una carpeta que ya existe (`host_path`, desde el menú «⋯»); este clona por run desde el alta normal (`host`). Son excluyentes en un mismo ticket y comparten las reglas sin contenedor (sin modelo por defecto de Bond, sin memoria del contenedor).

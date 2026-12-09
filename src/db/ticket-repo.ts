@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { REPO_NAME_RE } from '../core/hub.ts';
 import { azureRepoUrl, parseAzureRepoUrl } from '../core/repo-host.ts';
@@ -205,7 +207,24 @@ export class TicketRepository {
       throw new Error("Ticket 'title' is required");
     }
 
-    const layout = normalizeLayout(input);
+    let hostPath: string | null = null;
+    if (input.host_path !== undefined) {
+      if (typeof input.host_path !== 'string' || !path.isAbsolute(input.host_path.trim())) {
+        throw new Error("Field 'host_path' must be an absolute host directory");
+      }
+      if (input.repo_url || input.repos || input.hub_url || input.source_pr_url || input.issue_url ||
+          input.docker || input.memory_gib || input.host_browser || input.compress_context ||
+          input.azure_login || input.bondify || input.host || input.verify_commands?.length) {
+        throw new Error('Dockerless tickets use a host directory and the local agent configuration');
+      }
+      hostPath = path.normalize(input.host_path.trim());
+      if (!fs.statSync(hostPath, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error("Field 'host_path' must point to an existing host directory");
+      }
+    }
+    const layout = hostPath
+      ? { repo_url: '', base_branch: 'main', hub_url: null, hub_base: null, repos: null }
+      : normalizeLayout(input);
 
     // D1: the linked issue decides the id unless one is given explicitly; the same issue
     // cannot back two tickets.
@@ -264,7 +283,7 @@ export class TicketRepository {
     }
     // Ticket 4ba169ec: a fixed container memory in whole GiB (>= 2), or null to inherit.
     const memoryGib = normalizeMemoryGib(input.memory_gib);
-    const bondify = input.bondify !== false;
+    const bondify = !hostPath && input.bondify !== false;
     if (input.docker !== undefined && typeof input.docker !== 'boolean') {
       throw new Error("Field 'docker' must be a boolean");
     }
@@ -285,11 +304,11 @@ export class TicketRepository {
 
     const stmt = this.db.prepare(`
       INSERT INTO tickets (
-        id, title, description, repo_url, base_branch, target_branch,
+        id, title, description, repo_url, base_branch, target_branch, host_path,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
         hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, memory_gib, docker, host,
         host_browser, compress_context, azure_login, azure_subscription, loop_enabled, loop_max_iterations, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -301,6 +320,7 @@ export class TicketRepository {
       layout.repo_url,
       baseBranch,
       targetBranch,
+      hostPath,
       budgetUsd,
       timeoutMinutes,
       agent,
@@ -397,6 +417,9 @@ export class TicketRepository {
       repos: existing.hub_url || existing.mode === 'single' ? null : existing.repos,
     };
     const layoutKeys = LAYOUT_KEYS.filter((k) => (updates as Record<string, unknown>)[k] !== undefined);
+    if (updates.host_path !== undefined || (existing.host_path && layoutKeys.length > 0)) {
+      throw new Error('The Dockerless ticket workspace is fixed at creation');
+    }
     // Plan bond-app-ticket-desde-pr: a ticket bound to a PR or branch keeps that repo and
     // those branches (they are the PR's); the link itself is not editable either.
     if (existing.source_pr_url && (layoutKeys.length > 0 || (updates.target_branch !== undefined && updates.target_branch !== existing.target_branch))) {
@@ -541,7 +564,7 @@ export class TicketRepository {
     const baseBranch = String(row.base_branch);
     const hubUrl = row.hub_url ? String(row.hub_url) : null;
     // P5 migration: an old ticket (repos NULL) is a list of one.
-    const repos = parseRepos(row.repos) ?? (hubUrl ? [] : [{ url: repoUrl, base_branch: baseBranch }]);
+    const repos = parseRepos(row.repos) ?? (hubUrl || row.host_path ? [] : [{ url: repoUrl, base_branch: baseBranch }]);
     const mode: TicketMode = hubUrl || repos.length >= 2 ? 'hub' : 'single';
     return {
       id: String(row.id),
@@ -551,6 +574,7 @@ export class TicketRepository {
       story: row.story === null || row.story === undefined ? null : String(row.story),
       source_pr_url: row.source_pr_url ? String(row.source_pr_url) : null,
       repo_url: repoUrl,
+      ...(row.host_path ? { host_path: String(row.host_path) } : {}),
       base_branch: baseBranch,
       hub_url: hubUrl,
       hub_base: row.hub_base ? String(row.hub_base) : null,
@@ -620,7 +644,7 @@ function parseRepoAgents(raw: unknown): Record<string, string> {
  * it, a hub waits for its phase (F2), and Windows has no host runs yet.
  */
 export function validateHostFields(
-  input: { host?: unknown; docker?: unknown; host_browser?: unknown; compress_context?: unknown; azure_login?: unknown; memory_gib?: unknown },
+  input: { host?: unknown; host_path?: unknown; docker?: unknown; host_browser?: unknown; compress_context?: unknown; azure_login?: unknown; memory_gib?: unknown },
   isHub: boolean,
   platform: NodeJS.Platform = process.platform
 ): void {
@@ -628,6 +652,8 @@ export function validateHostFields(
     throw new Error("Field 'host' must be a boolean");
   }
   if (input.host !== true) return;
+  // Two ways without a container: a clone per run (host) or an existing folder (host_path), not both.
+  if (input.host_path) throw new Error("Field 'host' does not apply to a ticket in a host folder (host_path)");
   for (const k of ['docker', 'host_browser', 'compress_context', 'azure_login'] as const) {
     if (input[k] === true) throw new Error(`Field '${k}' does not apply to a ticket without a container (host)`);
   }
