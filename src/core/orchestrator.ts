@@ -1584,7 +1584,44 @@ export class Orchestrator {
       const runsMarkedFailed: string[] = [];
 
       const activeRuns = this.runRepo.listActive();
-      const managedContainers = await this.dockerClient.listManagedContainers(this.config.instanceId);
+      const pendingCleanups = this.runRepo.listCleanupPending();
+      for (const run of pendingCleanups) {
+        if (!this.ticketRepo.get(run.ticket_id)?.host_path ||
+            this.startingRuns.has(run.id) || this.inFlightTerminations.has(run.id)) continue;
+        try {
+          await this.teardownRunResources(run.id);
+          this.runRepo.update(run.id, { cleanup_pending: false });
+        } catch {
+          // Retry on the next sweep, including when Docker is unavailable.
+        }
+      }
+      const hostRuns = activeRuns.filter((run) => this.ticketRepo.get(run.ticket_id)?.host_path &&
+        ['queued', 'running', 'waiting', 'blocked'].includes(run.state));
+      if (hostRuns.length) {
+        const terminals = await this.hcClient.listTerminals(undefined, { all: true }).catch(() => null);
+        for (const run of hostRuns) {
+          if (!terminals || this.startingRuns.has(run.id) || this.inFlightTerminations.has(run.id)) continue;
+          const current = this.runRepo.get(run.id);
+          if (!current || current.state !== run.state || current.hc_terminal !== run.hc_terminal) continue;
+          const terminal = terminals.find((term) => term.address === run.hc_terminal && term.name === this.hostTerminalName(run.id));
+          if (!terminal || run.state === 'queued') {
+            await this.terminateRun(run.id, 'failed', 'orphaned_on_restart');
+            runsMarkedFailed.push(run.id);
+          }
+        }
+      }
+
+      const managedContainers = await this.dockerClient.listManagedContainers(this.config.instanceId).catch((error) => {
+        if (isBoot) console.warn('[bond-app] Docker reconciliation unavailable:', (error as Error).message);
+        return null;
+      });
+      if (!managedContainers) {
+        if (!isBoot) {
+          await this.checkAgentExits();
+          await this.checkAgentWaiting();
+        }
+        return { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed };
+      }
 
       const activeContainerNames = new Set(
         activeRuns.map((r) => r.container_name).filter((n): n is string => Boolean(n))
@@ -1625,7 +1662,7 @@ export class Orchestrator {
         for (const r of activeRuns) {
           // Re-read run right before acting (H-A)
           const run = this.runRepo.get(r.id);
-          if (!run) continue;
+          if (!run || this.ticketRepo.get(run.ticket_id)?.host_path) continue;
           if (this.startingRuns.has(run.id) || this.inFlightTerminations.has(run.id)) {
             continue;
           }
@@ -1844,7 +1881,7 @@ export class Orchestrator {
         );
 
         for (const r of activeRuns) {
-          if (!strikeStates.includes(r.state)) continue;
+          if (!strikeStates.includes(r.state) || this.ticketRepo.get(r.ticket_id)?.host_path) continue;
           if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id)) continue;
 
           const recheck = this.runRepo.get(r.id);
@@ -2074,9 +2111,10 @@ export class Orchestrator {
       if (this.startingRuns.has(r.id) || this.inFlightTerminations.has(r.id) || this.deliveries.has(r.id)) continue;
       // P5: a hub run's terminal is herdr with the team, not one agent: its end decides nothing.
       if (this.ticketRepo.get(r.ticket_id)?.mode === 'hub') continue;
-      let t: { state: string | null; exit_code: number | null };
+      let t: HcTerminalDetails;
       try {
         t = await this.hcClient.getTerminal(r.hc_terminal);
+        if (this.ticketRepo.get(r.ticket_id)?.host_path && t.labels?.['bond.run'] !== r.id) continue;
       } catch {
         continue;
       }
@@ -2213,11 +2251,12 @@ export class Orchestrator {
         if (!r.hc_terminal) continue;
         try {
           const t = await this.hcClient.getTerminal(r.hc_terminal);
+          if (ticket.host_path && t.labels?.['bond.run'] !== r.id) continue;
           // E5: an agent that exited leaves the run waiting (checkAgentExits) until a nudge
           // starts a new one; it must not bounce back to running here.
           if (t.state === 'finished') continue;
           if (t.state === 'live') {
-            if (LOGIN_REQUIRED[ticket.agent] && t.status !== 'working') {
+            if (!ticket.host_path && LOGIN_REQUIRED[ticket.agent] && t.status !== 'working') {
               try {
                 const screen = await this.hcClient.readTerminal(r.hc_terminal);
                 if (signedOutOn(ticket.agent, screen)) {
@@ -2865,6 +2904,9 @@ export class Orchestrator {
     if (existing) return existing;
     const run = this.runRepo.get(runId);
     if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    if (this.ticketRepo.get(run.ticket_id)?.host_path) {
+      throw new ValidationError('Deliver changes from the Dockerless ticket workspace');
+    }
     if (run.state !== 'running' && run.state !== 'verifying' && run.state !== 'finished') {
       throw new InvalidStateTransitionError(run.state, 'verifying');
     }
@@ -3155,11 +3197,12 @@ export class Orchestrator {
    */
   private async notifyAgent(runId: string, ticket: Ticket, message: string): Promise<string> {
     const run = this.runRepo.get(runId)!;
-    if (!run.hc_machine) throw new Error('The run has no hc session');
+    if (!run.hc_machine && !ticket.host_path) throw new Error('The run has no hc session');
     if (run.hc_terminal) {
       let state: string | null = null;
       try {
-        state = (await this.hcClient.getTerminal(run.hc_terminal)).state;
+        const terminal = await this.hcClient.getTerminal(run.hc_terminal);
+        if (!ticket.host_path || terminal.labels?.['bond.run'] === run.id) state = terminal.state;
       } catch {
         state = null;
       }
@@ -3168,9 +3211,19 @@ export class Orchestrator {
         return run.hc_terminal;
       }
     }
+    if (ticket.host_path) {
+      const terminal = await this.startHostTerminal(run, ticket, message);
+      const latest = this.runRepo.get(runId);
+      if (!latest || !['blocked', 'running', 'waiting'].includes(latest.state) || this.inFlightTerminations.has(runId)) {
+        await this.hcClient.killTerminal(terminal);
+        throw new ValidationError('The Dockerless run ended before the agent could restart');
+      }
+      this.runRepo.update(runId, { hc_terminal: terminal });
+      return terminal;
+    }
     const n = Number(/\/t(\d+)$/.exec(run.hc_terminal || '')?.[1] || '1') + 1;
     const terminal = await this.hcClient.startTerminal(
-      run.hc_machine,
+      run.hc_machine!,
       await this.resolveAgentCommand(run.container_name, this.effectiveTicket(run, ticket), message),
       '/workspace/repo',
       `agent-${n}`
@@ -4121,13 +4174,19 @@ export class Orchestrator {
     const run = this.runRepo.get(runId);
     if (!run) throw new ValidationError(`Run '${runId}' not found`);
 
+    const host = Boolean(this.ticketRepo.get(run.ticket_id)?.host_path);
     const machine = run.hc_machine || (run.container_name ? machineNameForRun(run.id) : null);
-    if (!machine || !this.hcClient) {
+    if ((!host && !machine) || !this.hcClient) {
       return [];
     }
 
     try {
-      const listed = await this.hcClient.listTerminals(machine);
+      const hostAddress = run.hc_terminal;
+      const listed = host
+        ? (hostAddress ? [await this.hcClient.getTerminal(hostAddress)] : [])
+            .filter((t) => t.labels?.['bond.run'] === run.id)
+            .map((t) => ({ ...t, address: hostAddress!, state: t.state ?? undefined }))
+        : await this.hcClient.listTerminals(machine!);
       const ticket = this.ticketRepo.get(run.ticket_id);
       const isLeaderTerminal = (t: { address?: string; name?: string }) =>
         t.address?.endsWith('/t1') || t.name === 'gru' || t.name === 'agent' || t.name === 'hub leader';
@@ -4142,7 +4201,9 @@ export class Orchestrator {
       return live.map((t) => {
         let agent = t.agent;
         // The orchestrator's terminal is named gru (agent in older runs): a name, not a program.
-        if (!agent || agent === 'agent' || agent === 'gru' || /^t\d+$/.test(agent)) {
+        if (host) {
+          agent = ticket?.agent;
+        } else if (!agent || agent === 'agent' || agent === 'gru' || /^t\d+$/.test(agent)) {
           if (t.name && t.name !== 'agent' && t.name !== 'gru' && !/^t\d+$/.test(t.name)) {
             agent = t.name;
           } else if (isLeaderTerminal(t)) {
@@ -4156,7 +4217,7 @@ export class Orchestrator {
         return {
           address: t.address,
           name: t.name || t.address.split('/').pop() || 'agent',
-          agent,
+          agent: agent || 'agent',
           state: t.state || 'live',
           status: t.status ?? null,
           turn: typeof t.turn === 'number' ? t.turn : 0,
@@ -5276,6 +5337,8 @@ export class Orchestrator {
       throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
     }
 
+    if (ticket.host_path) return this.startHostRun(run, ticket);
+
     // L1: Validate input BEFORE creating any resources (network, container, hc machine).
     // D20: an explicit token in the request wins; else the stored GitHub credential (the
     // user's gh session); without either the launch is refused (N4). It still reaches the
@@ -5724,6 +5787,46 @@ export class Orchestrator {
     }
   }
 
+  private hostTerminalName(runId: string): string {
+    return `bond-${runId.toLowerCase()}`;
+  }
+
+  private startHostTerminal(run: Run, ticket: Ticket, prompt?: string): Promise<string> {
+    return this.hcClient.startTerminal(
+      null, this.agentCommandFor(ticket, prompt), ticket.host_path!,
+      this.hostTerminalName(run.id), { 'bond.run': run.id }
+    );
+  }
+
+  private async startHostRun(run: Run, ticket: Ticket): Promise<Run> {
+    validateTransition(run.state, 'queued');
+    if (!fs.statSync(ticket.host_path!, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new ValidationError('The Dockerless ticket workspace is no longer available');
+    }
+    this.startingRuns.add(run.id);
+    try {
+      await this.transitionRun(run.id, 'queued');
+      const terminal = await this.startHostTerminal(run, ticket);
+      if (this.cancellationRequested.has(run.id) || this.inFlightTerminations.has(run.id) ||
+          this.runRepo.get(run.id)?.state !== 'queued') {
+        await this.hcClient.killTerminal(terminal);
+        throw new ValidationError('The Dockerless run was cancelled during startup');
+      }
+      this.runRepo.update(run.id, { hc_terminal: terminal });
+      return await this.transitionRun(run.id, 'running');
+    } catch (error) {
+      const current = this.runRepo.get(run.id);
+      if (current?.state === 'queued' && !this.inFlightTerminations.has(run.id)) {
+        this.agentEvent(current, 'run.start_failed', { error: String(error) });
+        await this.terminateRun(run.id, 'failed', 'agent_exited');
+      }
+      throw error;
+    } finally {
+      this.startingRuns.delete(run.id);
+      this.cancellationRequested.delete(run.id);
+    }
+  }
+
   /** Initial prompt text for a ticket, adding PR/branch context when `source_pr_url` is set. */
   private initialPromptFor(ticket: Ticket, promptOverride?: string): string {
     if (promptOverride !== undefined) return promptOverride.trim();
@@ -5759,7 +5862,7 @@ export class Orchestrator {
     }
     const prompt = this.initialPromptFor(ticket, promptOverride);
     // P4 & D-M1: the ticket's model for pi (`--model provider/id`), or default_model if ticket has none.
-    const defaultModel = ticket.agent === 'pi' ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
+    const defaultModel = ticket.agent === 'pi' && !ticket.host_path ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     if (ticket.agent === 'pi' && model) {
       return prompt ? ['pi', '--model', model, prompt] : ['pi', '--model', model];
@@ -6026,6 +6129,17 @@ export class Orchestrator {
 
     await this.portTunnels.closeRun(runId).catch(() => {});
 
+    const run = this.runRepo.get(runId);
+    if (run && this.ticketRepo.get(run.ticket_id)?.host_path) {
+      const terminals = await this.hcClient.listTerminals(undefined, { all: true });
+      for (const terminal of terminals.filter((t) => t.name === this.hostTerminalName(runId))) {
+        const detail = await this.hcClient.getTerminal(terminal.address);
+        if (detail.labels?.['bond.run'] === runId) await this.hcClient.killTerminal(terminal.address);
+      }
+      this.runRepo.update(runId, { hc_terminal: null });
+      return;
+    }
+
     const cName = containerName || `bond-app-${runId}`;
     const nName = `bond-net-${runId}`;
     const hcMachine = this.runRepo.get(runId)?.hc_machine || null;
@@ -6138,7 +6252,7 @@ export class Orchestrator {
     const runs = this.runRepo.list({ ticketId });
     const isFinished = ticket.status === 'finished' || ticket.status === 'pr_ready' || runs.some((r) => r.state === 'finished' || r.state === 'pr_ready');
 
-    if (isFinished) {
+    if (isFinished && !ticket.host_path) {
       const token = this.settingsRepo.getGitHubToken() || '';
       const reposToCheck = new Set<string>();
       if (ticket.mode === 'hub') {
@@ -6209,7 +6323,9 @@ export class Orchestrator {
     for (const r of runs) {
       try {
         await this.teardownRunResources(r.id, r.container_name);
-      } catch {}
+      } catch (error) {
+        if (ticket.host_path) throw error;
+      }
       this.runRepo.delete(r.id);
     }
 
@@ -6247,7 +6363,7 @@ export class Orchestrator {
     const remoteBranches: Array<{ repo: string; branch: string; base: string; exists: boolean; merged: boolean }> = [];
     let requiresForce = false;
 
-    if (isFinished) {
+    if (isFinished && !ticket.host_path) {
       const token = this.settingsRepo.getGitHubToken() || '';
       const reposToCheck = new Set<string>();
       if (ticket.mode === 'hub') {
@@ -6301,11 +6417,11 @@ export class Orchestrator {
       ticket_title: ticket.title,
       container: latestRun?.container_name ?? null,
       container_name: latestRun?.container_name ?? null,
-      network: latestRun?.id ? `bond-net-${latestRun.id}` : null,
+      network: !ticket.host_path && latestRun?.id ? `bond-net-${latestRun.id}` : null,
       hc_machine: latestRun?.hc_machine ?? null,
-      local_branch: ticket.target_branch,
-      local_branches: [ticket.target_branch],
-      worktrees: ticket.mode === 'hub' ? (ticket.repos ?? []).map((r) => r.url) : [ticket.repo_url],
+      local_branch: ticket.host_path ? '' : ticket.target_branch,
+      local_branches: ticket.host_path ? [] : [ticket.target_branch],
+      worktrees: ticket.host_path ? [] : ticket.mode === 'hub' ? (ticket.repos ?? []).map((r) => r.url) : [ticket.repo_url],
       remote_branches: remoteBranches,
       requires_force: requiresForce,
     };

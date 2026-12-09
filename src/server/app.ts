@@ -238,16 +238,16 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'POST') {
           const body = (await readJson()) as unknown as CreateTicketInput;
           // P5: a ticket names one repo (repo_url), a list (repos) or an existing hub (hub_url).
-          if (!body.source_pr_url && (!body.title || (!body.repo_url && !body.repos && !body.hub_url))) {
+          if (!body.source_pr_url && (!body.title || (!body.repo_url && !body.repos && !body.hub_url && body.host_path === undefined))) {
             sendJson(400, { error: t('ticket.fields_required') });
             return;
           }
           // The hub-team check needs the agents the image really carries.
-          await orchestrator.refreshImageAgents();
+          if (body.host_path === undefined) await orchestrator.refreshImageAgents();
           try {
             // Plan bond-app-ticket-desde-pr P1: from a PR or branch, bond-app resolves it and
             // takes repo, branches, id (and title/story if missing) from it.
-            const ticket = body.source_pr_url
+            const ticket = body.source_pr_url && body.host_path === undefined
               ? await orchestrator.createTicketFromSource(body)
               : orchestrator.ticketRepo.create(body);
             sendJson(201, ticket);

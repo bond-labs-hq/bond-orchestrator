@@ -181,7 +181,7 @@ export class HcClient {
    * adopts it into its own space without an extra shell.
    */
   async startTerminal(
-    machine: string,
+    machine: string | null,
     argv: string[],
     cwd: string,
     name = 'gru',
@@ -190,8 +190,8 @@ export class HcClient {
     if (argv.length === 0) throw new HcError('Empty agent command', 'usage');
     const labelArgs = Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
     const res = (await this.call([
-      'run', '--on', machine, '--bg', '--json', '--no-parent', '--no-notify',
-      '--keep', ...labelArgs,
+      'run', ...(machine ? ['--on', machine] : []), '--bg', '--json', '--no-parent', '--no-notify',
+      ...(machine ? ['--keep'] : []), ...labelArgs,
       '--name', name, '--cwd', cwd, '--', ...argv,
     ])) as { address?: string };
     if (!res.address) throw new HcError('hc run returned no terminal address');

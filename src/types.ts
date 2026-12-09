@@ -126,6 +126,8 @@ export interface Ticket {
   source_pr_url?: string | null;
   /** The single repo (mode `single`), or the first one of the session for display. */
   repo_url: string;
+  /** Absolute directory on the orchestrator host for a Dockerless ticket. */
+  host_path?: string;
   base_branch: string;
   /** P5: an existing hub (a repo with hub.toml) and its base. */
   hub_url?: string | null;
@@ -181,6 +183,7 @@ export interface CreateTicketInput {
   source_pr_url?: string;
   /** One of: repo_url (single repo), repos (list; two or more create a hub) or hub_url. */
   repo_url?: string;
+  host_path?: string;
   base_branch?: string;
   repos?: Array<{ url: string; base_branch?: string; agent?: string }>;
   hub_url?: string;
