@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   getServiceStatus,
+  readServiceTarget,
   installService,
   renderLaunchdPlist,
   renderSystemdUnit,
@@ -345,6 +346,71 @@ describe('bond-app service (P3)', () => {
       const out = errors.join('\n');
       assert.match(out, /already in use by the bond-orchestrator user service/i);
       assert.match(out, /bond-orchestrator service stop/);
+    } finally {
+      console.error = origErr;
+    }
+  });
+
+  it('readServiceTarget reads --port and --data-dir from a systemd unit or a plist; null when they are missing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'svc-target-'));
+    try {
+      const unit = path.join(dir, 'a.service');
+      fs.writeFileSync(unit, '[Service]\nExecStart=/usr/bin/node "/a b/x.js" start --as-service --port 6969 --data-dir "/h/my \\"data\\""\n');
+      assert.deepStrictEqual(readServiceTarget(unit), { port: 6969, dataDir: '/h/my "data"' });
+      const plist = path.join(dir, 'a.plist');
+      fs.writeFileSync(plist, '<key>ProgramArguments</key>\n<array>\n<string>/n</string>\n<string>--port</string>\n<string>7000</string>\n<string>--data-dir</string>\n<string>/d&amp;e</string>\n</array>');
+      assert.deepStrictEqual(readServiceTarget(plist), { port: 7000, dataDir: '/d&e' });
+      fs.writeFileSync(unit, '[Unit]\n');
+      assert.strictEqual(readServiceTarget(unit), null);
+      assert.strictEqual(readServiceTarget(path.join(dir, 'missing.service')), null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a foreground start next to the active service: refused on its port or its data dir, allowed elsewhere', async () => {
+    const unitDir = path.join(xdgConfigHome, 'systemd', 'user');
+    fs.mkdirSync(unitDir, { recursive: true });
+    const svcData = path.join(homeDir, 'svc data');
+    fs.writeFileSync(path.join(unitDir, 'bond-orchestrator.service'),
+      `[Service]\nExecStart=/usr/bin/node /x/bond-orchestrator.js start --as-service --port 6969 --data-dir "${svcData}"\n`, 'utf8');
+    const serviceDeps = {
+      platform: 'linux' as const,
+      homeDir,
+      xdgConfigHome,
+      runCommand: async (cmd: string, args: string[]) => {
+        if (cmd === 'systemctl' && args[1] === 'show-environment') return okCmd();
+        if (cmd === 'systemctl' && args[1] === 'is-active') return okCmd('active\n');
+        if (cmd === 'systemctl' && args[1] === 'is-enabled') return okCmd('enabled\n');
+        return failCmd();
+      },
+    };
+    const otherData = path.join(homeDir, 'other');
+    const errors: string[] = [];
+    const origErr = console.error;
+    console.error = (...a: unknown[]) => errors.push(a.join(' '));
+    try {
+      const run = async (args: string[]) => {
+        let booted = false;
+        const p = handleStart(args, async () => {
+          booted = true;
+          return { server: { close: (cb?: () => void) => cb?.() }, orchestrator: { stop: async () => {} }, port: 1 };
+        }, () => undefined, { isTTY: false, checkHealth: async () => ({ ok: false }), serviceDeps });
+        await new Promise((r) => setTimeout(r, 50));
+        if (booted) {
+          process.emit('SIGINT');
+        }
+        return { code: await p, booted };
+      };
+      errors.length = 0;
+      assert.deepStrictEqual(await run(['--port', '6969', '--data-dir', otherData]), { code: 1, booted: false });
+      assert.match(errors.join('\n'), /port 6969 is already in use by the bond-orchestrator user service/);
+      errors.length = 0;
+      assert.deepStrictEqual(await run(['--port', '6970', '--data-dir', svcData]), { code: 1, booted: false });
+      assert.match(errors.join('\n'), /two orchestrators cannot share it/);
+      errors.length = 0;
+      assert.deepStrictEqual(await run(['--port', '6970', '--data-dir', otherData]), { code: 0, booted: true });
+      assert.doesNotMatch(errors.join('\n'), /user service/);
     } finally {
       console.error = origErr;
     }

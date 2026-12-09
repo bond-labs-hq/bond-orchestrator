@@ -81,6 +81,66 @@ export interface ServiceStatusResult {
   detail: string;
   /** The `bond-app` service of older versions is still installed (install/uninstall remove it). */
   legacy?: boolean;
+  /** Port and data dir the service starts with, read from its unit or plist (absent if unknown). */
+  target?: ServiceTarget;
+}
+
+export interface ServiceTarget {
+  port: number;
+  dataDir: string;
+}
+
+/** Split a systemd ExecStart line into its arguments (double quotes and backslash escapes). */
+function splitSystemdExec(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuote = false;
+  let has = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\\' && i + 1 < line.length) { cur += line[++i]; has = true; continue; }
+    if (c === '"') { inQuote = !inQuote; has = true; continue; }
+    if (!inQuote && /\s/.test(c)) { if (has) out.push(cur); cur = ''; has = false; continue; }
+    cur += c; has = true;
+  }
+  if (has) out.push(cur);
+  return out;
+}
+
+function unescapeXml(v: string): string {
+  return v.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+
+/**
+ * The port and data dir an installed service starts with: `--port` and `--data-dir` of the
+ * systemd unit's ExecStart or the plist's ProgramArguments, as `service install` writes them.
+ * Null when the file is missing or does not say (edited by hand, another layout).
+ */
+export function readServiceTarget(unitPath: string | null): ServiceTarget | null {
+  if (!unitPath) return null;
+  let text: string;
+  try {
+    text = fs.readFileSync(unitPath, 'utf8');
+  } catch {
+    return null;
+  }
+  let args: string[];
+  if (unitPath.endsWith('.plist')) {
+    const block = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)?.[1] ?? '';
+    args = [...block.matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => unescapeXml(m[1]));
+  } else {
+    const line = /^ExecStart=(.*)$/m.exec(text)?.[1];
+    if (!line) return null;
+    args = splitSystemdExec(line);
+  }
+  const value = (flag: string) => {
+    const i = args.indexOf(flag);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+  const port = Number(value('--port'));
+  const dataDir = value('--data-dir');
+  if (!Number.isInteger(port) || port <= 0 || !dataDir) return null;
+  return { port, dataDir: path.resolve(dataDir) };
 }
 
 export interface ServiceActionResult {
@@ -368,7 +428,9 @@ async function checkSystemdAvailable(
 export async function getServiceStatus(options: ServiceOptions = {}): Promise<ServiceStatusResult> {
   const ctx = resolveServiceContext(options);
   const status = await currentStatus(ctx);
-  return (await legacyInstalled(ctx)) ? { ...status, legacy: true } : status;
+  const target = status.installed ? readServiceTarget(ctx.unitPath) : null;
+  const withTarget = target ? { ...status, target } : status;
+  return (await legacyInstalled(ctx)) ? { ...withTarget, legacy: true } : withTarget;
 }
 
 async function currentStatus(ctx: ServiceCtx): Promise<ServiceStatusResult> {

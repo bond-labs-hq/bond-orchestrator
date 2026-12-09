@@ -350,10 +350,24 @@ export async function handleStart(
       dataDir: startDataDir,
       deps: setupDeps?.serviceDeps,
     });
-    if (svcStatus.active && !asService) {
-      console.error(
-        `bond-orchestrator: port ${startPort} is already in use by the bond-orchestrator user service (${svcStatus.serviceName}).`
-      );
+    // The running service only stands in the way of a start that would share its port or its
+    // data dir (one database, one set of runs). Another port with another data dir is a second,
+    // separate orchestrator (tests, a branch build) and starts. If the service's unit does not
+    // say where it runs, assume the worst, as before.
+    const target = svcStatus.target;
+    const sameDataDir = Boolean(target && path.resolve(target.dataDir) === path.resolve(startDataDir));
+    const samePort = !target || target.port === startPort;
+    if (svcStatus.active && !asService && (samePort || sameDataDir)) {
+      if (samePort) {
+        console.error(
+          `bond-orchestrator: port ${startPort} is already in use by the bond-orchestrator user service (${svcStatus.serviceName}).`
+        );
+      } else {
+        console.error(
+          `bond-orchestrator: the bond-orchestrator user service (${svcStatus.serviceName}) is already running with the data dir ${startDataDir}; two orchestrators cannot share it.`
+        );
+        console.error('Use another --data-dir to run a second orchestrator next to the service, or');
+      }
       console.error('Stop it first with: bond-orchestrator service stop');
       return 1;
     }
