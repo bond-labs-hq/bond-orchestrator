@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.7.1 — 2026-12-09
+
+- **Tickets sin contenedor desde el alta normal.** Un ticket de un repo con `host: true` («Sin contenedor (en este equipo)» en «Nuevo ticket» de Bond 1.3.1) corre en este equipo sin Docker: su propio clon en `~/.bond-app/runs/<run>`, la rama del ticket, `bond init`, el agente en una máquina hc del run con su propia sesión de core, y la entrega de siempre (`bond-app pr`: verificar, commit, push y PR). Los agentes usan tu HOME y tus logins; las credenciales de git del run van solo en la config local del clon. Cancelar o borrar quita la sesión, la máquina y la carpeta. La API rechaza `host` junto a `docker`, `host_browser`, `compress_context`, `azure_login` o `memory_gib`, en hubs (llegan después) y en Windows. Decisión `2026-12-09-tickets-sin-contenedor-…`.
+- **Convive con los tickets Dockerless de 0.7.0** (`host_path`, una carpeta que ya existe): son excluyentes en un ticket y ninguno de los dos recibe el modelo por defecto de Bond para pi (es de los proveedores del contenedor) ni la memoria del contenedor.
+
 ## v0.7.0 — 2026-12-09
 
 - **Tickets Dockerless.** Los tickets con una carpeta local se lanzan en una terminal hc del host con el agente instalado allí. Puedes crearlos desde el menú «⋯» de Bond 1.3.0, incluso cuando Docker no está disponible.
