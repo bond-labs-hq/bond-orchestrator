@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DockerClient } from '../../src/runner/docker-client.ts';
+import { DockerClient, parseDockerBytes } from '../../src/runner/docker-client.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -54,6 +54,18 @@ describe('DockerClient container run arguments and Dockerfile environment (P3)',
       /ENV\s+([^#\n]*\s+)?BOND_APP=1/,
       'runner/Dockerfile must declare ENV BOND_APP=1'
     );
+  });
+});
+
+describe('Ticket 4ba169ec: docker memory sizes for the live update', () => {
+  it('parseDockerBytes reads docker\'s human sizes and refuses junk', () => {
+    assert.strictEqual(parseDockerBytes('8g'), 8 * 1024 ** 3);
+    assert.strictEqual(parseDockerBytes('2GB'), 2 * 1024 ** 3);
+    assert.strictEqual(parseDockerBytes('512m'), 512 * 1024 ** 2);
+    assert.strictEqual(parseDockerBytes('1024'), 1024, 'a bare number is bytes, as docker reads it');
+    assert.strictEqual(parseDockerBytes('1.5g'), Math.round(1.5 * 1024 ** 3));
+    assert.strictEqual(parseDockerBytes('junk'), null);
+    assert.strictEqual(parseDockerBytes(''), null);
   });
 });
 

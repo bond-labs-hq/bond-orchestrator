@@ -6101,17 +6101,25 @@ export class Orchestrator {
    */
   async setTicketMemory(ticketId: string, memoryGib: unknown): Promise<{ ticket: Ticket; appliedTo?: string }> {
     const gib = normalizeMemoryGib(memoryGib);
-    const ticket = this.ticketRepo.update(ticketId, { memory_gib: gib });
-    if (!ticket) {
+    const existing = this.ticketRepo.get(ticketId);
+    if (!existing) {
       throw new NotFoundError(`Ticket '${ticketId}' not found`);
     }
+    // The container goes first: if docker refuses the new limit, the ticket keeps its old
+    // memory_gib instead of promising a size the running container never got.
     const active = this.runRepo.listActive().find((r) => r.ticket_id === ticketId && r.container_name);
     if (active?.container_name) {
       // Back to inheriting: the running container goes back to the orchestrator's memory.
       await this.dockerClient.updateContainerMemory(active.container_name, gib ? `${gib}g` : this.config.memory);
-      return { ticket, appliedTo: active.container_name };
     }
-    return { ticket };
+    const updated = this.ticketRepo.update(ticketId, { memory_gib: gib });
+    if (!updated) {
+      throw new NotFoundError(`Ticket '${ticketId}' not found`);
+    }
+    if (active?.container_name) {
+      return { ticket: updated, appliedTo: active.container_name };
+    }
+    return { ticket: updated };
   }
 
   /**

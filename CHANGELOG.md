@@ -1,5 +1,9 @@
 # Changelog
 
+## Sin publicar
+
+- **Subir la memoria de un contenedor vivo ya no choca con `--memory-swap`.** Un contenedor creado con `--memory=2g` recibe de docker un `--memory-swap=4g`, y `docker update --memory=8g` a secas lo rechazaba («Memory limit should be smaller than already set memoryswap limit»): la memoria por ticket se guardaba pero el contenedor seguía en 2 GiB. `updateContainerMemory` manda ahora `--memory` y `--memory-swap` juntos (escalando el swap con la proporción actual del contenedor), y `setTicketMemory` aplica el límite al contenedor **antes** de guardarlo: si docker lo rechaza, el ticket conserva su tamaño anterior.
+
 ## v0.6.1 — 2026-12-07
 
 - Test de regresión: un loop terminado se puede volver a arrancar mientras el run vive (reinicia en la iteración 0 y el run se reanuda). Sin cambios visibles para la persona; la UI que ofrecía «Iniciar loop» de nuevo va en Bond 1.2.1.

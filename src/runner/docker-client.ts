@@ -7,6 +7,17 @@ import { LABEL_RECIPE } from './image-builder.ts';
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Ticket 4ba169ec: docker's human memory sizes ('2g', '512m', '1536', '1.5gb') as bytes,
+ * or null when we cannot parse them (then `docker update` gets the string as it is).
+ */
+export function parseDockerBytes(value: string): number | null {
+  const m = /^(\d+(?:\.\d+)?)\s*([bkmg])?i?b?$/.exec(String(value).trim().toLowerCase());
+  if (!m) return null;
+  const mult = { b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 }[m[2] ?? 'b'] ?? 1;
+  return Number(m[1]) * mult;
+}
+
 export function workspaceVolumeName(runId: string): string {
   return `bond-ws-${runId}`;
 }
@@ -466,9 +477,31 @@ export class DockerClient {
   /**
    * Ticket 4ba169ec: change a running container's memory limit without restarting it
    * (`docker update` takes any value, up or down; the kernel enforces the new ceiling).
+   *
+   * The memory-swap limit has to travel with the memory limit: a container created with
+   * `--memory=2g` gets `--memory-swap=4g` (docker's default, twice the memory), and raising
+   * `--memory` alone past that swap ceiling is refused — "Memory limit should be smaller
+   * than already set memoryswap limit". So we read the container's current swap-to-memory
+   * ratio and scale the swap with it; with no finite swap limit there is nothing to raise.
    */
   async updateContainerMemory(containerName: string, memory: string): Promise<void> {
-    await execFileAsync('docker', ['update', `--memory=${memory}`, containerName]);
+    const args = ['update', `--memory=${memory}`];
+    const bytes = parseDockerBytes(memory);
+    if (bytes !== null) {
+      try {
+        const { stdout } = await execFileAsync('docker', [
+          'inspect', '--format', '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}', containerName,
+        ]);
+        const [curMem, curSwap] = stdout.trim().split(/\s+/).map(Number);
+        // MemorySwap: 0 = docker's default (twice the memory), -1 = unlimited.
+        const ratio = Number.isFinite(curSwap) && curSwap > 0 ? curSwap / (curMem || 1) : 2;
+        args.splice(1, 0, `--memory-swap=${Math.round(bytes * ratio)}`);
+      } catch {
+        // Without the inspect we still try the plain update; docker reports any conflict.
+      }
+    }
+    args.push(containerName);
+    await execFileAsync('docker', args);
   }
 
   async readArchive(containerName: string, targetPath: string, user = 'runner'): Promise<Buffer | null> {
