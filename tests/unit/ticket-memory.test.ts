@@ -30,9 +30,11 @@ function makeHarness() {
   const config = loadConfig({ dataDir: tempDir, dbPath: ':memory:', agentCommand: ['bash'], memory: '3g' });
 
   const memoryUpdates: Array<{ container: string; memory: string }> = [];
+  let updateError: Error | null = null;
 
   const dockerClient = {
     async updateContainerMemory(container: string, memory: string) {
+      if (updateError) throw updateError;
       memoryUpdates.push({ container, memory });
     },
     async listManagedContainers() { return []; },
@@ -44,7 +46,7 @@ function makeHarness() {
 
   const orchestrator = new Orchestrator(ticketRepo, runRepo, settingsRepo, eventBus, dockerClient, config, undefined, hcClient);
   const cleanup = () => fs.rmSync(tempDir, { recursive: true, force: true });
-  return { orchestrator, ticketRepo, runRepo, config, memoryUpdates, cleanup, db };
+  return { orchestrator, ticketRepo, runRepo, config, memoryUpdates, cleanup, db, setUpdateError: (e: Error | null) => { updateError = e; } };
 }
 
 const ticketInput = { title: 't', repo_url: 'https://github.com/org/repo.git', bondify: false };
@@ -165,6 +167,33 @@ describe('Ticket 4ba169ec: the run container gets the ticket memory', () => {
       await assert.rejects(() => h.orchestrator.setTicketMemory(t.id, 1), /memory_gib/);
       assert.strictEqual(h.ticketRepo.get(t.id)?.memory_gib, null);
       await assert.rejects(() => h.orchestrator.setTicketMemory('nope', 4), NotFoundError);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('when docker update fails, the ticket keeps its old size (the container goes first)', async () => {
+    // Regression of the field report: docker refuses to raise --memory past --memory-swap
+    // ("Memory limit should be smaller than already set memoryswap limit"). The PATCH must
+    // fail without leaving the ticket promising a limit the container never got.
+    const h = makeHarness();
+    try {
+      const t = h.ticketRepo.create({ ...ticketInput, memory_gib: 4 });
+      const run = h.orchestrator.createRun(t.id);
+      h.runRepo.update(run.id, { state: 'running', container_name: 'bond-app-live' });
+
+      h.setUpdateError(new Error('Memory limit should be smaller than already set memoryswap limit'));
+      await assert.rejects(
+        () => h.orchestrator.setTicketMemory(t.id, 8),
+        /memoryswap/i,
+      );
+      assert.strictEqual(h.ticketRepo.get(t.id)?.memory_gib, 4, 'ticket unchanged after the docker error');
+
+      // And once docker accepts it, the ticket takes the new size.
+      h.setUpdateError(null);
+      const ok = await h.orchestrator.setTicketMemory(t.id, 8);
+      assert.strictEqual(ok.ticket.memory_gib, 8);
+      assert.strictEqual(ok.appliedTo, 'bond-app-live');
     } finally {
       h.cleanup();
     }
