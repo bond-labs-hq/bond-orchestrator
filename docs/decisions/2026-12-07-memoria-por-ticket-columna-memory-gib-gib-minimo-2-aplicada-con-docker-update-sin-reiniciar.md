@@ -1,13 +1,13 @@
 ---
 id: "2026-12-07-memoria-por-ticket-columna-memory-gib-gib-minimo-2-aplicada-con-docker-update-sin-reiniciar"
 title: "Memoria por ticket: columna memory_gib (GiB, mínimo 2) aplicada con docker update sin reiniciar"
-status: "proposed"
+status: "superseded"
 date: "2026-12-07"
 decided_by: "agent:pi/gru"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "«1 acepta» (2026-12-09)"
+accepted_via: "user"
 supersedes: ""
-superseded_by: ""
+superseded_by: "2026-12-09-memoria-por-ticket-columna-memory-gib-gib-minimo-2-aplicada-con-docker-update-sin-reiniciar"
 links:
   - "ticket: 4ba169ec"
   - "branch: feat/ticket-4ba169ec"
