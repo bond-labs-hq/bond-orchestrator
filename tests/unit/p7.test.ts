@@ -270,8 +270,10 @@ describe('P7 Phase 7: Five states flow, issue registration, bond-app pr and card
     // Check that /usr/local/bin/bond-app was written to container via injectStdin
     const scriptCall = docker.stdinCalls.find((c) => c.command[2]?.includes('/usr/local/bin/bond-app'));
     assert.ok(scriptCall);
-    assert.ok(scriptCall.input.includes('/var/run/bond-app/pr.fifo'));
-    assert.ok(scriptCall.input.includes('/var/run/bond-app/pr.env'));
+    // The channel's folder: the container's unless the run sets it («Sin contenedor»).
+    assert.ok(scriptCall.input.includes('BOND_APP_RUN_DIR="${BOND_APP_RUN_DIR:-/var/run/bond-app}"'));
+    assert.ok(scriptCall.input.includes('FIFO="$BOND_APP_RUN_DIR/pr.fifo"'));
+    assert.ok(scriptCall.input.includes('PR_ENV="$BOND_APP_RUN_DIR/pr.env"'));
     assert.ok(scriptCall.input.includes('bond-app pr takes no parameters'));
 
     // Check that ticket.story is included in agent command

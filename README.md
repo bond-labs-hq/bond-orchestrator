@@ -224,6 +224,24 @@ queda bloqueado con el aviso. **Riesgo aceptado:** en Linux, un agente de un run
 puede tomar el anfitrión; en Windows y Mac, la VM de Docker Desktop. Nada se instala en el
 anfitrión y nunca se monta su socket.
 
+**Sin contenedor (en este equipo; decisión 2026-12-09, plan `bond-ticket-sin-contenedor`):**
+la casilla «Sin contenedor (en este equipo)» de las opciones del alta manda `host: true` y el run
+corre en el anfitrión, sin Docker: una carpeta propia `~/.bond-app/runs/<run>/` (0700) con un
+clon propio en `repo/`, una máquina de hc `bond-<run>` con `--via` local y **sesión de core
+propia** (`bond-<run>`), y los agentes con **el HOME y los logins de la persona** (no se inyectan
+credenciales de agentes, Azure ni headroom). git se configura solo en el clon: identidad, base y
+un helper que lee el token de cada host de `.bond-app/git-credentials.d/` (0600) de la carpeta del
+run; la config global de git no se toca. El canal `bond-app` (pr, preview, ask, loop) es el mismo
+FIFO en `.bond-app/run/`, y la entrega, los mismos scripts (verificación con el grupo de procesos
+matado al timeout; push desde un repo desnudo temporal con el token por stdin, sin `setpriv`).
+Cancelar o borrar para la sesión de core del run, olvida la máquina y borra la carpeta. Si al
+anfitrión le falta `git`, `sh`, `bash`, `node` o el agente del ticket, el run queda bloqueado con
+`host_tools_missing`. La API rechaza `host` junto a `docker`, `host_browser`, `compress_context` o
+`azure_login`, en un hub (llega en la fase 2) y en Windows. Para pi, la carpeta de runs se añade
+una vez a `~/.pi/agent/trust.json`. pi usa sus propios modelos y su modelo por defecto (`~/.pi/agent`): el
+`default_model` de Ajustes, que es de los proveedores del contenedor, no se aplica. **Sin aislamiento:** un agente de estos runs puede leer y
+cambiar lo mismo que la persona.
+
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
 `!complete && !setup_done`, `bond-board` abre una vez por sesión el overlay del asistente en
 `bond-settings`, que es el mismo diálogo de Ajustes recorrido en cuatro pasos: **Agentes**

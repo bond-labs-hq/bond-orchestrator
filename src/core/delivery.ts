@@ -209,6 +209,12 @@ export const PUSH_SCRIPT = [
   .replace('${PUSH_EXIT_WORKFLOWS}', String(PUSH_EXIT.workflows))
   .replace('${PUSH_EXIT_NON_FF}', String(PUSH_EXIT.nonFastForward));
 
+/**
+ * «Sin contenedor»: PUSH_SCRIPT for a run on this computer. Everything is the person's, so the
+ * bundle is read without dropping to runner (setpriv); every other guarantee stays.
+ */
+export const HOST_PUSH_SCRIPT = PUSH_SCRIPT.replace('setpriv --reuid=runner --regid=runner --clear-groups head', 'head');
+
 export type SiblingPullRequest = string | { name: string; url?: string | null };
 
 /** The pull request's body: the ticket summary, the run and its verification. */
@@ -308,7 +314,7 @@ export const GIT_SETUP_COMMAND = ['sh', '-c', 'set -eu; umask 077; exec node -e 
  */
 export const BOND_SYNC_COMMIT_SCRIPT = [
   'set -eu',
-  'cd /workspace/repo',
+  'cd "${1:-/workspace/repo}"',
   'command -v bond >/dev/null 2>&1 && [ -f .bond/bond.toml ] || { echo skipped; exit 0; }',
   '[ -z "$(git status --porcelain)" ] || { echo skipped; exit 0; }',
   'bond sync </dev/null >/dev/null',

@@ -275,6 +275,7 @@ export class TicketRepository {
       throw new Error("Field 'compress_context' must be a boolean");
     }
     validateAzureFields(input);
+    validateHostFields(input, Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
     const loop = this.normalizeLoop(input.loop, Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
     if (layoutBases(layout).includes(targetBranch)) {
       throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
@@ -286,9 +287,9 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, memory_gib, docker,
+        hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, memory_gib, docker, host,
         host_browser, compress_context, azure_login, azure_subscription, loop_enabled, loop_max_iterations, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -317,6 +318,7 @@ export class TicketRepository {
       bondify ? 1 : 0,
       memoryGib,
       input.docker === true ? 1 : 0,
+      input.host === true ? 1 : 0,
       input.host_browser === true ? 1 : 0,
       input.compress_context === true ? 1 : 0,
       input.azure_login === true ? 1 : 0,
@@ -472,6 +474,7 @@ export class TicketRepository {
     }
     validateAzureFields(updates);
     const isHub = Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2;
+    validateHostFields({ ...existing, ...updates }, isHub);
     // A ticket that stops being a hub loses its loop (v1: hub only); otherwise it keeps it.
     const loop = updates.loop !== undefined
       ? this.normalizeLoop(updates.loop, isHub, existing.loop)
@@ -485,7 +488,7 @@ export class TicketRepository {
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
         verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
-        issue_url = ?, story = ?, team_engine = ?, bondify = ?, memory_gib = ?, docker = ?, host_browser = ?, compress_context = ?, azure_login = ?, azure_subscription = ?,
+        issue_url = ?, story = ?, team_engine = ?, bondify = ?, memory_gib = ?, docker = ?, host = ?, host_browser = ?, compress_context = ?, azure_login = ?, azure_subscription = ?,
         loop_enabled = ?, loop_max_iterations = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -512,6 +515,7 @@ export class TicketRepository {
       merged.bondify ? 1 : 0,
       merged.memory_gib ?? null,
       merged.docker ? 1 : 0,
+      merged.host ? 1 : 0,
       merged.host_browser ? 1 : 0,
       merged.compress_context ? 1 : 0,
       merged.azure_login ? 1 : 0,
@@ -564,6 +568,7 @@ export class TicketRepository {
       bondify: row.bondify !== null && row.bondify !== undefined ? Number(row.bondify) !== 0 : true,
       memory_gib: row.memory_gib === null || row.memory_gib === undefined ? null : Number(row.memory_gib),
       docker: Number(row.docker ?? 0) !== 0,
+      host: Number(row.host ?? 0) !== 0,
       host_browser: Number(row.host_browser ?? 0) !== 0,
       compress_context: Number(row.compress_context ?? 0) !== 0,
       azure_login: Number(row.azure_login ?? 0) !== 0,
@@ -610,6 +615,30 @@ function parseRepoAgents(raw: unknown): Record<string, string> {
 }
 
 /** Issue #4 (P2): «Login de Azure» is a boolean; its subscription a GUID or null. */
+/**
+ * «Sin contenedor» (decision 2026-12-09): what only exists inside a container cannot go with
+ * it, a hub waits for its phase (F2), and Windows has no host runs yet.
+ */
+export function validateHostFields(
+  input: { host?: unknown; docker?: unknown; host_browser?: unknown; compress_context?: unknown; azure_login?: unknown; memory_gib?: unknown },
+  isHub: boolean,
+  platform: NodeJS.Platform = process.platform
+): void {
+  if (input.host !== undefined && typeof input.host !== 'boolean') {
+    throw new Error("Field 'host' must be a boolean");
+  }
+  if (input.host !== true) return;
+  for (const k of ['docker', 'host_browser', 'compress_context', 'azure_login'] as const) {
+    if (input[k] === true) throw new Error(`Field '${k}' does not apply to a ticket without a container (host)`);
+  }
+  // The container's memory limit: nothing to cap without a container.
+  if (input.memory_gib !== undefined && input.memory_gib !== null) {
+    throw new Error("Field 'memory_gib' does not apply to a ticket without a container (host)");
+  }
+  if (isHub) throw new Error('A hub ticket cannot run without a container yet (host)');
+  if (platform === 'win32') throw new Error('Tickets without a container (host) are not available on Windows yet');
+}
+
 function validateAzureFields(input: { azure_login?: unknown; azure_subscription?: unknown }): void {
   if (input.azure_login !== undefined && typeof input.azure_login !== 'boolean') {
     throw new Error("Field 'azure_login' must be a boolean");

@@ -244,6 +244,10 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!ticketCols.some((c) => c.name === 'compress_context')) {
     db.exec('ALTER TABLE tickets ADD COLUMN compress_context INTEGER NOT NULL DEFAULT 0;');
   }
+  // «Sin contenedor»: the run happens on this computer, with the person's HOME and logins; off.
+  if (!ticketCols.some((c) => c.name === 'host')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN host INTEGER NOT NULL DEFAULT 0;');
+  }
   // Issue #4 (P2): «Login de Azure» (the person's Azure session in the run; off) and its subscription.
   if (!ticketCols.some((c) => c.name === 'azure_login')) {
     db.exec('ALTER TABLE tickets ADD COLUMN azure_login INTEGER NOT NULL DEFAULT 0;');
