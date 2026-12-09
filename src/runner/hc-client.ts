@@ -82,6 +82,14 @@ export function viaCommandFor(containerName: string): string {
   return `docker exec -i -u runner -w /home/runner ${containerName} ${AGENT_VIA_SCRIPT}`;
 }
 
+/** The `--via` of a run on this computer: its script, quoted for the sh line hc runs. */
+export function hostViaCommand(viaScript: string): string {
+  if (!viaScript.startsWith('/') || /[\0\n]/.test(viaScript)) {
+    throw new HcError(`Invalid via script '${viaScript}'`, 'usage');
+  }
+  return `'${viaScript.replace(/'/g, `'\\''`)}'`;
+}
+
 export interface HcMachineInfo {
   name: string;
   target?: string;
@@ -112,10 +120,10 @@ export class HcClient {
     this.exec = exec;
   }
 
-  private async call(args: string[]): Promise<unknown> {
+  private async call(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<unknown> {
     try {
       const { stdout } = await this.exec(this.bin, args, {
-        env: process.env,
+        env,
         timeout: HC_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
       });
@@ -143,6 +151,46 @@ export class HcClient {
   async addMachine(name: string, containerName: string): Promise<void> {
     if (!NAME_RE.test(name)) throw new HcError(`Invalid hc machine name '${name}'`, 'usage');
     await this.call(['machine', 'add', '--via', viaCommandFor(containerName), '--name', name, '--install', '--json']);
+  }
+
+  /**
+   * «Sin contenedor» (decision 2026-12-09): the machine of a run on this computer, reached by
+   * a local `--via` script, with a core session of its own (named like the machine) so its
+   * terminals are not the person's and stopping the run stops them all (stopSession).
+   */
+  async addHostMachine(name: string, viaScript: string): Promise<void> {
+    if (!NAME_RE.test(name)) throw new HcError(`Invalid hc machine name '${name}'`, 'usage');
+    await this.call(['machine', 'add', '--via', hostViaCommand(viaScript), '--name', name, '--session', name, '--install', '--json']);
+  }
+
+  /**
+   * Start the core of a run's own session on this computer with the run's environment (`hc
+   * server start` keeps the caller's): its terminals inherit it. The --via's `connect` would
+   * start it without. Already running is fine.
+   */
+  async startSession(session: string, env: NodeJS.ProcessEnv): Promise<void> {
+    if (!NAME_RE.test(session) || !session.startsWith('bond-')) throw new HcError(`Invalid run session '${session}'`, 'usage');
+    const childEnv: NodeJS.ProcessEnv = { ...env, HC_SESSION: session };
+    delete childEnv.HC_TERMINAL_ID;
+    try {
+      await this.call(['server', 'start', '--json'], childEnv);
+    } catch (err) {
+      if (err instanceof HcError && /already|running/i.test(err.message)) return;
+      throw err;
+    }
+  }
+
+  /**
+   * Stop the core of a session of this computer (a run without a container: its own session).
+   * Not running is fine. Never the session Bond shows: only `bond-<run>` names.
+   */
+  async stopSession(session: string): Promise<void> {
+    if (!NAME_RE.test(session) || !session.startsWith('bond-')) throw new HcError(`Invalid run session '${session}'`, 'usage');
+    try {
+      await this.call(['server', 'stop', '--json'], { ...process.env, HC_SESSION: session });
+    } catch {
+      /* not running */
+    }
   }
 
   /** Forget a machine. An unknown machine is already gone: not an error. */
@@ -181,7 +229,7 @@ export class HcClient {
    * adopts it into its own space without an extra shell.
    */
   async startTerminal(
-    machine: string,
+    machine: string | null,
     argv: string[],
     cwd: string,
     name = 'gru',
@@ -190,8 +238,8 @@ export class HcClient {
     if (argv.length === 0) throw new HcError('Empty agent command', 'usage');
     const labelArgs = Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
     const res = (await this.call([
-      'run', '--on', machine, '--bg', '--json', '--no-parent', '--no-notify',
-      '--keep', ...labelArgs,
+      'run', ...(machine ? ['--on', machine] : []), '--bg', '--json', '--no-parent', '--no-notify',
+      ...(machine ? ['--keep'] : []), ...labelArgs,
       '--name', name, '--cwd', cwd, '--', ...argv,
     ])) as { address?: string };
     if (!res.address) throw new HcError('hc run returned no terminal address');

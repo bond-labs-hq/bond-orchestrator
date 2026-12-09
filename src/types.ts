@@ -126,6 +126,8 @@ export interface Ticket {
   source_pr_url?: string | null;
   /** The single repo (mode `single`), or the first one of the session for display. */
   repo_url: string;
+  /** Absolute directory on the orchestrator host for a Dockerless ticket. */
+  host_path?: string;
   base_branch: string;
   /** P5: an existing hub (a repo with hub.toml) and its base. */
   hub_url?: string | null;
@@ -150,6 +152,11 @@ export interface Ticket {
   memory_gib?: number | null;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
   docker?: boolean;
+  /**
+   * «Sin contenedor (en este equipo)»: the run happens on the host, in its own folder
+   * (~/.bond-app/runs/<run>), with the person's HOME and logins; default false.
+   */
+  host?: boolean;
   /** «Navegador del host»: the run's agents drive a Chrome on the host (its own profile) through an MCP; default false. */
   host_browser?: boolean;
   /** «Comprimir contexto (headroom)»: pi's own providers (API key, OpenAI-style) go through a headroom proxy in the run; default false. */
@@ -181,6 +188,7 @@ export interface CreateTicketInput {
   source_pr_url?: string;
   /** One of: repo_url (single repo), repos (list; two or more create a hub) or hub_url. */
   repo_url?: string;
+  host_path?: string;
   base_branch?: string;
   repos?: Array<{ url: string; base_branch?: string; agent?: string }>;
   hub_url?: string;
@@ -200,6 +208,8 @@ export interface CreateTicketInput {
   memory_gib?: number | null;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
   docker?: boolean;
+  /** «Sin contenedor (en este equipo)»; default false. */
+  host?: boolean;
   /** «Navegador del host»; default false. */
   host_browser?: boolean;
   /** «Comprimir contexto (headroom)»; default false. */
@@ -278,6 +288,8 @@ export interface Run {
   /** P3 (D19): the run's hc machine (`bond-<runId>`) and its agent terminal (`<machine>/t1`). */
   hc_machine?: string | null;
   hc_terminal?: string | null;
+  /** «Sin contenedor»: the run's folder on this computer (its ticket has host); derived, not stored. */
+  host_dir?: string | null;
   /**
    * Issue #3: the agent (and pi model) of this run after «Relanzar con resumen» with another
    * one; null = the ticket's. Only the run changes, not the ticket (decision in the issue).

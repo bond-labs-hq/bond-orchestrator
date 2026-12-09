@@ -1,4 +1,4 @@
-import { HcClient, viaCommandFor } from '../../src/runner/hc-client.ts';
+import { HcClient, hostViaCommand, viaCommandFor } from '../../src/runner/hc-client.ts';
 
 /** In-memory hc for unit tests: never runs the real `hc` (and never touches a core). */
 export class FakeHcClient extends HcClient {
@@ -23,6 +23,24 @@ export class FakeHcClient extends HcClient {
     this.machines.add(name);
     this.machineTargets.set(name, target);
     this.added.push(name);
+  }
+
+  /** «Sin contenedor»: a machine reached by a local via script, with its own session. */
+  override async addHostMachine(name: string, viaScript: string): Promise<void> {
+    const target = hostViaCommand(viaScript);
+    this.machines.add(name);
+    this.machineTargets.set(name, target);
+    this.added.push(name);
+  }
+
+  startedSessions: Array<{ session: string; env: NodeJS.ProcessEnv }> = [];
+  override async startSession(session: string, env: NodeJS.ProcessEnv): Promise<void> {
+    this.startedSessions.push({ session, env });
+  }
+
+  stoppedSessions: string[] = [];
+  override async stopSession(session: string): Promise<void> {
+    this.stoppedSessions.push(session);
   }
 
   getTerminalCallCount = 0;

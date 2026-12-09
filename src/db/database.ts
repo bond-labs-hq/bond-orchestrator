@@ -211,7 +211,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
   // P5: a ticket points at an existing hub or lists its repos. Old one-repo tickets keep
   // `repos` NULL and read as a list of one (repo_url, base_branch): nothing to rewrite.
   // Plan bond-app-ticket-desde-pr: source_pr_url (the PR or branch a ticket starts from).
-  for (const col of ['hub_url', 'hub_base', 'repos', 'repo_agents', 'issue_url', 'story', 'source_pr_url']) {
+  for (const col of ['hub_url', 'hub_base', 'repos', 'repo_agents', 'issue_url', 'story', 'source_pr_url', 'host_path']) {
     if (!ticketCols.some((c) => c.name === col)) db.exec(`ALTER TABLE tickets ADD COLUMN ${col} TEXT;`);
   }
   // P9: team_engine ('hc' | 'herdr'). Existing tickets are backfilled to 'herdr' (legacy TUI mode);
@@ -243,6 +243,10 @@ export function initDatabase(dbPath: string): DatabaseSync {
   // «Comprimir contexto (headroom)»: pi's own providers through a headroom proxy in the run; off.
   if (!ticketCols.some((c) => c.name === 'compress_context')) {
     db.exec('ALTER TABLE tickets ADD COLUMN compress_context INTEGER NOT NULL DEFAULT 0;');
+  }
+  // «Sin contenedor»: the run happens on this computer, with the person's HOME and logins; off.
+  if (!ticketCols.some((c) => c.name === 'host')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN host INTEGER NOT NULL DEFAULT 0;');
   }
   // Issue #4 (P2): «Login de Azure» (the person's Azure session in the run; off) and its subscription.
   if (!ticketCols.some((c) => c.name === 'azure_login')) {
