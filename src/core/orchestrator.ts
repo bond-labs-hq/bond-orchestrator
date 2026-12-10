@@ -18,7 +18,7 @@ import { EventBus } from '../sse/event-bus.ts';
 import { DockerClient, workspaceVolumeName, type DockerContainerSummary } from '../runner/docker-client.ts';
 import { Watchdog } from './watchdog.ts';
 import { CostTracker } from './cost-tracker.ts';
-import { HcClient, HcError, machineNameForRun, type HcMachineInfo, type HcTerminalDetails } from '../runner/hc-client.ts';
+import { HcClient, HcError, agentStatusOf, machineNameForRun, type HcMachineInfo, type HcTerminalDetails } from '../runner/hc-client.ts';
 import { validateTransition, InvalidStateTransitionError } from './state-machine.ts';
 import { rebuildRunnerImage as rebuildRunnerImageImpl, runnerRecipeHash, type RunnerBuildOptions, type RunnerVersions } from '../runner/image-builder.ts';
 import { GitHubApiError, GitHubClient, parseGitHubRepo } from '../runner/github-client.ts';
@@ -326,6 +326,39 @@ export function runRebootedSince(
 ): boolean {
   const last = Date.parse(run.last_active_at ?? run.updated_at ?? '');
   return Number.isFinite(last) && last < bootMs - slackMs;
+}
+
+/**
+ * «Sin contenedor»: sub-agents the main agent launched (herdr worktrees of the ticket's
+ * folder, or terminals labelled with this run) live on this computer's default hc core,
+ * not in a run session like container runs, so they need picking by hand: this run's
+ * `bond.run` label, or a cwd inside the ticket folder or any of its git worktrees. The
+ * run's own terminal and dead ones are out (the dead ones surface via closed-agents),
+ * and so is anything labelled with another run. Pure so tests drive it without hc.
+ */
+export function hostSubAgentTerminals(
+  listed: Array<{
+    address: string;
+    name?: string;
+    agent?: string;
+    cwd?: string;
+    state?: string;
+    status?: unknown;
+    turn?: number;
+    labels?: Record<string, string>;
+  }>,
+  run: { id: string; hc_terminal?: string | null },
+  roots: string[]
+): typeof listed {
+  return listed.filter((t) => {
+    if (t.address === run.hc_terminal) return false;
+    if (t.state && t.state !== 'live') return false;
+    const runLabel = t.labels?.['bond.run'];
+    if (runLabel && runLabel !== run.id) return false;
+    const cwd = t.cwd ?? '';
+    const inFolder = cwd !== '' && roots.some((r) => cwd === r || cwd.startsWith(r + '/'));
+    return Boolean(runLabel) || inFolder;
+  });
 }
 
 export class Orchestrator {
@@ -4139,10 +4172,15 @@ export class Orchestrator {
       }
     }
 
+    // «Sin contenedor» en una carpeta: the run's folder is the ticket's, not a container path.
+    const folderPath =
+      !run.container_name && ticket?.host_path ? ticket.host_path : null;
+    const folderName = folderPath ? folderPath.split('/').filter(Boolean).pop() || folderPath : null;
+
     return {
       branch: ticket?.target_branch || '',
-      path: isHub ? '/workspace/hub' : '/workspace/repo',
-      repo: 'orquestador',
+      path: isHub ? '/workspace/hub' : folderPath || '/workspace/repo',
+      repo: folderName || 'orquestador',
       state,
       ahead: 0,
       files: [],
@@ -4165,6 +4203,84 @@ export class Orchestrator {
    * labelled as «hub leader» (orquestador), merged with repo agents from `bond team status --json`.
    * For single runs, returns the orchestrator agent row.
    */
+  /**
+   * «Sin contenedor»: rows for the sub-agents of a host-folder run — terminals of this
+   * computer labelled with the run or working inside the ticket folder or its git
+   * worktrees (herdr launches sub-agents there). Mirrors the hub's repo rows.
+   */
+  /**
+   * «Sin contenedor»: this run's sub-agent terminals — labelled with the run or working
+   * inside the ticket folder or its git worktrees — with their labels fetched (`hc ls`
+   * does not report them). Terminals another run claimed are dropped.
+   */
+  private async hostSubAgentList(
+    run: Run,
+    ticket: Ticket | null
+  ): Promise<Array<Awaited<ReturnType<HcClient['listTerminals']>>[number] & { labels: Record<string, string> }>> {
+    if (!ticket?.host_path) return [];
+    const roots = [ticket.host_path];
+    try {
+      const out = await hostExec(
+        ['git', '-C', ticket.host_path, 'worktree', 'list', '--porcelain'],
+        { cwd: ticket.host_path, env: process.env }
+      );
+      for (const line of String(out.stdout ?? '').split('\n')) {
+        if (line.startsWith('worktree ')) roots.push(line.slice('worktree '.length).trim());
+      }
+    } catch {}
+    let listed: Awaited<ReturnType<HcClient['listTerminals']>>;
+    try {
+      listed = await this.hcClient.listTerminals();
+    } catch {
+      return [];
+    }
+    const out: Array<Awaited<ReturnType<HcClient['listTerminals']>>[number] & { labels: Record<string, string> }> = [];
+    for (const t of hostSubAgentTerminals(listed, run, roots)) {
+      let labels = t.labels ?? {};
+      try {
+        labels = (await this.hcClient.getTerminal(t.address)).labels ?? {};
+        if (labels['bond.run'] && labels['bond.run'] !== run.id) continue;
+      } catch {}
+      out.push({ ...t, labels });
+    }
+    return out;
+  }
+
+  private async hostSubAgentRows(run: Run, ticket: Ticket | null): Promise<TeamStatusRow[]> {
+    if (!ticket?.host_path) return [];
+    const folderName = ticket.host_path.split('/').filter(Boolean).pop() || ticket.host_path;
+    const rows: TeamStatusRow[] = [];
+    for (const t of await this.hostSubAgentList(run, ticket)) {
+      const status = agentStatusOf(t.status);
+      const app =
+        typeof t.status === 'object' && t.status !== null
+          ? (t.status as { app?: string }).app
+          : undefined;
+      let state = 'trabajando';
+      if (status === 'blocked') state = 'bloqueado';
+      else if ((status === 'idle' || status === 'done') && (t.turn ?? 0) > 0) state = 'lista';
+      else if (status === 'working') state = 'trabajando';
+      rows.push({
+        branch: t.labels['bond.branch'] || '',
+        path: t.cwd || '',
+        repo: t.labels['bond.repo'] || folderName,
+        state,
+        ahead: 0,
+        files: [],
+        dirty: 0,
+        integrated: false,
+        agent: {
+          name: t.name || 'agente',
+          kind: app || t.agent || ticket?.agent || 'pi',
+          status: status || 'unknown',
+          pane: t.address,
+          terminal: t.address,
+        },
+      } satisfies TeamStatusRow);
+    }
+    return rows;
+  }
+
   async getRunTeamStatus(runId: string): Promise<TeamStatusRow[]> {
     const run = this.runRepo.get(runId);
     if (!run) throw new ValidationError(`Run '${runId}' not found`);
@@ -4173,7 +4289,13 @@ export class Orchestrator {
     const isHub = ticket?.mode === 'hub';
 
     if (!run.container_name) {
-      return [await this.buildOrchestratorRow(run, ticket)];
+      const rows = [await this.buildOrchestratorRow(run, ticket)];
+      // «Sin contenedor»: sub-agents the main agent launched live on this computer's
+      // default hc core, not in a run session — list them beside the main agent.
+      try {
+        rows.push(...(await this.hostSubAgentRows(run, ticket)));
+      } catch {}
+      return rows;
     }
 
     // P9: HC engine - get status directly from hc, NO docker exec
@@ -4411,7 +4533,8 @@ export class Orchestrator {
     const run = this.runRepo.get(runId);
     if (!run) throw new ValidationError(`Run '${runId}' not found`);
 
-    const host = Boolean(this.ticketRepo.get(run.ticket_id)?.host_path);
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    const host = Boolean(ticket?.host_path);
     const machine = run.hc_machine || (run.container_name ? machineNameForRun(run.id) : null);
     if ((!host && !machine) || !this.hcClient) {
       return [];
@@ -4420,11 +4543,15 @@ export class Orchestrator {
     try {
       const hostAddress = run.hc_terminal;
       const listed = host
-        ? (hostAddress ? [await this.hcClient.getTerminal(hostAddress)] : [])
-            .filter((t) => t.labels?.['bond.run'] === run.id)
-            .map((t) => ({ ...t, address: hostAddress!, state: t.state ?? undefined }))
+        ? [
+            ...(hostAddress ? [await this.hcClient.getTerminal(hostAddress)] : [])
+              .filter((t) => t.labels?.['bond.run'] === run.id)
+              .map((t) => ({ ...t, address: hostAddress!, state: t.state ?? undefined })),
+            // «Sin contenedor»: the sub-agents the main agent launched live on this
+            // computer (worktrees of the ticket folder), not in a run session.
+            ...(await this.hostSubAgentList(run, ticket)),
+          ]
         : await this.hcClient.listTerminals(machine!);
-      const ticket = this.ticketRepo.get(run.ticket_id);
       const isLeaderTerminal = (t: { address?: string; name?: string }) =>
         t.address?.endsWith('/t1') || t.name === 'gru' || t.name === 'agent' || t.name === 'hub leader';
 
