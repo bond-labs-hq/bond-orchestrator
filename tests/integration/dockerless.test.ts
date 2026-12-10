@@ -1,6 +1,7 @@
 import { after, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../../src/config.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
@@ -103,3 +104,107 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     db.close();
   }
 });
+
+it('a Dockerless run survives a machine reboot as waiting and relaunches its agent with a handoff', async (t) => {
+  const workspace = path.join(sandbox.root, 'reboot workspace');
+  fs.mkdirSync(workspace);
+  const db = initDatabase(':memory:');
+  const docker = new Proxy(new DockerClient(), {
+    get(_target, property) {
+      return async () => {
+        throw new Error('Docker is unavailable');
+      };
+    },
+  });
+  const config = loadConfig({
+    dataDir: sandbox.root,
+    agentCommand: [process.execPath, '-e', 'setInterval(() => {}, 1000)'],
+  });
+  const orchestrator = new Orchestrator(
+    new TicketRepository(db), new RunRepository(db), new SettingsRepository(db),
+    new EventBus(new EventRepository(db)), docker, config,
+  );
+  const server = createServer(orchestrator);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const request = (route: string, method: string, body?: object) => fetch(
+      `http://127.0.0.1:${address.port}/api/v1${route}`, {
+        method,
+        headers: { Authorization: `Bearer ${config.authToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    );
+
+    const created = await request('/tickets', 'POST', { title: 'Reboot', host_path: workspace, story: 'Test' });
+    assert.equal(created.status, 201);
+    const ticket = await created.json() as Ticket;
+    const runCreated = await request('/runs', 'POST', { ticket_id: ticket.id });
+    assert.equal(runCreated.status, 201);
+    const started = await request(`/runs/${(await runCreated.json() as Run).id}/start`, 'POST', {});
+    assert.equal(started.status, 200);
+    const run = await started.json() as Run;
+    assert.equal(run.state, 'running');
+    assert.ok(run.hc_terminal);
+
+    // The machine restarted under the run: its last activity is before this boot and the
+    // shutdown took its terminal down (the record stays, finished — like `hc ls --all` shows).
+    const beforeBoot = new Date(Date.now() - os.uptime() * 1000 - 10 * 60_000).toISOString();
+    orchestrator.runRepo.update(run.id, { last_active_at: beforeBoot });
+    const killed = await sandbox.hc(['kill', run.hc_terminal, '--json']);
+    assert.equal(killed.code, 0, killed.stderr);
+
+    const reconciled = await orchestrator.reconcile({ boot: false });
+    assert.deepEqual(reconciled.runsMarkedFailed, []);
+    assert.deepEqual(reconciled.runsMarkedReboot, [run.id]);
+    const after = orchestrator.runRepo.get(run.id);
+    assert.equal(after?.state, 'waiting');
+    assert.match(after?.failure_reason ?? '', /se reinició/);
+    assert.equal(ticketRepoStatus(orchestrator, ticket.id), 'waiting');
+
+    // The person relaunches the agent: the run's terminal, with a handoff, in the same folder.
+    const name = `bond-${run.id.toLowerCase()}`;
+    const closed = await orchestrator.getClosedAgents(run.id);
+    assert.ok(closed.some((c) => c.name === name), JSON.stringify(closed));
+    const options = await request(`/runs/${run.id}/agents/${encodeURIComponent(name)}/relaunch`, 'GET');
+    const optionsText = await options.text();
+    assert.equal(options.status, 200, optionsText);
+    const preview = JSON.parse(optionsText) as { from: string; cwd: string; agents: Array<{ agent: string; available: boolean; reason?: string }> };
+    assert.equal(preview.cwd, workspace);
+    const pick = preview.agents.find((a) => a.available);
+    if (!pick) {
+      t.skip('no agent installed on this computer to relaunch with');
+      return;
+    }
+    const relaunched = await request(`/runs/${run.id}/agents/${encodeURIComponent(name)}/relaunch`, 'POST', {
+      agent: pick.agent,
+      handoff: 'Traspaso de prueba: continúa desde aquí.',
+    });
+    const relaunchedText = await relaunched.text();
+    assert.equal(relaunched.status, 200, relaunchedText);
+    const fresh = JSON.parse(relaunchedText) as Run;
+    assert.equal(fresh.state, 'running');
+    assert.ok(fresh.hc_terminal && fresh.hc_terminal !== run.hc_terminal);
+    const term = await orchestrator.hcClient.getTerminal(fresh.hc_terminal);
+    assert.equal(term.state, 'live');
+    assert.equal(term.cwd, workspace);
+    assert.equal(term.labels?.['bond.run'], run.id);
+    const handoffDir = path.join(sandbox.root, 'runs', run.id, '.bond-app', 'handoff');
+    const handoffs = fs.readdirSync(handoffDir);
+    assert.equal(handoffs.length, 1);
+    assert.match(fs.readFileSync(path.join(handoffDir, handoffs[0]), 'utf8'), /Traspaso de prueba/);
+
+    const cancelled = await request(`/runs/${run.id}/cancel`, 'POST', {});
+    assert.equal(cancelled.status, 200, await cancelled.text());
+    assert.equal(orchestrator.runRepo.get(run.id)?.state, 'failed');
+    assert.equal(fs.statSync(workspace).isDirectory(), true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
+
+function ticketRepoStatus(orchestrator: Orchestrator, ticketId: string): string | undefined {
+  return orchestrator.ticketRepo.get(ticketId)?.status;
+}

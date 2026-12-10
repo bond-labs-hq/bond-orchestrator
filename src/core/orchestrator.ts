@@ -79,7 +79,7 @@ import {
   normalizeMemoryGib,
 } from '../types.ts';
 import type { AppConfig } from '../config.ts';
-import { CONTAINER_PATHS, channelReaderScript, containerPlace, hostPlace, hostRunEnv, hostRunLayout, hostViaScript, prepareHostRunDir, removeHostRunDir, writeHostFile, type HostRunLayout, type RunPlace } from './run-place.ts';
+import { CONTAINER_PATHS, channelReaderScript, containerPlace, hostExec, hostPlace, hostRunEnv, hostRunLayout, hostViaScript, prepareHostRunDir, removeHostRunDir, writeHostFile, type HostRunLayout, type RunPlace } from './run-place.ts';
 import { HOST_CLONE_SCRIPT, HOST_REQUIRED_TOOLS, missingHostTools, setupHostGit } from './host-run.ts';
 
 /** Gaps that are the hub agent's opinion, which a person may overrule («Seguir sin ellos»). */
@@ -308,6 +308,24 @@ export function agentEnvFile(source: string, vars: Record<string, string>): stri
 
 export function agentExitedReason(exitCode: number | null | undefined): string {
   return `El agente se cerró (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
+}
+
+/** «Sin contenedor»: la máquina se reinició bajo el run; espera a que la persona lo rearranque. */
+export function hostRebootReason(): string {
+  return 'La máquina se reinició: rearráncale el agente para continuar (su carpeta y sus sesiones siguen aquí)';
+}
+
+/**
+ * «Sin contenedor»: whether a run was last active before this boot — the machine restarted
+ * (or slept past) while the run was alive. A minute of slack for a clock sync at boot.
+ */
+export function runRebootedSince(
+  run: { last_active_at?: string | null; updated_at?: string | null },
+  bootMs: number,
+  slackMs = 60_000
+): boolean {
+  const last = Date.parse(run.last_active_at ?? run.updated_at ?? '');
+  return Number.isFinite(last) && last < bootMs - slackMs;
 }
 
 export class Orchestrator {
@@ -1577,14 +1595,17 @@ export class Orchestrator {
    * Criterion 6 & H-A, H3, M6, N3: Reconcile runs, containers, networks and hc machines.
    * - boot: true runs the comprehensive restart reconciliation, resolving stranded runs.
    * - boot: false runs the periodic background sweep, which only retries cleanup_pending and collects old orphans.
+   * A Dockerless run whose terminal died in a machine restart is not stranded: it waits for
+   * the person to relaunch its agent (`runsMarkedReboot`).
    */
   async reconcile(options: { boot?: boolean } = { boot: true }): Promise<{
     orphanedContainersRemoved: string[];
     orphanedNetworksRemoved: string[];
     runsMarkedFailed: string[];
+    runsMarkedReboot: string[];
   }> {
     if (this.isReconciling) {
-      return { orphanedContainersRemoved: [], orphanedNetworksRemoved: [], runsMarkedFailed: [] };
+      return { orphanedContainersRemoved: [], orphanedNetworksRemoved: [], runsMarkedFailed: [], runsMarkedReboot: [] };
     }
     this.isReconciling = true;
 
@@ -1593,6 +1614,7 @@ export class Orchestrator {
       const orphanedContainersRemoved: string[] = [];
       const orphanedNetworksRemoved: string[] = [];
       const runsMarkedFailed: string[] = [];
+      const runsMarkedReboot: string[] = [];
 
       const activeRuns = this.runRepo.listActive();
       const pendingCleanups = this.runRepo.listCleanupPending();
@@ -1615,7 +1637,12 @@ export class Orchestrator {
           const current = this.runRepo.get(run.id);
           if (!current || current.state !== run.state || current.hc_terminal !== run.hc_terminal) continue;
           const terminal = terminals.find((term) => term.address === run.hc_terminal && term.name === this.hostTerminalName(run.id));
-          if (!terminal || run.state === 'queued') {
+          if (run.state !== 'queued' && (!terminal || terminal.state !== 'live') && this.hostRunRebooted(run)) {
+            // The machine restarted under the run and took its terminal with it: the run stays
+            // for the person, waiting to relaunch its agent from a handoff (session and git
+            // survived the reboot).
+            if (this.markHostRunRebootPending(run)) runsMarkedReboot.push(run.id);
+          } else if (!terminal || run.state === 'queued') {
             await this.terminateRun(run.id, 'failed', 'orphaned_on_restart');
             runsMarkedFailed.push(run.id);
           }
@@ -1631,7 +1658,7 @@ export class Orchestrator {
           await this.checkAgentExits();
           await this.checkAgentWaiting();
         }
-        return { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed };
+        return { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed, runsMarkedReboot };
       }
 
       const activeContainerNames = new Set(
@@ -1948,7 +1975,7 @@ export class Orchestrator {
         }
       }
 
-      return { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed };
+      return { orphanedContainersRemoved, orphanedNetworksRemoved, runsMarkedFailed, runsMarkedReboot };
     } finally {
       this.isReconciling = false;
     }
@@ -3314,8 +3341,41 @@ export class Orchestrator {
       throw new ValidationError(`Only a running, waiting or blocked run can relaunch an agent (this one is '${run.state}')`);
     }
     if (this.deliveries.has(runId)) throw new ValidationError('The run is being verified or delivered: wait for it to finish');
-    if (!run.hc_machine || !run.container_name) throw new ValidationError('The run has no container or hc session');
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) throw new ValidationError(`Invalid agent name '${name}'`);
+    if (!run.container_name && ticket.host_path) {
+      // «Sin contenedor» (carpeta existente): el terminal vive en el core por defecto de esta
+      // máquina, etiquetado con el run; no hay imagen ni sesión de hc propia que consultar.
+      const listed = (await this.hcClient.listTerminals(undefined, { all: true }))
+        .filter((t) => t.name === name && t.labels?.['bond.run'] === run.id);
+      const effHost = this.effectiveTicket(run, ticket);
+      const hostTerm = listed.find((t) => t.state === 'live') ?? listed.at(-1);
+      if (!hostTerm?.address) {
+        // The terminal is gone (removed after a restart, say): relaunch from the ticket's
+        // folder — the handoff comes from the session files and git, which are still there.
+        return {
+          run, ticket,
+          term: {
+            address: run.hc_terminal ?? '', name, cwd: ticket.host_path!, state: 'finished',
+            status: null, exit_code: null, turn: 0, labels: { 'bond.run': run.id }, agent: undefined, argv: undefined,
+          } satisfies HcTerminalDetails,
+          fromKind: effHost.agent, cwd: ticket.host_path!,
+          leader: null, container: null, machine: null,
+        };
+      }
+      let hostArgv: string[] | undefined;
+      try {
+        hostArgv = (await this.hcClient.getTerminal(hostTerm.address)).argv;
+      } catch {
+        hostArgv = undefined;
+      }
+      return {
+        run, ticket, term: { ...hostTerm, address: hostTerm.address },
+        fromKind: agentKindOfArgv(hostArgv) ?? effHost.agent,
+        cwd: hostTerm.cwd || ticket.host_path!,
+        leader: null, container: null, machine: null,
+      };
+    }
+    if (!run.hc_machine || !run.container_name) throw new ValidationError('The run has no container or hc session');
     const terms = (await this.hcClient.getMachineTerminals(run.hc_machine, { all: true })).filter((t) => t.name === name);
     const term = terms.find((t) => t.state === 'live') ?? terms.at(-1);
     if (!term?.address) throw new NotFoundError(`No agent '${name}' in this run`);
@@ -3341,6 +3401,19 @@ export class Orchestrator {
     default_model: string | null;
   }> {
     const t = await this.relaunchTarget(runId, name);
+    const cooldowns = this.getAgentBudgetCooldowns();
+    if (!t.container) {
+      // «Sin contenedor»: los logins y las herramientas son de la persona; no hay imagen que
+      // mirar ni credenciales que inyectar: lo que cuenta es qué agente hay instalado aquí.
+      const layout = this.hostLayout(runId);
+      prepareHostRunDir(layout); // the probe runs with this folder as cwd
+      const missing = new Set(await missingHostTools(hostPlace(layout, runId), SUPPORTED_AGENTS));
+      const agents = SUPPORTED_AGENTS.map((agent) =>
+        missing.has(agent)
+          ? { agent, available: false, reason: 'no está instalado en este equipo' }
+          : { agent, available: true, cooldown: cooldowns[agent] ?? null });
+      return { name, from: t.fromKind, cwd: t.cwd, agents, default_model: this.settingsRepo?.getSetupSelection?.()?.default_model ?? null };
+    }
     let installed: string[] | null = null;
     try {
       const res = await this.dockerClient.exec(t.container, ['cat', '/opt/runner-agents']);
@@ -3348,7 +3421,6 @@ export class Orchestrator {
     } catch {
       installed = null;
     }
-    const cooldowns = this.getAgentBudgetCooldowns();
     const agents = SUPPORTED_AGENTS.map((agent) => {
       if (installed && !installed.includes(agent)) return { agent, available: false, reason: 'no está en la imagen del run' };
       if (!this.settingsRepo.getCredential(agent)) return { agent, available: false, reason: 'sin credenciales: configúralo en Ajustes' };
@@ -3380,8 +3452,16 @@ export class Orchestrator {
     const base = t.ticket.mode === 'hub' ? t.ticket.hub_base || 'main' : t.ticket.base_branch || 'main';
     let raw = '';
     try {
-      const res = await this.dockerClient.exec(t.container, ['sh', '-c', HANDOFF_GATHER_SCRIPT, 'bond-handoff', t.cwd, t.fromKind, base], 'runner', 60_000);
-      raw = res.stdout;
+      if (t.container) {
+        const res = await this.dockerClient.exec(t.container, ['sh', '-c', HANDOFF_GATHER_SCRIPT, 'bond-handoff', t.cwd, t.fromKind, base], 'runner', 60_000);
+        raw = res.stdout;
+      } else {
+        // «Sin contenedor»: el gather corre en esta máquina, con el HOME real de la persona
+        // (sus sesiones de agente y su git están aquí y sobreviven a un reinicio).
+        const res = await hostExec(['sh', '-c', HANDOFF_GATHER_SCRIPT, 'bond-handoff', t.cwd, t.fromKind, base],
+          { cwd: t.cwd, env: process.env, timeoutMs: 60_000 });
+        raw = res.exitCode === 0 ? res.stdout : '';
+      }
     } catch {
       raw = '';
     }
@@ -3433,6 +3513,31 @@ export class Orchestrator {
       const handoff = typeof body.handoff === 'string'
         ? redactSecrets(body.handoff, this.runSecrets(t.ticket, runId))
         : await this.relaunchHandoff(runId, name, toKind, reason);
+      if (!t.container) {
+        // «Sin contenedor»: nada que inyectar (los logins son de la persona) y el traspaso
+        // vive en la carpeta privada del run en esta máquina. El terminal nuevo corre en el
+        // core por defecto, en la carpeta del ticket.
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const handoffPath = path.join(this.hostLayout(runId).bond, 'handoff', `${stamp}-${name}.md`);
+        writeHostFile(handoffPath, handoff);
+        await this.hcClient.killTerminal(t.term.address);
+        const prompt = `Retomas el trabajo de ${name}: lee el traspaso en ${handoffPath} antes de nada y continúa desde ahí.`;
+        const inner = this.bareAgentCommand({ ...t.ticket, agent: toKind, model: runModel ?? undefined }, [prompt]);
+        const labels = Object.fromEntries(
+          Object.entries({ ...(t.term.labels ?? {}), 'bond.run': runId }).filter(([k]) => k.startsWith('bond.') || k === 'herdr.space' || k === 'herdr.tab' || k === 'role')
+        );
+        const address = await this.hcClient.startTerminal(null, inner, t.cwd, name, labels);
+        this.stuckByRun.delete(runId);
+        if (t.run.resume_at) this.runRepo.update(runId, { resume_at: null, resume_agent: null });
+        this.runRepo.update(runId, { hc_terminal: address, agent_override: toKind, model_override: runModel });
+        this.agentEvent(t.run, 'agent.relaunched', { name, from: t.fromKind, to: toKind, model: runModel, reason, handoff: handoffPath, terminal: address });
+        const fresh = this.runRepo.get(runId)!;
+        if (fresh.state === 'waiting' || fresh.state === 'blocked') {
+          this.setState(runId, fresh.state, 'running', null, { verify_failures: 0 });
+          this.ticketRepo.updateStatus(t.ticket.id, 'running');
+        }
+        return this.runRepo.get(runId)!;
+      }
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const handoffPath = `/home/runner/.bond/handoff/${stamp}-${name}.md`;
       const wrote = await this.dockerClient.injectStdin(
@@ -4192,12 +4297,31 @@ export class Orchestrator {
   async getClosedAgents(runId: string): Promise<Array<{ name: string; address: string; exit_code: number | null }>> {
     const run = this.runRepo.get(runId);
     if (!run) throw new NotFoundError(`Run '${runId}' not found`);
-    if (!run.hc_machine || !['running', 'waiting', 'blocked'].includes(run.state)) return [];
+    if (!['running', 'waiting', 'blocked'].includes(run.state)) return [];
+    // «Sin contenedor» (carpeta existente): los terminales del run viven en el core por defecto,
+    // etiquetados con el run; no hay máquina hc propia que listar.
+    const isHostRun = Boolean(this.ticketRepo.get(run.ticket_id)?.host_path);
+    if (!run.hc_machine && !isHostRun) return [];
     let listed: Awaited<ReturnType<HcClient['listTerminals']>> = [];
     try {
-      listed = await this.hcClient.listTerminals(run.hc_machine, { all: true });
+      listed = isHostRun
+        ? (await this.hcClient.listTerminals(undefined, { all: true })).filter((t) => t.labels?.['bond.run'] === run.id)
+        : await this.hcClient.listTerminals(run.hc_machine!, { all: true });
     } catch {
       return [];
+    }
+    // Un terminal muerto por un apagado puede faltar en `hc ls --all` y seguir en `hc get`:
+    // el terminal del propio run cuenta aunque el listado lo haya perdido.
+    if (isHostRun && run.hc_terminal) {
+      const ownAddress = run.hc_terminal;
+      if (!listed.some((t) => t.address === ownAddress)) {
+        try {
+          const own = await this.hcClient.getTerminal(ownAddress);
+          if (!own.state || own.state !== 'live') listed.push({ ...own, address: own.address ?? ownAddress, state: own.state ?? undefined });
+        } catch {
+          /* gone for good */
+        }
+      }
     }
     const named = (n?: string) => Boolean(n && n !== 'agent' && !/^t\d+$/.test(n));
     const isLive = (t: { state?: string; exit_code?: number | null }) => (!t.state || t.state === 'live') && (t.exit_code === null || t.exit_code === undefined);
@@ -5883,6 +6007,36 @@ export class Orchestrator {
     } catch {
       return false;
     }
+  }
+
+  /** «Sin contenedor»: when this computer booted (uptime is coarse enough for this). */
+  private systemBootTimeMs(): number {
+    return Date.now() - os.uptime() * 1000;
+  }
+
+  /** «Sin contenedor»: whether the machine restarted while this run was alive. */
+  private hostRunRebooted(run: Run): boolean {
+    return runRebootedSince(run, this.systemBootTimeMs());
+  }
+
+  /**
+   * «Sin contenedor»: the machine restarted under a running or waiting run and took its terminal
+   * with it. The run is not failed: it waits (`waiting`) with a reason that says to relaunch the
+   * agent, which builds the handoff from the session files and git — both survive the reboot.
+   * A run already waiting only gets the fresh reason. Returns whether anything changed.
+   */
+  private markHostRunRebootPending(run: Run): boolean {
+    const latest = this.runRepo.get(run.id);
+    if (!latest || !['running', 'waiting'].includes(latest.state)) return false;
+    const reason = hostRebootReason();
+    if (latest.state === 'running') {
+      if (!this.setState(run.id, 'running', 'waiting', reason)) return false;
+    } else {
+      if (latest.failure_reason === reason) return false;
+      this.runRepo.update(run.id, { failure_reason: reason });
+    }
+    this.agentEvent(latest, 'agent.reboot_pending', { reason });
+    return true;
   }
 
   /** «Sin contenedor»: the folder of a run on this computer (`<dataDir>/runs/<run>`). */
