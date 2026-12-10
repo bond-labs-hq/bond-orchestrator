@@ -141,7 +141,7 @@ describe('Orchestrator Concurrency & Periodic Reconcile Race Guards (Criterion 1
     const reconcileP2 = await orchestrator.reconcile({ boot: false });
     // Second reconcile must return empty early without duplicate execution or calling listManagedContainers
     assert.strictEqual(fakeDocker.listContainersCallCount, callsBefore + 1, 'Concurrent reconcile must skip listManagedContainers');
-    assert.deepStrictEqual(reconcileP2, { orphanedContainersRemoved: [], orphanedNetworksRemoved: [], runsMarkedFailed: [] });
+    assert.deepStrictEqual(reconcileP2, { orphanedContainersRemoved: [], orphanedNetworksRemoved: [], runsMarkedFailed: [], runsMarkedReboot: [] });
     await reconcileP1;
     fakeDocker.listContainersDelayMs = 0;
     assert.strictEqual(orchestrator.isReconcilingInProgress, false, 'isReconciling must reset to false after reconcile finishes');

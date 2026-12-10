@@ -98,4 +98,94 @@ describe('Integration: a run without a container on a real hc', { skip: process.
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it('a rebooted run waits for the person and relaunches its agent with a handoff', async (t) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-host-hc-'));
+    const savedHome = process.env.HOME;
+    const home = path.join(dataDir, 'home');
+    fs.mkdirSync(path.join(home, '.pi', 'agent'), { recursive: true });
+    process.env.HOME = home;
+    const db = initDatabase(':memory:');
+    const config = loadConfig({
+      dbPath: ':memory:',
+      dataDir,
+      reconcileIntervalMs: 0,
+      runnerLauncher: 'pi',
+      agentCommand: ['sh', '-c', 'exec sleep 300'],
+    });
+    const docker = new Proxy(new DockerClient(), {
+      get() {
+        return async () => {
+          throw new Error('Docker is unavailable');
+        };
+      },
+    });
+    const o = new Orchestrator(
+      new TicketRepository(db),
+      new RunRepository(db),
+      new SettingsRepository(db),
+      new EventBus(new EventRepository(db)),
+      docker,
+      config
+    );
+    const ticket = o.ticketRepo.create({ title: 'host reboot', repo_url: 'https://github.com/o/r.git', host: true });
+    const run = o.createRun(ticket.id);
+    const layout = hostRunLayout(dataDir, run.id);
+    const machine = `bond-${run.id}`.toLowerCase();
+    try {
+      const started = await o.startRunForTest(run.id, { skipClone: true });
+      assert.strictEqual(started.state, 'running', String(started.failure_reason));
+      assert.ok(started.hc_terminal);
+
+      // The machine restarted under the run: last activity before this boot, and the shutdown
+      // took the run's core session (and its terminal) down.
+      const beforeBoot = new Date(Date.now() - os.uptime() * 1000 - 10 * 60_000).toISOString();
+      o.runRepo.update(run.id, { last_active_at: beforeBoot });
+      await o.hcClient.stopSession(machine);
+      // A real restart also forgets the terminal's record (the run's core is gone with it).
+      await o.hcClient.killTerminal(started.hc_terminal);
+
+      const reconciled = await o.reconcile({ boot: false });
+      assert.deepStrictEqual(reconciled.runsMarkedFailed, []);
+      assert.deepStrictEqual(reconciled.runsMarkedReboot, [run.id]);
+      const after = o.runRepo.get(run.id);
+      assert.strictEqual(after?.state, 'waiting');
+      assert.match(after?.failure_reason ?? '', /se reinició/);
+
+      // The person sees the closed agent and relaunches it from a handoff, in the clone.
+      const closed = await o.getClosedAgents(run.id);
+      assert.ok(closed.some((c) => c.name === 'gru'), JSON.stringify(closed));
+      const options = await o.relaunchOptions(run.id, 'gru');
+      const pick = options.agents.find((a) => a.available);
+      if (!pick) {
+        t.skip('no agent installed on this computer to relaunch with');
+        return;
+      }
+      // Hermetic: the relaunched agent is a keep-alive, not a real one.
+      o.bareAgentCommand = () => [process.execPath, '-e', 'setInterval(() => {}, 1000)'];
+      const fresh = await o.relaunchAgent(run.id, 'gru', { agent: pick.agent, reason: 'reinicio', handoff: 'Traspaso de prueba.' });
+      assert.strictEqual(fresh.state, 'running');
+      assert.ok(fresh.hc_terminal && fresh.hc_terminal !== run.hc_terminal);
+      const term = await o.hcClient.getTerminal(fresh.hc_terminal);
+      assert.strictEqual(term.state, 'live');
+      assert.strictEqual(fs.realpathSync(term.cwd ?? ''), fs.realpathSync(layout.repo));
+      const handoffDir = path.join(layout.bond, 'handoff');
+      const handoffs = fs.readdirSync(handoffDir);
+      assert.strictEqual(handoffs.length, 1);
+      assert.match(fs.readFileSync(path.join(handoffDir, handoffs[0]), 'utf8'), /Traspaso de prueba/);
+
+      await o.cancelRun(run.id);
+      assert.strictEqual(o.runRepo.get(run.id)?.state, 'failed');
+    } finally {
+      try {
+        await execFileAsync('hc', ['server', 'stop', '--json'], { env: { ...process.env, HC_SESSION: machine } });
+      } catch {
+        // already stopped
+      }
+      await o.stop();
+      process.env.HOME = savedHome;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      db.close();
+    }
+  });
 });
