@@ -1628,14 +1628,28 @@ export class Orchestrator {
           // Retry on the next sweep, including when Docker is unavailable.
         }
       }
-      const hostRuns = activeRuns.filter((run) => this.ticketRepo.get(run.ticket_id)?.host_path &&
-        ['queued', 'running', 'waiting', 'blocked'].includes(run.state));
+      const hostRuns = activeRuns.filter((run) => {
+        const t = this.ticketRepo.get(run.ticket_id);
+        return Boolean(t?.host_path || t?.host) && ['queued', 'running', 'waiting', 'blocked'].includes(run.state);
+      });
       if (hostRuns.length) {
         const terminals = await this.hcClient.listTerminals(undefined, { all: true }).catch(() => null);
         for (const run of hostRuns) {
-          if (!terminals || this.startingRuns.has(run.id) || this.inFlightTerminations.has(run.id)) continue;
+          if (this.startingRuns.has(run.id) || this.inFlightTerminations.has(run.id)) continue;
           const current = this.runRepo.get(run.id);
           if (!current || current.state !== run.state || current.hc_terminal !== run.hc_terminal) continue;
+          const hostTicket = this.ticketRepo.get(run.ticket_id);
+          if (hostTicket?.host && !hostTicket.host_path) {
+            // «Sin contenedor» (clon por run): su sesión de core muere con la máquina y los
+            // terminales de dentro con ella — un reinicio se llevó al agente. La carpeta prueba
+            // que el run estaba aquí: espera a que la persona lo rearranque (el handoff sale de
+            // las sesiones y el git del clon). Un arranque a medias (queued) no.
+            if (run.state !== 'queued' && this.hostRunAlive(run) === true && this.hostRunRebooted(run)) {
+              if (this.markHostRunRebootPending(run)) runsMarkedReboot.push(run.id);
+            }
+            continue;
+          }
+          if (!terminals) continue;
           const terminal = terminals.find((term) => term.address === run.hc_terminal && term.name === this.hostTerminalName(run.id));
           if (run.state !== 'queued' && (!terminal || terminal.state !== 'live') && this.hostRunRebooted(run)) {
             // The machine restarted under the run and took its terminal with it: the run stays
@@ -2368,6 +2382,10 @@ export class Orchestrator {
       // The loop is waiting for the person (gru's needs-human, a stall, a negative evaluation):
       // that wait is the person's to end («Reanudar», «Iniciar loop»), not the agents' screens.
       if (latest.state === 'waiting' && isLoopWaitReason(latest.failure_reason)) continue;
+      // «Sin contenedor»: waiting for the person to relaunch the agent after a machine restart.
+      // hc can still report the dead terminal as live, and this check must not bounce the run
+      // back to running: the wait is the person's to end.
+      if (latest.state === 'waiting' && latest.failure_reason === hostRebootReason()) continue;
 
       if (isBlocked) {
         // A stuck agent (issue #3 P3) has a more precise reason than «waiting for an answer».
@@ -3342,6 +3360,39 @@ export class Orchestrator {
     }
     if (this.deliveries.has(runId)) throw new ValidationError('The run is being verified or delivered: wait for it to finish');
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) throw new ValidationError(`Invalid agent name '${name}'`);
+    if (!run.container_name && ticket.host && !ticket.host_path) {
+      // «Sin contenedor» (clon por run): el terminal vive en la sesión de core del run. Tras un
+      // reinicio la sesión no está: se relanza «gru» en el clon desde el handoff (las sesiones
+      // y el git están en el clon y en el HOME de la persona).
+      const machine = run.hc_machine || machineNameForRun(run.id);
+      const layout = this.hostLayout(run.id);
+      const effHost = this.effectiveTicket(run, ticket);
+      const listed = (await this.hcClient.listTerminals(machine, { all: true }).catch(() => null)) ?? [];
+      const term = listed.find((t) => t.name === name && t.state === 'live') ?? listed.filter((t) => t.name === name).at(-1);
+      if (!term?.address) {
+        return {
+          run, ticket,
+          term: {
+            address: run.hc_terminal ?? '', name, cwd: layout.repo, state: 'finished',
+            status: null, exit_code: null, turn: 0, labels: {}, agent: undefined, argv: undefined,
+          } satisfies HcTerminalDetails,
+          fromKind: effHost.agent, cwd: layout.repo,
+          leader: null, container: null, machine,
+        };
+      }
+      let cloneArgv: string[] | undefined;
+      try {
+        cloneArgv = (await this.hcClient.getTerminal(term.address)).argv;
+      } catch {
+        cloneArgv = undefined;
+      }
+      return {
+        run, ticket, term: { ...term, address: term.address },
+        fromKind: agentKindOfArgv(cloneArgv) ?? effHost.agent,
+        cwd: term.cwd || layout.repo,
+        leader: null, container: null, machine,
+      };
+    }
     if (!run.container_name && ticket.host_path) {
       // «Sin contenedor» (carpeta existente): el terminal vive en el core por defecto de esta
       // máquina, etiquetado con el run; no hay imagen ni sesión de hc propia que consultar.
@@ -3516,7 +3567,7 @@ export class Orchestrator {
       if (!t.container) {
         // «Sin contenedor»: nada que inyectar (los logins son de la persona) y el traspaso
         // vive en la carpeta privada del run en esta máquina. El terminal nuevo corre en el
-        // core por defecto, en la carpeta del ticket.
+        // core por defecto (carpeta del ticket) o en la sesión del run (clon por run).
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const handoffPath = path.join(this.hostLayout(runId).bond, 'handoff', `${stamp}-${name}.md`);
         writeHostFile(handoffPath, handoff);
@@ -3526,7 +3577,22 @@ export class Orchestrator {
         const labels = Object.fromEntries(
           Object.entries({ ...(t.term.labels ?? {}), 'bond.run': runId }).filter(([k]) => k.startsWith('bond.') || k === 'herdr.space' || k === 'herdr.tab' || k === 'role')
         );
-        const address = await this.hcClient.startTerminal(null, inner, t.cwd, name, labels);
+        if (t.machine) {
+          // La sesión de core del run: tras un reinicio no está; se arranca de nuevo (el
+          // barrido periódico quizá ya lo hizo) antes del terminal nuevo.
+          const layout = this.hostLayout(runId);
+          try {
+            await this.hcClient.startSession(t.machine, hostRunEnv(layout, runId));
+          } catch {
+            /* already there */
+          }
+          try {
+            await this.hcClient.addHostMachine(t.machine, layout.via);
+          } catch {
+            /* already registered */
+          }
+        }
+        const address = await this.hcClient.startTerminal(t.machine, inner, t.cwd, name, labels);
         this.stuckByRun.delete(runId);
         if (t.run.resume_at) this.runRepo.update(runId, { resume_at: null, resume_agent: null });
         this.runRepo.update(runId, { hc_terminal: address, agent_override: toKind, model_override: runModel });
@@ -4300,19 +4366,26 @@ export class Orchestrator {
     if (!['running', 'waiting', 'blocked'].includes(run.state)) return [];
     // «Sin contenedor» (carpeta existente): los terminales del run viven en el core por defecto,
     // etiquetados con el run; no hay máquina hc propia que listar.
-    const isHostRun = Boolean(this.ticketRepo.get(run.ticket_id)?.host_path);
-    if (!run.hc_machine && !isHostRun) return [];
+    const hostTicket = this.ticketRepo.get(run.ticket_id);
+    const isHostFolder = Boolean(hostTicket?.host_path);
+    const isHostClone = Boolean(hostTicket?.host) && !hostTicket?.host_path;
+    if (!run.hc_machine && !isHostFolder) return [];
     let listed: Awaited<ReturnType<HcClient['listTerminals']>> = [];
     try {
-      listed = isHostRun
+      listed = isHostFolder
         ? (await this.hcClient.listTerminals(undefined, { all: true })).filter((t) => t.labels?.['bond.run'] === run.id)
         : await this.hcClient.listTerminals(run.hc_machine!, { all: true });
     } catch {
-      return [];
+      return isHostClone && run.hc_terminal ? [{ name: 'gru', address: run.hc_terminal, exit_code: null }] : [];
+    }
+    // «Sin contenedor» (clon por run): la sesión murió con la máquina y su listado no dice
+    // nada; el agente del run está cerrado igual.
+    if (isHostClone && listed.length === 0 && run.hc_terminal) {
+      return [{ name: 'gru', address: run.hc_terminal, exit_code: null }];
     }
     // Un terminal muerto por un apagado puede faltar en `hc ls --all` y seguir en `hc get`:
     // el terminal del propio run cuenta aunque el listado lo haya perdido.
-    if (isHostRun && run.hc_terminal) {
+    if (isHostFolder && run.hc_terminal) {
       const ownAddress = run.hc_terminal;
       if (!listed.some((t) => t.address === ownAddress)) {
         try {
