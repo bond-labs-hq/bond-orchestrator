@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.3 — 2026-12-10
+
+- **Los tickets sin contenedor sobreviven a un reinicio de la máquina.** Tras reiniciar, sus runs se quedan en «esperando» con un motivo que dice rearrancar el agente, en vez del genérico «El agente se cerró (código 1)» o de fallar como huérfanos (los de clon por run). Y «Relanzar con resumen» ya funciona sin contenedor: el traspaso se arma de las sesiones del agente, el git y las decisiones del run —que sobreviven al reinicio—, el agente nuevo arranca en la carpeta del ticket o en la sesión del run, y Bond ofrece el relanzamiento del agente cerrado en el panel de Agentes (#21).
+
 ## v0.7.2 — 2026-12-09
 
 - **`bond-orchestrator start` arranca al lado del servicio.** Con el servicio de usuario activo, `start` se negaba siempre, diciendo que su puerto estaba ocupado aunque se pidiera otro. Ahora lee el puerto y la carpeta de datos del servicio de su unidad de systemd o su plist: sigue negándose en su puerto o en su carpeta de datos (y dice cuál) y arranca con otro puerto y otra carpeta como un orquestador aparte. Es lo que usa `scripts/dev` de Bond para desarrollar con un orquestador de pruebas sin parar el tuyo (#19).
