@@ -1683,7 +1683,7 @@ export class Orchestrator {
             continue;
           }
           if (!terminals) continue;
-          const terminal = terminals.find((term) => term.address === run.hc_terminal && term.name === this.hostTerminalName(run.id));
+          const terminal = terminals.find((term) => term.address === run.hc_terminal && this.isHostMainTerminal(term.name, run.id));
           if (run.state !== 'queued' && (!terminal || terminal.state !== 'live') && this.hostRunRebooted(run)) {
             // The machine restarted under the run and took its terminal with it: the run stays
             // for the person, waiting to relaunch its agent from a handoff (session and git
@@ -6385,14 +6385,22 @@ export class Orchestrator {
     return this.markStartedRunning(run, ticket, assertQueued);
   }
 
-  private hostTerminalName(runId: string): string {
-    return `bond-${runId.toLowerCase()}`;
+  /** The run's main terminal on this computer: «gru», like the orchestrator terminal of
+   *  container runs (the UI orders and filters agents by that name). */
+  private hostTerminalName(): string {
+    return 'gru';
+  }
+
+  /** Whether a listed terminal is this dockerless run's main terminal. Runs started before
+   *  the main terminal was named «gru» still carry the old per-run name (`bond-<run>`). */
+  private isHostMainTerminal(name: string | undefined, runId: string): boolean {
+    return name === 'gru' || name === `bond-${runId.toLowerCase()}`;
   }
 
   private startHostTerminal(run: Run, ticket: Ticket, prompt?: string): Promise<string> {
     return this.hcClient.startTerminal(
       null, this.agentCommandFor(ticket, prompt), ticket.host_path!,
-      this.hostTerminalName(run.id), { 'bond.run': run.id }
+      this.hostTerminalName(), { 'bond.run': run.id }
     );
   }
 
@@ -6772,7 +6780,7 @@ export class Orchestrator {
     // Dockerless in an existing folder (host_path): only the agent's terminal goes; the folder stays.
     if (runRow && runTicket?.host_path) {
       const terminals = await this.hcClient.listTerminals(undefined, { all: true });
-      for (const terminal of terminals.filter((t) => t.name === this.hostTerminalName(runId))) {
+      for (const terminal of terminals.filter((t) => this.isHostMainTerminal(t.name, runId))) {
         const detail = await this.hcClient.getTerminal(terminal.address);
         if (detail.labels?.['bond.run'] === runId) await this.hcClient.killTerminal(terminal.address);
       }
