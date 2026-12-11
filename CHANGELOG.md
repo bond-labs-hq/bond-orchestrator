@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.7.4 — 2026-12-11
+
+- **Los runs sin contenedor exponen a todos sus agentes.** El panel de Agentes y el estado del equipo de un run sin contenedor ya incluyen también a los sub-agentes que el agente principal levantó en worktrees (antes solo aparecía el principal y el run parecía no tener más terminales), y el terminal principal del run se llama `gru`, igual que en los runs con contenedor; los nombres antiguos (`bond-<run>`) siguen funcionando (#23).
+- **El runner sube a pi 1.9.1.** Las imágenes nuevas de runner traen pi 1.9.1 (antes 1.7.0) (#24).
+
 ## v0.7.3 — 2026-12-10
 
 - **Los tickets sin contenedor sobreviven a un reinicio de la máquina.** Tras reiniciar, sus runs se quedan en «esperando» con un motivo que dice rearrancar el agente, en vez del genérico «El agente se cerró (código 1)» o de fallar como huérfanos (los de clon por run). Y «Relanzar con resumen» ya funciona sin contenedor: el traspaso se arma de las sesiones del agente, el git y las decisiones del run —que sobreviven al reinicio—, el agente nuevo arranca en la carpeta del ticket o en la sesión del run, y Bond ofrece el relanzamiento del agente cerrado en el panel de Agentes (#21).
