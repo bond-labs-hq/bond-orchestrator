@@ -164,7 +164,7 @@ it('a Dockerless run survives a machine reboot as waiting and relaunches its age
     assert.equal(ticketRepoStatus(orchestrator, ticket.id), 'waiting');
 
     // The person relaunches the agent: the run's terminal, with a handoff, in the same folder.
-    const name = `bond-${run.id.toLowerCase()}`;
+    const name = 'gru';
     const closed = await orchestrator.getClosedAgents(run.id);
     assert.ok(closed.some((c) => c.name === name), JSON.stringify(closed));
     const options = await request(`/runs/${run.id}/agents/${encodeURIComponent(name)}/relaunch`, 'GET');
