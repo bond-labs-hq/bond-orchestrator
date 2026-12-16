@@ -148,6 +148,8 @@ export interface Ticket {
   verify_commands: string[];
   /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
   bondify: boolean;
+  /** Plan 2026-12-15-ejecucion-supervisor: la acción autónoma del supervisor solo toca los tickets supervisables; por defecto true. */
+  supervisable?: boolean;
   /** Ticket 4ba169ec: the run container's memory in whole GiB; null = the orchestrator's default. */
   memory_gib?: number | null;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
@@ -204,6 +206,8 @@ export interface CreateTicketInput {
   verify_commands?: string[];
   /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
   bondify?: boolean;
+  /** Plan 2026-12-15-ejecucion-supervisor: el supervisor (vigilia autónoma) solo toca los tickets supervisables; por defecto true. */
+  supervisable?: boolean;
   /** Ticket 4ba169ec: the run container's memory in whole GiB; omitted/null = the orchestrator's default. */
   memory_gib?: number | null;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
