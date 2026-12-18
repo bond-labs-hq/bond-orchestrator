@@ -18,6 +18,19 @@
  * opcionales) se pasan a la ejecución igual que en el contrato P1: relaunch y resume
  * los necesitan (params.name) o fallan de forma controlada. Todo queda auditado con actor 'vigilia'. Los topes y el
  * backoff se cuentan sobre filas persistidas (sobreviven reinicios).
+ *
+ * Plan 2026-12-18-supervisor-de-la-factoria P3 («reservar la vigilia para incidencias
+ * mecánicas comprobadas», decisión aprobada el 18 de diciembre de 2026): la espera se
+ * clasifica con la evidencia del orquestador (supervisor-attention.ts, la misma que
+ * sale en `attention` de GET /supervisor/status y usa el Supervisor). Una espera de
+ * persona (solicitud de persona de Gru, pausa del loop, espera tras reinicio que
+ * requiere intervención), con hora prevista (reanudación programada) o incierta se
+ * INFORME sin intervenir — incluso ante señales mecánicas simultáneas — y aparece en
+ * `protected_waits` del digest. JUSTO ANTES de ejecutar, vigilAct vuelve a comprobar
+ * la causa (checkMechanicalCause): una acción sin causa mecánica actual compatible se
+ * rechaza con 400 sin consumir cuota ni tocar terminales; si el estado cambió tras el
+ * aviso, se protege el nuevo estado. Cada kind solo con su recuperación
+ * correspondiente: resume ↔ presupuesto agotado, relaunch ↔ agente cerrado o stuck.
  */
 import type { EventBus } from '../sse/event-bus.ts';
 import type { SettingsRepository } from '../db/settings-repo.ts';
@@ -29,6 +42,7 @@ import { SupervisorConfigError } from './supervisor.ts';
 import type { SupervisorActionManager, SupervisorActionPublic } from './supervisor-actions.ts';
 import { SupervisorActionLimitError } from './supervisor-actions.ts';
 import { isTerminalWaiting } from './agent-waiting.ts';
+import { checkMechanicalCause } from './supervisor-attention.ts';
 import { ConflictError, NotFoundError, ValidationError } from './orchestrator.ts';
 import {
   SUPERVISOR_ACTION_LIMIT_PER_RUN_24H,
@@ -224,9 +238,15 @@ export class SupervisorVigiliaManager {
   // --- detector de problemas mecánicos ---------------------------------------------------------
 
   /**
-   * Los problemas mecánicos de los runs SUPERVISABLES y activos (no finished): terminal
-   * hc del agente muerto (getClosedAgents), run parado/reanudable (estado waiting) y
-   * hallazgos de stuck (getStuckFindings). Solo consume primitivas existentes.
+   * Los problemas mecánicos COMPROBADOS de los runs SUPERVISABLES y activos (no
+   * finished): terminal hc del agente muerto (getClosedAgents), run parado con causa
+   * mecánica confirmada (waiting cuya atención se clasifica 'mechanical') y hallazgos
+   * de stuck (getStuckFindings). Solo consume primitivas existentes.
+   *
+   * P3 (plan 2026-12-18-supervisor-de-la-factoria): las esperas protegidas (atención
+   * 'human', 'scheduled' o 'unknown') NO se listan como problemas — se informan en
+   * listProtectedWaits() y el brief las marca «no tocar». Una espera ambigua o de la
+   * persona no se presenta como run parado aunque haya señales mecánicas a la vez.
    */
   async detectIssues(): Promise<VigiliaIssue[]> {
     const issues: VigiliaIssue[] = [];
@@ -236,12 +256,17 @@ export class SupervisorVigiliaManager {
       const ticket = this.orchestrator.ticketRepo.get(run.ticket_id);
       // La acción autónoma solo toca los tickets supervisables (flag supervisable, default true).
       if (!ticket || ticket.supervisable === false) continue;
+      const attention = this.orchestrator.getRunAttention(run.id);
+      // P3: espera de persona, con hora prevista o incierta: se informa, no se interviene.
+      if (attention && attention.kind !== 'mechanical' && attention.kind !== 'none') continue;
       try {
         if (run.state === 'waiting') {
+          // P3: 'run_parado' solo cuando la espera tiene causa mecánica confirmada
+          // (antes cualquier waiting salía como parado, incluidas las esperas de la persona).
           issues.push({
             run_id: run.id,
             kind: 'run_parado',
-            detail: run.resume_at ? `en espera, reanudación programada a las ${run.resume_at}` : 'el run está en espera (parado/reanudable)',
+            detail: attention?.reason ?? 'el run está en espera (parado/reanudable)',
           });
         }
         for (const closed of await this.orchestrator.getClosedAgents(run.id)) {
@@ -259,6 +284,25 @@ export class SupervisorVigiliaManager {
       }
     }
     return issues;
+  }
+
+  /**
+   * P3: los runs SUPERVISABLES y activos en espera protegida (atención 'human',
+   * 'scheduled' o 'unknown'): la vigilia los informa (digest y brief) y NO interviene.
+   * Síncrono: la clasificación usa solo la evidencia persistida del orquestador.
+   */
+  listProtectedWaits(): Array<{ run_id: string; kind: string; reason: string }> {
+    const out: Array<{ run_id: string; kind: string; reason: string }> = [];
+    for (const run of this.orchestrator.runRepo.listActive().filter((r) => r.state !== 'finished')) {
+      const ticket = this.orchestrator.ticketRepo.get(run.ticket_id);
+      if (!ticket || ticket.supervisable === false) continue;
+      const attention = this.orchestrator.getRunAttention(run.id);
+      if (!attention) continue;
+      if (attention.kind === 'human' || attention.kind === 'scheduled' || attention.kind === 'unknown') {
+        out.push({ run_id: run.id, kind: attention.kind, reason: attention.reason });
+      }
+    }
+    return out;
   }
 
   // --- despertar --------------------------------------------------------------------------------
@@ -285,12 +329,14 @@ export class SupervisorVigiliaManager {
       const nightStart = this.nightStartIso();
       const skipped = this.skippedRuns(nightStart);
       const issues = await this.detectIssues();
+      // P3: esperas protegidas detectadas en este despertar (se informan, no se tocan).
+      const protectedWaits = this.listProtectedWaits();
       if (issues.length > 0) {
         try {
           const session = await this.supervisor.start();
           if (session.status === 'running' && session.terminal) {
             terminal = session.terminal;
-            await this.hcClient.sendText(terminal, this.buildBrief(issues, skipped));
+            await this.hcClient.sendText(terminal, this.buildBrief(issues, skipped, protectedWaits));
             const settled = await this.waitForAgent(terminal);
             if (!settled) notes.push('el agente supervisor no terminó de atender el brief antes del tope de espera');
           } else {
@@ -302,12 +348,13 @@ export class SupervisorVigiliaManager {
       } else {
         notes.push('sin problemas mecánicos detectados en los runs supervisables');
       }
-      const digest = this.buildDigest(trigger, issues, skipped, notes);
+      const digest = this.buildDigest(trigger, issues, skipped, notes, protectedWaits);
       this.settingsRepo.setSetting('supervisor_vigil_digest', JSON.stringify(digest));
       this.settingsRepo.setSetting('supervisor_vigil_last_run_at', startedAt);
       this.eventBus.publish('', '', 'supervisor.vigilia', {
         trigger,
         issues: issues.length,
+        protected: protectedWaits.length,
         executed: digest.executed.length,
         failed: digest.failed.length,
         flagged: digest.flagged_destructive.length,
@@ -342,12 +389,22 @@ export class SupervisorVigiliaManager {
   }
 
   /** El brief acotado del despertar: qué se detectó y qué se le pide al agente. */
-  private buildBrief(issues: VigiliaIssue[], skipped: Array<{ run_id: string; reason: string }>): string {
+  private buildBrief(
+    issues: VigiliaIssue[],
+    skipped: Array<{ run_id: string; reason: string }>,
+    protectedWaits: Array<{ run_id: string; kind: string; reason: string }> = []
+  ): string {
     const lines = [
       '[Bond — vigilia nocturna] Despertar autónomo del supervisor. Problemas mecánicos detectados:',
       '',
       ...issues.map((i) => `- [${i.kind}] run ${i.run_id}: ${i.detail}`),
     ];
+    if (protectedWaits.length > 0) {
+      // P3: esperas protegidas (de la persona, con hora prevista o inciertas): se
+      // informan para que el Supervisor las cuente, pero NO se toques ni las propongas.
+      lines.push('', 'Runs en espera protegida (NO los toques; los informa la persona):');
+      for (const p of protectedWaits) lines.push(`- run ${p.run_id} [${p.kind}]: ${p.reason}`);
+    }
     if (skipped.length > 0) {
       lines.push('', 'Runs saltados esta noche (backoff, no los toques):');
       for (const s of skipped) lines.push(`- run ${s.run_id}: ${s.reason}`);
@@ -368,11 +425,18 @@ export class SupervisorVigiliaManager {
   }
 
   /** El digest: lo hecho en la noche, propuestas pendientes y destructivas señaladas. */
-  private buildDigest(trigger: 'auto' | 'manual', issues: VigiliaIssue[], skipped: Array<{ run_id: string; reason: string }>, notes: string[]): VigiliaDigest {
+  private buildDigest(
+    trigger: 'auto' | 'manual',
+    issues: VigiliaIssue[],
+    skipped: Array<{ run_id: string; reason: string }>,
+    notes: string[],
+    protectedWaits: Array<{ run_id: string; kind: string; reason: string }> = []
+  ): VigiliaDigest {
     const nightStart = this.nightStartIso();
     const nightActions = this.actionsRepo.list({}).filter((a) => a.created_by === 'vigilia' && a.created_at >= nightStart);
     const slim = (a: SupervisorAction) => ({ id: a.id, kind: a.kind, run_id: a.run_id, reason: a.reason });
     return {
+      protected_waits: protectedWaits,
       generated_at: new Date().toISOString(),
       trigger,
       issues,
@@ -462,6 +526,28 @@ export class SupervisorVigiliaManager {
         `El ticket del run '${runId}' no es supervisable: la acción autónoma de la vigilia solo toca runs supervisables`
       );
     }
+    // P3 (plan 2026-12-18-supervisor-de-la-factoria): comprobación en servidor JUSTO
+    // ANTES de ejecutar — la causa mecánica se recalcula con el estado actual del run,
+    // así que si el estado cambió tras el aviso se protege el nuevo estado. Una espera
+    // de la persona, con hora prevista o incierta se rechaza SIN consumir cuota (no se
+    // crea fila) y sin tocar terminales; cada kind solo con su recuperación
+    // correspondiente.
+    const attention = this.orchestrator.getRunAttention(runId);
+    const stuckFinding = this.orchestrator.getStuckFindings().find((f) => f.run_id === runId) ?? null;
+    const closedAgents = await this.orchestrator.getClosedAgents(runId).catch(() => null);
+    const gate = attention
+      ? checkMechanicalCause({
+          mode: 'vigil',
+          run,
+          attention,
+          kind,
+          closedAgents,
+          stuck: stuckFinding ? { kind: stuckFinding.kind, reason: stuckFinding.reason } : null,
+        })
+      : { ok: false as const, reason: `el run '${runId}' no se puede clasificar` };
+    if (!gate.ok) {
+      throw new ValidationError(`${gate.reason}: la vigilia no interviene (queda informado en el digest para la persona)`);
+    }
     const nightStart = this.nightStartIso();
     if (this.isRunSkippedTonight(runId, nightStart)) {
       throw new SupervisorActionLimitError(
@@ -520,6 +606,14 @@ export class SupervisorVigiliaManager {
     ];
     if (digest.skipped_runs.length > 0) {
       lines.push('', 'Runs saltados (backoff):', ...digest.skipped_runs.map((s) => `- run ${s.run_id}: ${s.reason}`));
+    }
+    // P3: esperas protegidas informadas (la vigilia no intervino en ellas).
+    if (digest.protected_waits && digest.protected_waits.length > 0) {
+      lines.push(
+        '',
+        `Esperas protegidas informadas, no intervenidas (${digest.protected_waits.length}):`,
+        ...digest.protected_waits.map((p) => `- run ${p.run_id} [${p.kind}]: ${p.reason}`)
+      );
     }
     if (digest.notes.length > 0) {
       lines.push('', 'Notas:', ...digest.notes.map((n) => `- ${n}`));

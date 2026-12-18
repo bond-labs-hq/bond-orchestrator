@@ -3,6 +3,11 @@
  * Propuestas de acción (nudge/relaunch/resume), cola y approve/reject con 409,
  * tope de 24h con 429, YOLO (activación auditada + ejecución directa), destructivas
  * con 400 y auditoría vía eventos 'supervisor.action'.
+ *
+ * Plan 2026-12-18-supervisor-de-la-factoria P3: con YOLO, justo antes de la ejecución
+ * automática se comprueba la causa (supervisor-attention.ts): un run en espera de
+ * persona, con hora prevista o con causa incierta no se reactiva — la propuesta
+ * queda pendiente para la persona (la aprobación humana se conserva).
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
@@ -358,10 +363,34 @@ describe('supervisor P1 — acciones, autorizaciones y YOLO', () => {
       await request('/api/v1/supervisor/settings', { method: 'PUT', body: { yolo: true } });
       try {
         const runId = makeWaitingRun('Yolo resume mal');
+        // P3: la ejecución automática exige una causa mecánica actual (agente cerrado).
+        orchestrator.runRepo.update(runId, { failure_reason: 'El agente se cerró (código 0): escríbele para relanzarlo o márcalo terminado' });
         const res = await propose({ kind: 'resume', run_id: runId, reason: 'sin nombre' });
         assert.strictEqual(res.status, 201);
         assert.strictEqual(res.body.status, 'failed');
         assert.ok(res.body.result.error);
+      } finally {
+        await request('/api/v1/supervisor/settings', { method: 'PUT', body: { yolo: false } });
+      }
+    });
+
+    it('P3: con yolo, un run en espera protegida no se reactiva: la propuesta queda pendiente', async () => {
+      await request('/api/v1/supervisor/settings', { method: 'PUT', body: { yolo: true } });
+      try {
+        // Espera de persona (solicitud de Gru): ni una petición directa la reactiva.
+        const runId = makeWaitingRun('Yolo espera protegida');
+        orchestrator.runRepo.update(runId, { failure_reason: 'gru necesita a una persona: revisa el plan' });
+        const sentBefore = hc.sent.length;
+        const res = await propose({ kind: 'nudge', run_id: runId, reason: 'modo yolo sobre espera protegida' });
+        assert.strictEqual(res.status, 201);
+        assert.strictEqual(res.body.status, 'pending', 'queda pendiente para la persona, no ejecutada');
+        assert.strictEqual(res.body.executed_at, null);
+        assert.strictEqual(hc.sent.length, sentBefore, 'no se escribió nada al terminal');
+        const events = supervisorActionEvents(runId);
+        assert.ok(events.some((e) => payloadOf(e).action_id === res.body.id && payloadOf(e).status === 'pending'));
+        // La persona sigue pudiendo decidir (los mandos humanos se conservan): rechazar.
+        const no = await request(`/api/v1/supervisor/actions/${res.body.id}/reject`, { method: 'POST', body: { reason: 'lo decido yo' } });
+        assert.strictEqual(no.body.status, 'rejected');
       } finally {
         await request('/api/v1/supervisor/settings', { method: 'PUT', body: { yolo: false } });
       }

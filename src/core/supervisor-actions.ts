@@ -8,6 +8,12 @@
  * relaunchAgent/relaunchOptions, scheduleResume) — aquí no se reimplementa ninguna
  * mecánica de runs.
  *
+ * Plan 2026-12-18-supervisor-de-la-factoria P3: con YOLO, justo antes de la ejecución
+ * automática se comprueba la causa con la clasificación de esperas del orquestador
+ * (supervisor-attention.ts): un run en espera de persona, con hora prevista o con causa
+ * incierta no se reactiva ni con una petición directa — la propuesta queda pendiente
+ * para la persona. La aprobación humana (approve) y los mandos de la cola se conservan.
+ *
  * Reglas duras del plan: las operaciones destructivas (cancel/delete/merge/deliver/
  * budget/stop-loop) SIEMPRE requieren confirmación humana. Desde P3 el supervisor sí
  * puede proponerlas, pero SOLO como propuesta 'pending': nunca se ejecutan solas (ni
@@ -32,6 +38,7 @@ import {
 } from '../types.ts';
 import { ConflictError, NotFoundError, ValidationError } from './orchestrator.ts';
 import type { Orchestrator } from './orchestrator.ts';
+import { checkMechanicalCause } from './supervisor-attention.ts';
 
 /** Tope de acciones por run en 24h excedido: la API lo responde 429 { error }. */
 export class SupervisorActionLimitError extends Error {
@@ -166,6 +173,25 @@ export class SupervisorActionManager {
     }
     // Con YOLO activado (activación explícita en Ajustes) la acción mecánica se ejecuta
     // al momento; sigue auditada (evento supervisor.action con el resultado).
+    // P3 (plan 2026-12-18-supervisor-de-la-factoria): comprobación en servidor justo
+    // antes de la ejecución automática — una espera de persona, con hora prevista o
+    // incierta NO se reactiva ni con una petición directa: la propuesta queda pendiente
+    // para la persona (los mandos humanos se conservan; la aprobación sigue siendo suya).
+    const attention = this.orchestrator.getRunAttention(runId);
+    const stuckFinding = this.orchestrator.getStuckFindings().find((f) => f.run_id === runId) ?? null;
+    const gate = attention
+      ? checkMechanicalCause({
+          mode: 'yolo',
+          run,
+          attention,
+          kind,
+          stuck: stuckFinding ? { kind: stuckFinding.kind, reason: stuckFinding.reason } : null,
+        })
+      : { ok: false as const, reason: `el run '${runId}' no se puede clasificar` };
+    if (!gate.ok) {
+      this.audit(action, 'supervisor');
+      return toPublicAction(action);
+    }
     return await this.executeAndDecide(action, 'supervisor');
   }
 

@@ -4,6 +4,7 @@ import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
 import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, compactionFailedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckFinding, type StuckKind } from './stuck.ts';
+import { classifyRunAttention, type RunAttention } from './supervisor-attention.ts';
 import { ARTIFACTS_DIR, archiveArtifacts, listArtifacts, readArtifact, type ArtifactEntry } from './artifacts.ts';
 import { attachedContainerUri, ensureAttachedContainerRunnerConfig } from './vscode.ts';
 import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_LOG_APPEND_SCRIPT, LOOP_PLANS_SCRIPT, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, PLAN_PATH_RE, askMessage, loopEnv, loopLogMessage, loopLogPath, loopLogStart, loopMessageText, loopStartMessage, nextRound, sortPlans, type LoopState } from './loop.ts';
@@ -312,8 +313,15 @@ export function agentEnvFile(source: string, vars: Record<string, string>): stri
   return lines.join('\n') + '\n';
 }
 
+/**
+ * Plan 2026-12-18-supervisor-de-la-factoria P3: the prefix the waiting reason carries when
+ * the run's agent exited; the supervisor's wait classification (supervisor-attention.ts)
+ * recognizes the run as a confirmed mechanical incident from it.
+ */
+export const AGENT_EXITED_PREFIX = 'El agente se cerró';
+
 export function agentExitedReason(exitCode: number | null | undefined): string {
-  return `El agente se cerró (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
+  return `${AGENT_EXITED_PREFIX} (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
 }
 
 /** «Sin contenedor»: la máquina se reinició bajo el run; espera a que la persona lo rearranque. */
@@ -4397,7 +4405,11 @@ export class Orchestrator {
    * equipos (hubs: repos y loop). No toca hc ni docker: solo lo ya decidido por el core.
    */
   getSupervisorStatus(): {
-    runs: Array<{ id: string; ticket_id: string; state: RunState; agent: string | null; supervisable: boolean }>;
+    // P3 (plan 2026-12-18-supervisor-de-la-factoria): cada run trae su `attention`
+    // (contrato aditivo con bond-app): la clasificación de su espera con la evidencia
+    // del orquestador. Ausencia de clasificación (respuestas anteriores) implica
+    // información insuficiente para automatizar.
+    runs: Array<{ id: string; ticket_id: string; state: RunState; agent: string | null; supervisable: boolean; attention: RunAttention }>;
     tickets: Array<{ id: string; title: string; supervisable: boolean }>;
     stuck: Array<{ run_id: string; agent: string; kind: StuckKind; reason: string; resets: string | null }>;
     teams: Array<{
@@ -4421,6 +4433,7 @@ export class Orchestrator {
         // El agente vigente del run: el override de «Relanzar con resumen» o el del ticket.
         agent: r.agent_override || ticket?.agent || null,
         supervisable: ticket ? ticket.supervisable !== false : false,
+        attention: this.attentionOf(r),
       };
     });
     // «Tickets activos»: los que tienen al menos un run en marcha (activeRuns, ya sin finished).
@@ -4450,6 +4463,23 @@ export class Orchestrator {
         };
       });
     return { runs, tickets, stuck: this.getStuckFindings(), teams };
+  }
+
+  /**
+   * Plan 2026-12-18-supervisor-de-la-factoria P3: la clasificación de la espera de un
+   * run con la evidencia del orquestador (fila persistida + hallazgo de stuck
+   * asentado). La misma política sirve al estado (GET /supervisor/status), al brief
+   * del despertar y a la comprobación previa a ejecutar; la API es la autoridad.
+   */
+  getRunAttention(runId: string): RunAttention | null {
+    const run = this.runRepo.get(runId);
+    if (!run) return null;
+    return this.attentionOf(run);
+  }
+
+  private attentionOf(run: Run): RunAttention {
+    const stuck = this.stuckByRun.get(run.id);
+    return classifyRunAttention(run, stuck ? { kind: stuck.kind, reason: stuck.reason } : null);
   }
 
   async getRunTeamStatus(runId: string): Promise<TeamStatusRow[]> {

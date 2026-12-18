@@ -162,6 +162,13 @@ export interface VigiliaDigest {
   flagged_destructive: VigiliaFlag[];
   /** Runs saltados el resto de la noche (backoff tras 3 fallos consecutivos). */
   skipped_runs: Array<{ run_id: string; reason: string }>;
+  /**
+   * Plan 2026-12-18-supervisor-de-la-factoria P3: runs en espera protegida detectados
+   * en este despertar (atención `human`, `scheduled` o `unknown`): se informan, la
+   * vigilia no interviene. Opcional: los digest persistidos por versiones anteriores
+   * no lo traen.
+   */
+  protected_waits?: Array<{ run_id: string; kind: string; reason: string }>;
   /** Notas del despertar (p. ej. «sin sesión de supervisor», espera agotada). */
   notes: string[];
 }
