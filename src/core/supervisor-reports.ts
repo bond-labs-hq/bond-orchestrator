@@ -82,6 +82,9 @@ export class SupervisorReportManager {
       this.repo.delete(report.id);
       throw err;
     }
+    // Los informes son globales (no pertenecen a un run ni a un ticket), así que el evento
+    // se emite sin run_id/ticket_id y queda fuera, de forma intencionada, del filtro
+    // GET /api/v1/events?run_id=... (no hay run al que adjuntarlo).
     this.eventBus.publish('', '', 'supervisor.report', {
       report_id: report.id,
       title: report.title,

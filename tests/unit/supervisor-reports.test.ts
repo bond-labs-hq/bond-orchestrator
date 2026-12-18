@@ -178,6 +178,16 @@ describe('supervisor P3 — informes como artefacto', () => {
     assert.strictEqual((await request('/api/v1/supervisor/reports', { method: 'POST', body: { title: 't', body: 'x', scope: 42 } })).status, 400);
   });
 
+  it('scope fuera de tamaño (>200 chars): 400', async () => {
+    const longScope = 's'.repeat(201);
+    const res = await request('/api/v1/supervisor/reports', { method: 'POST', body: { title: 't', body: 'x', scope: longScope } });
+    assert.strictEqual(res.status, 400);
+    assert.match(res.body.error, /scope/i);
+    // Justo en el tope (200) sí se acepta.
+    const ok = await request('/api/v1/supervisor/reports', { method: 'POST', body: { title: 't', body: 'x', scope: 's'.repeat(200) } });
+    assert.strictEqual(ok.status, 201);
+  });
+
   it('el body exactamente en el tope (200KB) se acepta', async () => {
     const body = 'z'.repeat(SUPERVISOR_REPORT_BODY_MAX_BYTES);
     const res = await request('/api/v1/supervisor/reports', { method: 'POST', body: { title: 'en el tope', body } });
