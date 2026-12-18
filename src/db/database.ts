@@ -56,6 +56,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       repo_agents TEXT,
       team_engine TEXT DEFAULT 'hc',
       bondify INTEGER NOT NULL DEFAULT 1,
+      supervisable INTEGER NOT NULL DEFAULT 1,
       memory_gib INTEGER,
       docker INTEGER NOT NULL DEFAULT 0,
       loop_enabled INTEGER NOT NULL DEFAULT 0,
@@ -226,6 +227,12 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!ticketCols.some((c) => c.name === 'bondify')) {
     db.exec('ALTER TABLE tickets ADD COLUMN bondify INTEGER DEFAULT 1;');
     db.exec('UPDATE tickets SET bondify = 1 WHERE bondify IS NULL;');
+  }
+  // Plan 2026-12-15-ejecucion-supervisor: supervisable (la acción autónoma del supervisor solo
+  // toca los tickets supervisables; por defecto true = 1).
+  if (!ticketCols.some((c) => c.name === 'supervisable')) {
+    db.exec('ALTER TABLE tickets ADD COLUMN supervisable INTEGER DEFAULT 1;');
+    db.exec('UPDATE tickets SET supervisable = 1 WHERE supervisable IS NULL;');
   }
   // Ticket 4ba169ec: the run container's fixed memory in whole GiB; NULL inherits the
   // orchestrator's BOND_APP_MEMORY.
