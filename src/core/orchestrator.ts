@@ -4,6 +4,7 @@ import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
 import { promptArgs, unattendedFlags } from './agent-flags.ts';
 import { isHerdrAgentWaiting, isLeaderHerdrAgent, isLeaderTerminal, isTerminalWaiting } from './agent-waiting.ts';
 import { PI_SESSION_TAIL_SCRIPT, budgetExhaustedIn, compactionFailedIn, piContextStuck, resumeTimeFrom, stuckReason, type PiSessionTail, type StuckFinding, type StuckKind } from './stuck.ts';
+import { classifyRunAttention, type RunAttention } from './supervisor-attention.ts';
 import { ARTIFACTS_DIR, archiveArtifacts, listArtifacts, readArtifact, type ArtifactEntry } from './artifacts.ts';
 import { attachedContainerUri, ensureAttachedContainerRunnerConfig } from './vscode.ts';
 import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_LOG_APPEND_SCRIPT, LOOP_PLANS_SCRIPT, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, PLAN_PATH_RE, askMessage, loopEnv, loopLogMessage, loopLogPath, loopLogStart, loopMessageText, loopStartMessage, nextRound, sortPlans, type LoopState } from './loop.ts';
@@ -53,6 +54,12 @@ import { inspectCleanup, runCleanup, type CleanupReport, type CleanupResult } fr
 import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
+import { SupervisorManager } from './supervisor.ts';
+import { SupervisorActionManager } from './supervisor-actions.ts';
+import { SupervisorVigiliaManager } from './supervisor-vigil.ts';
+import { SupervisorReportManager } from './supervisor-reports.ts';
+import { SupervisorActionRepository } from '../db/supervisor-action-repo.ts';
+import { SupervisorReportRepository } from '../db/supervisor-report-repo.ts';
 import {
   validateGitHubUrl,
   validateGitHubIssueUrl,
@@ -306,8 +313,15 @@ export function agentEnvFile(source: string, vars: Record<string, string>): stri
   return lines.join('\n') + '\n';
 }
 
+/**
+ * Plan 2026-12-18-supervisor-de-la-factoria P3: the prefix the waiting reason carries when
+ * the run's agent exited; the supervisor's wait classification (supervisor-attention.ts)
+ * recognizes the run as a confirmed mechanical incident from it.
+ */
+export const AGENT_EXITED_PREFIX = 'El agente se cerró';
+
 export function agentExitedReason(exitCode: number | null | undefined): string {
-  return `El agente se cerró (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
+  return `${AGENT_EXITED_PREFIX} (código ${exitCode ?? '?'}): escríbele para relanzarlo o márcalo terminado`;
 }
 
 /** «Sin contenedor»: la máquina se reinició bajo el run; espera a que la persona lo rearranque. */
@@ -386,6 +400,7 @@ export async function hostSubAgentRoots(hostPath: string): Promise<string[]> {
 export function hostSubAgentTerminals(
   listed: Array<{
     address: string;
+    parent?: string;
     name?: string;
     agent?: string;
     cwd?: string;
@@ -404,7 +419,7 @@ export function hostSubAgentTerminals(
     if (runLabel && runLabel !== run.id) return false;
     const cwd = t.cwd ?? '';
     const inFolder = cwd !== '' && roots.some((r) => cwd === r || cwd.startsWith(r + '/'));
-    return Boolean(runLabel) || inFolder;
+    return Boolean(runLabel) || Boolean(run.hc_terminal && t.parent === run.hc_terminal) || inFolder;
   });
 }
 
@@ -468,7 +483,7 @@ export class Orchestrator {
   private rebuildImpl: (image: string, options?: RunnerBuildOptions) => Promise<void>;
   // P4: deliveries in progress (verify, commit, push, PR), one per run.
   private deliveries = new Map<string, Promise<Run>>();
-  /** Issue #3: runs with an agent relaunch in progress (one at a time per run). */
+  /** Agent launches and relaunches share one lock per run. */
   private relaunching = new Set<string>();
   /** When each run agent (`<run>/<name>`) was last relaunched on its own for a full context. */
   private autoRelaunchedAt = new Map<string, number>();
@@ -499,6 +514,29 @@ export class Orchestrator {
   /** «Hay versión nueva» (bond-app, bond): started by the real process (index.ts), not by tests. */
   public updates = new UpdateChecker();
   public jira: JiraClient;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P0: la sesión persistente del supervisor (terminal
+   * hc 'supervisor' en el host) y sus ajustes; los endpoints /api/v1/supervisor/* lo usan.
+   */
+  public supervisor: SupervisorManager;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P1: propuestas de acción del supervisor
+   * (nudge/relaunch/resume), su cola de autorizaciones y su histórico; los endpoints
+   * /api/v1/supervisor/actions lo usan.
+   */
+  public supervisorActions: SupervisorActionManager;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P2: la vigilia nocturna autónoma (despertares
+   * periódicos con brief, acciones con guardas y digest); los endpoints
+   * /api/v1/supervisor/vigilia* la usan.
+   */
+  public supervisorVigil: SupervisorVigiliaManager;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P3: los informes del supervisor como artefacto
+   * (<dataDir>/supervisor/reports/*.md + índice en la DB); los endpoints
+   * /api/v1/supervisor/reports lo usan.
+   */
+  public supervisorReports: SupervisorReportManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -572,6 +610,43 @@ export class Orchestrator {
     if (this.config.dataDir) {
       this.settingsRepo.setDataDir(this.config.dataDir);
     }
+    this.supervisor = new SupervisorManager({
+      settingsRepo: this.settingsRepo,
+      hcClient,
+      dataDir: config.dataDir,
+      apiBase: `http://${config.host}:${config.port}`,
+    });
+    // P1: la tabla supervisor_actions vive en la misma DB que los eventos (initDatabase la
+    // crea y migra); el handle se toma del eventRepo con el que se construyó el eventBus.
+    const supervisorActionsRepo = new SupervisorActionRepository(this.eventBus.eventRepo.database);
+    this.supervisorActions = new SupervisorActionManager({
+      repo: supervisorActionsRepo,
+      orchestrator: this,
+      settingsRepo: this.settingsRepo,
+      eventBus: this.eventBus,
+    });
+    // P2: la vigilia nocturna consume los mismos repos y las mismas primitivas del orquestador.
+    this.supervisorVigil = new SupervisorVigiliaManager({
+      settingsRepo: this.settingsRepo,
+      actionsRepo: supervisorActionsRepo,
+      actionManager: this.supervisorActions,
+      supervisor: this.supervisor,
+      hcClient,
+      orchestrator: this,
+      eventBus: this.eventBus,
+    });
+    // P3: los informes-resumen del supervisor como artefacto (mismo patrón de dataDir que
+    // hostLayout: en pruebas ':memory:' los .md viven en un directorio temporal).
+    const supervisorReportsBase =
+      config.dataDir === ':memory:'
+        ? path.join(os.tmpdir(), `bond-app-memory-${process.pid}`)
+        : config.dataDir;
+    const supervisorReportsRepo = new SupervisorReportRepository(this.eventBus.eventRepo.database);
+    this.supervisorReports = new SupervisorReportManager({
+      repo: supervisorReportsRepo,
+      reportsDir: path.join(supervisorReportsBase, 'supervisor', 'reports'),
+      eventBus: this.eventBus,
+    });
   }
 
   async start(): Promise<void> {
@@ -593,6 +668,8 @@ export class Orchestrator {
         this.checkStuckAgents().catch(() => {});
       }, this.config.stuckCheckIntervalMs);
     }
+    // P2: el timer del ciclo automático de la vigilia (se arma solo si está activada).
+    this.supervisorVigil.resyncTimer();
   }
 
   async stop(): Promise<void> {
@@ -605,6 +682,8 @@ export class Orchestrator {
       clearInterval(this.stuckTimer);
       this.stuckTimer = null;
     }
+    // P2: limpiar el timer de la vigilia al apagarse (kill switch del ciclo automático).
+    this.supervisorVigil.stop();
     await this.agyLoginManager.cancel();
     await this.claudeLoginManager.cancel();
     await this.codexLoginManager.cancel();
@@ -3429,6 +3508,22 @@ export class Orchestrator {
     return { ...ticket, agent: run.agent_override, model: run.model_override ?? undefined };
   }
 
+  /** hc ls can omit labels. Resolve ownership before acting on any host terminal. */
+  private async ownedHostTerminals(run: Run, name?: string) {
+    const listed = await this.hcClient.listTerminals(undefined, { all: true });
+    const owned: typeof listed = [];
+    for (const t of listed) {
+      if (name && t.name !== name) continue;
+      const leader = t.address === run.hc_terminal || (!run.hc_terminal && this.isHostMainTerminal(t.name, run.id));
+      if (!leader && (!run.hc_terminal || t.parent !== run.hc_terminal)) continue;
+      const detail = await this.hcClient.getTerminal(t.address);
+      if (detail.labels?.['bond.run'] !== run.id) continue;
+      if (!leader && (!detail.labels['bond.agent'] || detail.parent !== run.hc_terminal)) continue;
+      owned.push({ ...t, labels: detail.labels });
+    }
+    return owned;
+  }
+
   /** Issue #3: which run terminal `name` is, its agent kind, cwd and leader. */
   private async relaunchTarget(runId: string, name: string) {
     const run = this.runRepo.get(runId);
@@ -3476,17 +3571,18 @@ export class Orchestrator {
     if (!run.container_name && ticket.host_path) {
       // «Sin contenedor» (carpeta existente): el terminal vive en el core por defecto de esta
       // máquina, etiquetado con el run; no hay imagen ni sesión de hc propia que consultar.
-      const listed = (await this.hcClient.listTerminals(undefined, { all: true }))
-        .filter((t) => t.name === name && t.labels?.['bond.run'] === run.id);
+      const listed = await this.ownedHostTerminals(run, name);
+      const isLeader = this.isHostMainTerminal(name, runId);
       const effHost = this.effectiveTicket(run, ticket);
       const hostTerm = listed.find((t) => t.state === 'live') ?? listed.at(-1);
       if (!hostTerm?.address) {
+        if (!isLeader) throw new NotFoundError(`No delegate '${name}' in this run`);
         // The terminal is gone (removed after a restart, say): relaunch from the ticket's
         // folder — the handoff comes from the session files and git, which are still there.
         return {
           run, ticket,
           term: {
-            address: run.hc_terminal ?? '', name, cwd: ticket.host_path!, state: 'finished',
+            address: '', name, cwd: ticket.host_path!, state: 'finished',
             status: null, exit_code: null, turn: 0, labels: { 'bond.run': run.id }, agent: undefined, argv: undefined,
           } satisfies HcTerminalDetails,
           fromKind: effHost.agent, cwd: ticket.host_path!,
@@ -3501,9 +3597,9 @@ export class Orchestrator {
       }
       return {
         run, ticket, term: { ...hostTerm, address: hostTerm.address },
-        fromKind: agentKindOfArgv(hostArgv) ?? effHost.agent,
+        fromKind: hostTerm.labels?.['bond.agent'] ?? agentKindOfArgv(hostArgv) ?? effHost.agent,
         cwd: hostTerm.cwd || ticket.host_path!,
-        leader: null, container: null, machine: null,
+        leader: isLeader ? null : 'gru', container: null, machine: null,
       };
     }
     if (!run.hc_machine || !run.container_name) throw new ValidationError('The run has no container or hc session');
@@ -3651,8 +3747,14 @@ export class Orchestrator {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const handoffPath = path.join(this.hostLayout(runId).bond, 'handoff', `${stamp}-${name}.md`);
         writeHostFile(handoffPath, handoff);
-        await this.hcClient.killTerminal(t.term.address);
+        if (t.term.address) await this.hcClient.killTerminal(t.term.address);
         const prompt = `Retomas el trabajo de ${name}: lee el traspaso en ${handoffPath} antes de nada y continúa desde ahí.`;
+        if (t.leader && t.ticket.host_path) {
+          const argv = this.agentCommandFor({ ...t.ticket, agent: toKind, model: runModel ?? undefined }, prompt);
+          const address = await this.startHostDelegate(runId, t.run.hc_terminal!, name, toKind, argv);
+          this.agentEvent(t.run, 'agent.relaunched', { name, from: t.fromKind, to: toKind, model: runModel, reason, handoff: handoffPath, terminal: address });
+          return this.runRepo.get(runId)!;
+        }
         const inner = this.bareAgentCommand({ ...t.ticket, agent: toKind, model: runModel ?? undefined }, [prompt]);
         const labels = Object.fromEntries(
           Object.entries({ ...(t.term.labels ?? {}), 'bond.run': runId }).filter(([k]) => k.startsWith('bond.') || k === 'herdr.space' || k === 'herdr.tab' || k === 'role')
@@ -4309,7 +4411,7 @@ export class Orchestrator {
         integrated: false,
         agent: {
           name: t.name || 'agente',
-          kind: app || t.agent || ticket?.agent || 'pi',
+          kind: t.labels['bond.agent'] || app || t.agent || ticket?.agent || 'pi',
           status: status || 'unknown',
           pane: t.address,
           terminal: t.address,
@@ -4317,6 +4419,105 @@ export class Orchestrator {
       } satisfies TeamStatusRow);
     }
     return rows;
+  }
+
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P0: los hallazgos de stuck que la revisión
+   * periódica dejó asentados (contexto lleno, presupuesto agotado), para el informe-resumen
+   * del supervisor. Solo lectura: consume lo que checkStuckAgents ya decidió.
+   */
+  getStuckFindings(): Array<{ run_id: string; agent: string; kind: StuckKind; reason: string; resets: string | null }> {
+    return [...this.stuckByRun.entries()].map(([runId, f]) => ({
+      run_id: runId,
+      agent: f.name,
+      kind: f.kind,
+      reason: f.reason,
+      resets: f.resets ?? null,
+    }));
+  }
+
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P0: el status agregado de solo lectura para el
+   * informe-resumen del supervisor — runs en marcha (id, ticket, estado, agente), tickets
+   * activos con su flag supervisable, hallazgos de stuck (src/core/stuck.ts) y resumen de
+   * equipos (hubs: repos y loop). No toca hc ni docker: solo lo ya decidido por el core.
+   */
+  getSupervisorStatus(): {
+    // P3 (plan 2026-12-18-supervisor-de-la-factoria): cada run trae su `attention`
+    // (contrato aditivo con bond-app): la clasificación de su espera con la evidencia
+    // del orquestador. Ausencia de clasificación (respuestas anteriores) implica
+    // información insuficiente para automatizar.
+    runs: Array<{ id: string; ticket_id: string; state: RunState; agent: string | null; supervisable: boolean; attention: RunAttention }>;
+    tickets: Array<{ id: string; title: string; supervisable: boolean }>;
+    stuck: Array<{ run_id: string; agent: string; kind: StuckKind; reason: string; resets: string | null }>;
+    teams: Array<{
+      run_id: string;
+      hub_url: string | null;
+      loop_state: string | null;
+      loop_iteration: number | null;
+      repos: Array<{ name: string; status: string; pr_url: string | null }>;
+    }>;
+  } {
+    // «Runs en marcha»: runRepo.listActive incluye 'finished' (y estados de fallo); el
+    // informe-resumen solo debe reflejar lo que se está trabajando, así que se descartan
+    // los que ya terminaron (finished; 'cancelled' no es un RunState, es FailureReason).
+    const activeRuns = this.runRepo.listActive().filter((r) => r.state !== 'finished');
+    const runs = activeRuns.map((r) => {
+      const ticket = this.ticketRepo.get(r.ticket_id);
+      return {
+        id: r.id,
+        ticket_id: r.ticket_id,
+        state: r.state,
+        // El agente vigente del run: el override de «Relanzar con resumen» o el del ticket.
+        agent: r.agent_override || ticket?.agent || null,
+        supervisable: ticket ? ticket.supervisable !== false : false,
+        attention: this.attentionOf(r),
+      };
+    });
+    // «Tickets activos»: los que tienen al menos un run en marcha (activeRuns, ya sin finished).
+    const seen = new Set<string>();
+    const tickets: Array<{ id: string; title: string; supervisable: boolean }> = [];
+    for (const r of activeRuns) {
+      if (seen.has(r.ticket_id)) continue;
+      seen.add(r.ticket_id);
+      const ticket = this.ticketRepo.get(r.ticket_id);
+      if (ticket) tickets.push({ id: ticket.id, title: ticket.title, supervisable: ticket.supervisable !== false });
+    }
+    const teams = activeRuns
+      .filter((r) => this.ticketRepo.get(r.ticket_id)?.mode === 'hub')
+      .map((r) => {
+        const ticket = this.ticketRepo.get(r.ticket_id)!;
+        const repos = Object.entries(r.repo_states ?? {}).map(([name, d]) => ({
+          name,
+          status: d.status,
+          pr_url: d.pr_url ?? null,
+        }));
+        return {
+          run_id: r.id,
+          hub_url: ticket.hub_url ?? null,
+          loop_state: r.loop_state ?? null,
+          loop_iteration: typeof r.loop_iteration === 'number' ? r.loop_iteration : null,
+          repos,
+        };
+      });
+    return { runs, tickets, stuck: this.getStuckFindings(), teams };
+  }
+
+  /**
+   * Plan 2026-12-18-supervisor-de-la-factoria P3: la clasificación de la espera de un
+   * run con la evidencia del orquestador (fila persistida + hallazgo de stuck
+   * asentado). La misma política sirve al estado (GET /supervisor/status), al brief
+   * del despertar y a la comprobación previa a ejecutar; la API es la autoridad.
+   */
+  getRunAttention(runId: string): RunAttention | null {
+    const run = this.runRepo.get(runId);
+    if (!run) return null;
+    return this.attentionOf(run);
+  }
+
+  private attentionOf(run: Run): RunAttention {
+    const stuck = this.stuckByRun.get(run.id);
+    return classifyRunAttention(run, stuck ? { kind: stuck.kind, reason: stuck.reason } : null);
   }
 
   async getRunTeamStatus(runId: string): Promise<TeamStatusRow[]> {
@@ -4533,7 +4734,7 @@ export class Orchestrator {
     let listed: Awaited<ReturnType<HcClient['listTerminals']>> = [];
     try {
       listed = isHostFolder
-        ? (await this.hcClient.listTerminals(undefined, { all: true })).filter((t) => t.labels?.['bond.run'] === run.id)
+        ? await this.ownedHostTerminals(run)
         : await this.hcClient.listTerminals(run.hc_machine!, { all: true });
     } catch {
       return isHostClone && run.hc_terminal ? [{ name: 'gru', address: run.hc_terminal, exit_code: null }] : [];
@@ -4604,7 +4805,8 @@ export class Orchestrator {
         let agent = t.agent;
         // The orchestrator's terminal is named gru (agent in older runs): a name, not a program.
         if (host) {
-          agent = ticket?.agent;
+          agent = t.address === hostAddress ? run.agent_override || ticket?.agent
+            : t.labels?.['bond.agent'] || t.agent || t.name;
         } else if (!agent || agent === 'agent' || agent === 'gru' || /^t\d+$/.test(agent)) {
           if (t.name && t.name !== 'agent' && t.name !== 'gru' && !/^t\d+$/.test(t.name)) {
             agent = t.name;
@@ -6435,6 +6637,84 @@ export class Orchestrator {
     return name === 'gru' || name === `bond-${runId.toLowerCase()}`;
   }
 
+  /** A ticket owns a local delegation through its current Gru terminal. */
+  private delegationTarget(runId: string) {
+    const run = this.runRepo.get(runId);
+    if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket?.host_path || run.container_name || run.hc_machine) {
+      throw new ValidationError('Delegation requires a Dockerless ticket with a local folder');
+    }
+    if (!run.hc_terminal || !['running', 'waiting', 'blocked'].includes(run.state)
+        || this.inFlightTerminations.has(runId) || this.deliveries.has(runId)) {
+      throw new ValidationError('Delegation requires an active run with Gru');
+    }
+    return { ticket, cwd: ticket.host_path, parent: run.hc_terminal };
+  }
+
+  validateDelegation(runId: string, input: Record<string, unknown>, reason: string) {
+    const target = this.delegationTarget(runId);
+    const { name, agent, message } = input;
+    if (Object.keys(input).some((k) => !['name', 'agent', 'message'].includes(k))) {
+      throw new ValidationError('Only name, agent and message are allowed for delegation');
+    }
+    if (typeof name !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(name)
+        || /^(agent|supervisor|t\d+)$/.test(name) || this.isHostMainTerminal(name, runId)) {
+      throw new ValidationError('Invalid delegate name');
+    }
+    if (typeof agent !== 'string' || !isValidAgent(agent)) throw new ValidationError('Unsupported delegate agent');
+    if (typeof message !== 'string' || !message.trim() || message.length > 8000 || message.includes('\0')) {
+      throw new ValidationError('Delegation requires a message of up to 8000 characters');
+    }
+    const secrets = [this.config.authToken, ...this.runSecrets(target.ticket, runId)];
+    return {
+      ...target, reason: redactSecrets(reason, secrets),
+      params: { name, agent, message: redactSecrets(message.trim(), secrets) },
+    };
+  }
+
+  private async startHostDelegate(runId: string, parent: string, name: string, agent: SupportedAgent, argv: string[]) {
+    const leader = await this.hcClient.getTerminal(parent);
+    const target = this.delegationTarget(runId);
+    if (target.parent !== parent || leader.state !== 'live' || leader.labels?.['bond.run'] !== runId
+        || !this.isHostMainTerminal(leader.name, runId)) {
+      throw new ValidationError('Gru is no longer active for this run');
+    }
+    const terminal = await this.hcClient.startTerminal(null, argv, target.cwd, name, {
+      'bond.run': runId, 'bond.agent': agent,
+    }, parent);
+    try {
+      await this.hcClient.assertTerminalAlive(terminal);
+      const child = await this.hcClient.getTerminal(terminal);
+      if (this.delegationTarget(runId).parent !== parent || child.state !== 'live'
+          || child.parent !== parent || child.labels?.['bond.run'] !== runId) {
+        throw new ValidationError('The delegate is no longer attached to this run');
+      }
+      return terminal;
+    } catch (error) {
+      await this.hcClient.killTerminal(terminal);
+      throw error;
+    }
+  }
+
+  async delegateAgent(runId: string, input: Record<string, unknown>) {
+    const { ticket, parent, params: { name, agent, message } } = this.validateDelegation(runId, input, '');
+    // Serialize with relaunches so Gru cannot be replaced while we attach the child.
+    if (this.relaunching.has(runId)) throw new ConflictError('An agent is already starting in this run');
+    this.relaunching.add(runId);
+    try {
+      if ((await this.hcClient.listTerminals()).some((t) => t.name === name && t.parent === parent)) {
+        throw new ConflictError(`An agent named '${name}' already exists in this run`);
+      }
+      const prompt = `Ticket ${ticket.id} · ${runId} · Gru (${parent})\n${message}`;
+      const argv = this.agentCommandFor({ ...ticket, agent, model: undefined }, prompt);
+      const terminal = await this.startHostDelegate(runId, parent, name, agent, argv);
+      return { terminal, parent, name, agent };
+    } finally {
+      this.relaunching.delete(runId);
+    }
+  }
+
   private startHostTerminal(run: Run, ticket: Ticket, prompt?: string): Promise<string> {
     return this.hcClient.startTerminal(
       null, this.agentCommandFor(ticket, prompt), ticket.host_path!,
@@ -6512,7 +6792,7 @@ export class Orchestrator {
     if (ticket.agent === 'pi' && model) {
       return prompt ? ['pi', '--model', model, prompt] : ['pi', '--model', model];
     }
-    return prompt ? [ticket.agent, prompt] : [ticket.agent];
+    return [ticket.agent, ...promptArgs(ticket.agent, prompt ? [prompt] : [])];
   }
 
   /**
@@ -6817,11 +7097,10 @@ export class Orchestrator {
     }
     // Dockerless in an existing folder (host_path): only the agent's terminal goes; the folder stays.
     if (runRow && runTicket?.host_path) {
-      const terminals = await this.hcClient.listTerminals(undefined, { all: true });
-      for (const terminal of terminals.filter((t) => this.isHostMainTerminal(t.name, runId))) {
-        const detail = await this.hcClient.getTerminal(terminal.address);
-        if (detail.labels?.['bond.run'] === runId) await this.hcClient.killTerminal(terminal.address);
-      }
+      // Remove named delegates first, while hc still knows their parent.
+      const terminals = await this.ownedHostTerminals(runRow);
+      terminals.sort((a, b) => Number(a.address === runRow.hc_terminal) - Number(b.address === runRow.hc_terminal));
+      for (const t of terminals) await this.hcClient.killTerminal(t.address);
       this.runRepo.update(runId, { hc_terminal: null });
       return;
     }

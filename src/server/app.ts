@@ -34,6 +34,9 @@ import { runDoctor, type DoctorDeps, type DoctorOptions, type DoctorReport } fro
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isMsgKey, langFrom, localize, localizeBody, msg, type MsgKey, type MsgVars } from '../i18n.ts';
 import { HubCreateError, parseCatalogCreateInput, parseHubCreateInput } from '../core/hub-create.ts';
+import { SupervisorConfigError } from '../core/supervisor.ts';
+import { SupervisorActionLimitError } from '../core/supervisor-actions.ts';
+import { SUPERVISOR_REPORT_BODY_MAX_BYTES } from '../core/supervisor-reports.ts';
 import {
   isValidAgent,
   isSetupAgent,
@@ -1500,6 +1503,216 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         }
       }
 
+      // Plan 2026-12-15-ejecucion-supervisor P0: el supervisor (supervisión de solo lectura,
+      // aún no actúa). Ajustes (agente + modelo + on/off), su sesión hc persistente en el
+      // host ('supervisor', identidad reanudable) y el status agregado del informe-resumen.
+      // P1: además el modo YOLO (yolo, activación explícita auditada como evento).
+      if (pathname === '/api/v1/supervisor/settings') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.settingsRepo.getSupervisorSettings());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson(4 * 1024);
+          try {
+            const before = orchestrator.settingsRepo.getSupervisorSettings();
+            const saved = orchestrator.settingsRepo.saveSupervisorSettings(body);
+            // P1: cada activación de YOLO se audita como evento (transición false→true;
+            // PUT yolo:true con YOLO ya activo no vuelve a emitir).
+            if (body.yolo === true && !before.yolo) {
+              orchestrator.eventBus.publish('', '', 'supervisor.yolo', { yolo: true, actor: 'user' });
+            }
+            // P2: re-sincronizar el timer de la vigilia (se limpia al apagar el supervisor
+            // o la vigilia; se arma si ambos quedan activos).
+            orchestrator.supervisorVigil.resyncTimer();
+            sendJson(200, saved);
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
+          }
+          return;
+        }
+      }
+
+      // Plan 2026-12-15-ejecucion-supervisor P1: acciones del supervisor (ayuda
+      // interactiva + autorizaciones). POST propone (nudge/relaunch/resume; P3: también
+      // las destructivas con primitiva —cancel/deliver/stop-loop— solo como propuesta
+      // pendiente; delete/merge/budget 400), GET lista la cola o el histórico, y
+      // approve/reject deciden (la aprobación de una destructiva es la confirmación
+      // humana explícita). Todo auditado con eventos 'supervisor.action'.
+      // Plan 2026-12-15-ejecucion-supervisor P3: los informes del supervisor como
+      // artefacto. POST guarda un informe markdown (<dataDir>/supervisor/reports/ +
+      // índice en la DB, evento 'supervisor.report'), GET lista los 50 más recientes y
+      // GET /reports/<id> devuelve el informe con su body.
+      if (pathname === '/api/v1/supervisor/actions') {
+        if (method === 'GET') {
+          const status = parsedUrl.searchParams.get('status');
+          if (status !== null && status !== 'pending' && status !== 'all') {
+            sendJson(400, { error: "Field 'status' must be 'pending' or 'all'" });
+            return;
+          }
+          sendJson(200, orchestrator.supervisorActions.list({ status: status === 'pending' ? 'pending' : 'all' }));
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJson(16 * 1024);
+          try {
+            const action = await orchestrator.supervisorActions.propose({
+              kind: body.kind,
+              run_id: body.run_id,
+              reason: body.reason,
+              params: body.params,
+            });
+            sendJson(201, action);
+          } catch (err: unknown) {
+            if (err instanceof NotFoundError || err instanceof ValidationError) {
+              sendJson(err instanceof NotFoundError ? 404 : 400, { error: (err as Error).message });
+              return;
+            }
+            throw err; // SupervisorActionLimitError → 429 en el catch global
+          }
+          return;
+        }
+      }
+
+      // Plan 2026-12-15-ejecucion-supervisor P2: la vigilia nocturna autónoma. GET el
+      // estado (con el último digest), POST /now un despertar manual (409 si hay uno en
+      // curso) y POST /actions las acciones del agente DURANTE un despertar, con sus
+      // guardas server-side (supervisables, topes, backoff; destructivas 400 y señaladas).
+      if (pathname === '/api/v1/supervisor/vigilia' && method === 'GET') {
+        sendJson(200, orchestrator.supervisorVigil.status());
+        return;
+      }
+
+      if (pathname === '/api/v1/supervisor/vigilia/now' && method === 'POST') {
+        try {
+          sendJson(200, await orchestrator.supervisorVigil.wake('manual'));
+        } catch (err: unknown) {
+          if (err instanceof SupervisorConfigError) {
+            sendJson(400, { error: err.message });
+            return;
+          }
+          throw err; // ConflictError (despertar en curso) → 409 en el catch global
+        }
+        return;
+      }
+
+      if (pathname === '/api/v1/supervisor/vigilia/actions' && method === 'POST') {
+        const body = await readJson(16 * 1024);
+        try {
+          const action = await orchestrator.supervisorVigil.vigilAct({
+            kind: body.kind,
+            run_id: body.run_id,
+            reason: body.reason,
+            // Mismos params que el contrato P1 (nudge: message; relaunch: name/agent/model;
+            // resume: name/at): opcionales, pero relaunch/resume los necesitan para ejecutar.
+            params: body.params,
+          });
+          sendJson(201, action);
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError || err instanceof ValidationError) {
+            sendJson(err instanceof NotFoundError ? 404 : 400, { error: (err as Error).message });
+            return;
+          }
+          throw err; // SupervisorActionLimitError (tope de run/noche, backoff) → 429 global
+        }
+        return;
+      }
+
+      const supervisorActionMatch = pathname.match(/^\/api\/v1\/supervisor\/actions\/([^/]+)\/(approve|reject)$/);
+      if (supervisorActionMatch && method === 'POST') {
+        const [, actionId, decision] = supervisorActionMatch;
+        if (decision === 'reject') {
+          const body = await readJson(4 * 1024);
+          try {
+            sendJson(200, orchestrator.supervisorActions.reject(actionId, body.reason));
+          } catch (err: unknown) {
+            if (err instanceof NotFoundError) {
+              sendJson(404, { error: (err as Error).message });
+              return;
+            }
+            throw err; // ConflictError → 409 en el catch global
+          }
+          return;
+        }
+        try {
+          sendJson(200, await orchestrator.supervisorActions.approve(actionId));
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          throw err; // ConflictError → 409 en el catch global
+        }
+        return;
+      }
+
+      // P3: POST guarda el informe (201 { id, title, scope, created_at }); el body se
+      // acota al tope del contrato (200KB) más el margen del JSON.
+      if (pathname === '/api/v1/supervisor/reports') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.supervisorReports.list());
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJson(SUPERVISOR_REPORT_BODY_MAX_BYTES + 16 * 1024);
+          try {
+            const report = orchestrator.supervisorReports.create({
+              title: body.title,
+              body: body.body,
+              scope: body.scope,
+            });
+            sendJson(201, report);
+          } catch (err: unknown) {
+            if (err instanceof ValidationError) {
+              sendJson(400, { error: (err as Error).message });
+              return;
+            }
+            throw err;
+          }
+          return;
+        }
+      }
+
+      const supervisorReportMatch = pathname.match(/^\/api\/v1\/supervisor\/reports\/([^/]+)$/);
+      if (supervisorReportMatch && method === 'GET') {
+        try {
+          sendJson(200, orchestrator.supervisorReports.get(supervisorReportMatch[1]));
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (pathname === '/api/v1/supervisor/session') {
+        if (method === 'GET') {
+          sendJson(200, await orchestrator.supervisor.sessionState());
+          return;
+        }
+      }
+
+      if (pathname === '/api/v1/supervisor/session/start' && method === 'POST') {
+        // Arranca o reanuda (idempotente) la sesión hc 'supervisor' en el HOST.
+        try {
+          sendJson(200, await orchestrator.supervisor.start());
+        } catch (err: unknown) {
+          if (err instanceof SupervisorConfigError) {
+            sendJson(400, { error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (pathname === '/api/v1/supervisor/status' && method === 'GET') {
+        sendJson(200, orchestrator.getSupervisorStatus());
+        return;
+      }
+
       if (pathname === '/api/v1/setup') {
         if (method === 'GET') {
           const setup = localizeSetup(await orchestrator.getSetupState());
@@ -1819,6 +2032,11 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (err instanceof PayloadTooLargeError) {
         sendJson(413, { error: (err as Error).message });
         req.destroy();
+        return;
+      }
+      // Plan 2026-12-15-ejecucion-supervisor P1: tope de acciones por run en 24h excedido.
+      if (err instanceof SupervisorActionLimitError) {
+        sendJson(429, { error: (err as Error).message });
         return;
       }
       if (err instanceof NotFoundError) {

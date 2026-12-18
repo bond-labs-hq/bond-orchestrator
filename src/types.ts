@@ -91,6 +91,198 @@ export const LOOP_DEFAULT_MAX_ITERATIONS = 10;
 export const LOOP_DEFAULT_STALL_ITERATIONS = 3;
 export const LOOP_MAX_ITERATIONS_LIMIT = 1000;
 
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P0: los ajustes del supervisor de Ajustes.
+ * `enabled` es el on/off global; `agent` el tipo de agente (los cinco soportados);
+ * `model` el modelo (por ahora solo lo respeta pi, como agentCommandFor).
+ * P1: `yolo` — modo de acción directa (el supervisor actúa sin aprobación por acción);
+ * activación explícita (PUT con yolo:true), auditada como evento. Default false.
+ * P2: `vigilia` — la vigilia nocturna autónoma (despertares periódicos con brief,
+ * acciones mecánicas con topes/backoff y digest de la mañana).
+ */
+export interface SupervisorSettings {
+  enabled: boolean;
+  agent: SupportedAgent | null;
+  model: string | null;
+  yolo: boolean;
+  vigilia: VigiliaSettings;
+}
+
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P2: los ajustes de la vigilia nocturna.
+ * `enabled` on/off de los despertares automáticos (que además exigen el on/off global
+ * del supervisor); `interval_minutes` cada cuántos minutos despierta (15–720);
+ * `max_actions_per_night` tope de acciones autónomas en la ventana de noche (1–50).
+ */
+export interface VigiliaSettings {
+  enabled: boolean;
+  interval_minutes: number;
+  max_actions_per_night: number;
+}
+
+/** Rangos y defaults del contrato P2 (la validación de Ajustes usa estos). */
+export const VIGIL_INTERVAL_MIN_MIN = 15;
+export const VIGIL_INTERVAL_MIN_MAX = 720;
+export const VIGIL_INTERVAL_MIN_DEFAULT = 60;
+export const VIGIL_MAX_ACTIONS_MIN = 1;
+export const VIGIL_MAX_ACTIONS_MAX = 50;
+export const VIGIL_MAX_ACTIONS_DEFAULT = 10;
+/** La «noche»: ventana móvil de 12h para tope de noche, backoff y digest. */
+export const VIGIL_NIGHT_WINDOW_HOURS = 12;
+
+/** Un problema mecánico detectado por la vigilia en un run supervisable (P2). */
+export interface VigiliaIssue {
+  run_id: string;
+  /** 'run_parado' | 'terminal_muerto' | 'stuck_context' | 'stuck_budget'. */
+  kind: string;
+  detail: string;
+}
+
+/** Una acción destructiva pedida durante un despertar: se señala, nunca se ejecuta. */
+export interface VigiliaFlag {
+  run_id: string | null;
+  kind: string;
+  reason: string;
+  at: string;
+}
+
+/** El digest de la mañana: lo que pasó en la noche, persistido y enviado al chat. */
+export interface VigiliaDigest {
+  generated_at: string;
+  trigger: 'auto' | 'manual';
+  /** Los problemas mecánicos detectados en este despertar (runs supervisables y activos). */
+  issues: VigiliaIssue[];
+  /** Acciones autónomas ejecutadas en la ventana de noche. */
+  executed: Array<{ id: string; kind: string; run_id: string; reason: string }>;
+  /** Acciones autónomas fallidas en la ventana de noche (con su error). */
+  failed: Array<{ id: string; kind: string; run_id: string; reason: string; error: string | null }>;
+  /** Propuestas pendientes de aprobación humana al generar el digest (cola P1). */
+  pending_proposals: Array<{ id: string; kind: string; run_id: string; reason: string }>;
+  /** Destructivas pedidas y señaladas (regla dura: nunca se ejecutan en autónomo). */
+  flagged_destructive: VigiliaFlag[];
+  /** Runs saltados el resto de la noche (backoff tras 3 fallos consecutivos). */
+  skipped_runs: Array<{ run_id: string; reason: string }>;
+  /**
+   * Plan 2026-12-18-supervisor-de-la-factoria P3: runs en espera protegida detectados
+   * en este despertar (atención `human`, `scheduled` o `unknown`): se informan, la
+   * vigilia no interviene. Opcional: los digest persistidos por versiones anteriores
+   * no lo traen.
+   */
+  protected_waits?: Array<{ run_id: string; kind: string; reason: string }>;
+  /** Notas del despertar (p. ej. «sin sesión de supervisor», espera agotada). */
+  notes: string[];
+}
+
+/** Lo que GET /api/v1/supervisor/vigilia responde (P2). */
+export interface SupervisorVigiliaStatus {
+  enabled: boolean;
+  running: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  actions_in_night: number;
+  skipped_runs: Array<{ run_id: string; reason: string }>;
+  digest: VigiliaDigest | null;
+}
+
+/** El resultado de un despertar (POST /api/v1/supervisor/vigilia/now). */
+export interface VigiliaWakeResult {
+  started_at: string;
+  finished_at: string;
+  trigger: 'auto' | 'manual';
+  issues: VigiliaIssue[];
+  digest: VigiliaDigest;
+}
+
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P1: las acciones mecánicas que el supervisor
+ * propone y, con YOLO, se ejecutan al momento. P3: además las destructivas pueden
+ * proponerse (ver SUPERVISOR_DESTRUCTIVE_ACTION_KINDS), siempre como propuesta
+ * pendiente — la aprobación humana en la cola ES la confirmación explícita.
+ */
+export const SUPERVISOR_MECHANICAL_ACTION_KINDS = ['nudge', 'relaunch', 'resume'] as const;
+// Delegating starts new work on the host. It requires approval even in YOLO mode.
+export const SUPERVISOR_PROPOSED_ACTION_KINDS = [...SUPERVISOR_MECHANICAL_ACTION_KINDS, 'delegate'] as const;
+export type SupervisorActionKind = (typeof SUPERVISOR_PROPOSED_ACTION_KINDS)[number];
+
+/**
+ * Las operaciones destructivas del plan (cancelar/terminar run, borrar, mergear,
+ * entregar PR, cambiar presupuesto, parar un loop). Desde P3 el supervisor SÍ puede
+ * proponerlas vía POST /api/v1/supervisor/actions, pero NUNCA se ejecutan solas:
+ * quedan 'pending' (ni con YOLO ni en la vigilia) hasta que la persona las aprueba
+ * en la cola — esa aprobación es la confirmación humana explícita. En la vigilia
+ * (/vigilia/actions) siguen 400: ahí se señalan en el digest (regla dura intacta).
+ */
+export const SUPERVISOR_DESTRUCTIVE_ACTION_KINDS = ['cancel', 'delete', 'merge', 'deliver', 'budget', 'stop-loop'] as const;
+
+/**
+ * P3: las destructivas whose deterministic primitive already exists in the
+ * orchestrator, so approving the proposal executes it: cancel → cancelRun,
+ * deliver → deliverRun, stop-loop → stopLoop. The rest (delete/merge/budget)
+ * have no run-scoped primitive to reuse — proposing them answers 400 (they are
+ * never enqueued). If in doubt, 400.
+ */
+export const SUPERVISOR_DESTRUCTIVE_EXECUTABLE_KINDS = ['cancel', 'deliver', 'stop-loop'] as const;
+
+export type SupervisorActionStatus = 'pending' | 'executed' | 'failed' | 'rejected';
+
+/** Tope de acciones (cualquier kind) por run en 24h; excedido, la API responde 429. */
+export const SUPERVISOR_ACTION_LIMIT_PER_RUN_24H = 5;
+
+/**
+ * Una acción propuesta por el supervisor (P1): nudge/relaunch/resume sobre un run.
+ * `status`: 'pending' (espera aprobación), 'executed'/'failed' (decidida y ejecutada),
+ * 'rejected' (la persona la rechazó). `created_by`/quién la decidió: 'supervisor' (propuso,
+ * con YOLO ejecutó), 'user' (la aprobó/rechazó) o 'vigilia' (P2: acción autónoma de un
+ * despertar, ejecutada al momento y auditada con actor 'vigilia').
+ */
+export interface SupervisorAction {
+  id: string;
+  kind: SupervisorActionKind | (string & {});
+  run_id: string;
+  ticket_id: string;
+  reason: string;
+  params: Record<string, unknown> | null;
+  status: SupervisorActionStatus;
+  created_by: 'supervisor' | 'user' | 'vigilia';
+  /** Resultado de la ejecución (o { error } si falló); null mientras está pendiente. */
+  result: Record<string, unknown> | null;
+  /** Motivo del rechazo (POST /actions/<id>/reject { reason }). */
+  reject_reason: string | null;
+  created_at: string;
+  /** Cuándo se decidió (aprobada/rechazada/executada); null mientras está pendiente. */
+  decided_at: string | null;
+}
+
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P3: un informe del supervisor guardado como
+ * artefacto. El body (markdown) vive en <dataDir>/supervisor/reports/<id>.md; el
+ * índice (id, title, scope, created_at) en la tabla supervisor_reports de la DB.
+ */
+export interface SupervisorReport {
+  id: string;
+  title: string;
+  /** Alcance del informe (p. ej. «repo/hub» o «todos»); opcional. */
+  scope: string | null;
+  created_at: string;
+}
+
+/** Lo que GET /api/v1/supervisor/reports/<id> responde (el informe con su body). */
+export interface SupervisorReportDetail extends SupervisorReport {
+  body: string;
+}
+
+/** Estado de la sesión persistente del supervisor (terminal hc llamada 'supervisor' en el host). */
+export type SupervisorSessionStatus = 'stopped' | 'starting' | 'running' | 'error';
+
+/** Lo que GET /api/v1/supervisor/session responde. */
+export interface SupervisorSessionState {
+  status: SupervisorSessionStatus;
+  /** Dirección del terminal hc (`hc ls`); null si no hay terminal. */
+  terminal: string | null;
+  startedAt: string | null;
+  error: string | null;
+}
+
 /** Ticket 4ba169ec: per-ticket container memory. A fixed size is at least this many GiB. */
 export const MEMORY_GIB_MIN = 2;
 /** Ceiling for a fixed size: enough for any ticket, small enough to be a guardrail. */
@@ -148,6 +340,8 @@ export interface Ticket {
   verify_commands: string[];
   /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
   bondify: boolean;
+  /** Plan 2026-12-15-ejecucion-supervisor: la acción autónoma del supervisor solo toca los tickets supervisables; por defecto true. */
+  supervisable?: boolean;
   /** Ticket 4ba169ec: the run container's memory in whole GiB; null = the orchestrator's default. */
   memory_gib?: number | null;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
@@ -204,6 +398,8 @@ export interface CreateTicketInput {
   verify_commands?: string[];
   /** P4 (D-U): auto-bondify the cloned repo if not already bondified; default true. */
   bondify?: boolean;
+  /** Plan 2026-12-15-ejecucion-supervisor: el supervisor (vigilia autónoma) solo toca los tickets supervisables; por defecto true. */
+  supervisable?: boolean;
   /** Ticket 4ba169ec: the run container's memory in whole GiB; omitted/null = the orchestrator's default. */
   memory_gib?: number | null;
   /** Plan bond-app-ajustes-imagen P4: Docker inside the run (privileged container); default false. */
@@ -416,7 +612,7 @@ export interface OrchestratorEvent {
   id?: number;
   run_id: string;
   ticket_id: string;
-  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis';
+  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis' | 'supervisor.action' | 'supervisor.yolo' | 'supervisor.vigilia' | 'supervisor.report';
   payload: RunStateChangedPayload | RunCostUpdatedPayload | AgentEventPayload | Record<string, unknown>;
   created_at: string;
 }
