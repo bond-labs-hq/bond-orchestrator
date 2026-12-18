@@ -277,6 +277,7 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
 
     it('kind desconocido, reason vacío, params no-objeto y run inexistente: 400/404', async () => {
       const { runId } = makeRunningRun('Vigilia validaciones');
+      assert.strictEqual((await vigilAct({ kind: 'delegate', run_id: runId, reason: 'review' })).status, 400);
       assert.strictEqual((await vigilAct({ kind: 'hack', run_id: runId, reason: 'x' })).status, 400);
       assert.strictEqual((await vigilAct({ kind: 'nudge', run_id: runId, reason: '  ' })).status, 400);
       assert.strictEqual((await vigilAct({ kind: 'nudge', run_id: runId, reason: 'x', params: [1] })).status, 400);

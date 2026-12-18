@@ -27,6 +27,7 @@ import {
   SUPERVISOR_DESTRUCTIVE_ACTION_KINDS,
   SUPERVISOR_DESTRUCTIVE_EXECUTABLE_KINDS,
   SUPERVISOR_PROPOSED_ACTION_KINDS,
+  SUPERVISOR_MECHANICAL_ACTION_KINDS,
   type SupervisorAction,
 } from '../types.ts';
 import { ConflictError, NotFoundError, ValidationError } from './orchestrator.ts';
@@ -118,7 +119,7 @@ export class SupervisorActionManager {
     }
     const runId = typeof input.run_id === 'string' ? input.run_id.trim() : '';
     if (!runId) throw new ValidationError("Field 'run_id' is required");
-    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    let reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (!reason) throw new ValidationError("Field 'reason' is required (por qué se propone la acción)");
     if (reason.length > 2000) throw new ValidationError("Field 'reason' must be up to 2000 characters");
     let params: Record<string, unknown> | null = null;
@@ -130,6 +131,12 @@ export class SupervisorActionManager {
     }
     const run = this.orchestrator.runRepo.get(runId);
     if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+
+    if (kind === 'delegate') {
+      const validated = this.orchestrator.validateDelegation(runId, params ?? {}, reason);
+      params = validated.params;
+      reason = validated.reason;
+    }
 
     // Tope persistido: máximo 5 acciones (cualquier kind) por run en 24h.
     const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
@@ -152,13 +159,8 @@ export class SupervisorActionManager {
     // 'supervisor.action'. En el modo estándar es el 'pending' de la propuesta; con YOLO
     // la mecánica se ejecuta al momento y el único evento es el final (executed/failed),
     // con el mismo action_id — antes se emitían dos (pending + resultado) para la misma.
-    // Las destructivas nunca se ejecutan solas (ni con YOLO): su único evento es el
-    // 'pending' hasta que la persona las aprueba (auditaría con actor 'user').
-    if (destructive) {
-      this.audit(action, 'supervisor');
-      return toPublicAction(action);
-    }
-    if (!this.settingsRepo.getSupervisorSettings().yolo) {
+    if (!(SUPERVISOR_MECHANICAL_ACTION_KINDS as readonly string[]).includes(kind)
+        || !this.settingsRepo.getSupervisorSettings().yolo) {
       this.audit(action, 'supervisor');
       return toPublicAction(action);
     }
@@ -239,6 +241,10 @@ export class SupervisorActionManager {
     const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
     try {
       switch (action.kind) {
+        case 'delegate': {
+          const result = await this.orchestrator.delegateAgent(action.run_id, params);
+          return { status: 'executed', result };
+        }
         case 'nudge': {
           // El mensaje del nudge: params.message si viene, y si no el motivo obligatorio.
           const message = str(params.message) || action.reason;

@@ -77,12 +77,28 @@ Tus informes-resumen no viven solo en el chat: **guárdalos también como artefa
 Guárdalo cada vez que entregues un informe-resumen importante (además de decirlo en el
 chat), y consulta los anteriores con los GET de arriba antes de escribir uno nuevo.
 
-## Superficie de acción (P1: propuestas mecánicas; P3: destructivas solo como propuesta)
+## Propuestas de acción
 
 Propón acciones con \`POST /api/v1/supervisor/actions\`. Body:
 \`{ kind, run_id, reason, params? }\`; \`reason\` es **obligatorio** (por qué la propones).
 
-Mecánicas (con YOLO activado se ejecutan al momento):
+### Delegar trabajo en un ticket Dockerless con carpeta local
+
+Si la persona pide abrir otro agente (por ejemplo Codex) para ayudar en un ticket,
+identifica su run activo. Si hay varios candidatos, pregunta cuál. Usa exclusivamente
+\`POST /api/v1/supervisor/actions\` con este formato:
+
+\`\`\`json
+{"kind":"delegate","run_id":"<run>","reason":"Revisar el diseño","params":{"name":"codex-diseno","agent":"codex","message":"Revisa el diseño y comunica tus hallazgos a Gru."}}
+\`\`\`
+
+Elige un nombre único en minúsculas (máximo 32 caracteres), el agente solicitado y una
+tarea concreta sin secretos. Bond asigna la carpeta y crea el agente como hijo de Gru.
+La delegación siempre requiere aprobación humana, incluso con YOLO. Informa de que está
+pendiente hasta que se apruebe y comprueba el resultado. Nunca delegues desde la vigilia
+ni uses \`hc run\`, \`hc send\` o \`hc keys\` como alternativa si la API falla.
+
+### Acciones mecánicas que YOLO ejecuta al momento
 
 - **nudge**: escribe un mensaje al agente del run (lo reactiva si estaba bloqueado).
   \`params: { "message": "..." }\` opcional; sin él se usa \`reason\` como mensaje.
@@ -93,7 +109,7 @@ Mecánicas (con YOLO activado se ejecutan al momento):
   («Reanudar al restablecerse»). \`params: { "name": "<agente>", "at"?: "<ISO>" }\`;
   sin \`at\` se deduce del hallazgo de stuck (si se puede saber cuándo vuelve).
 
-Destructivas (P3) — **solo como propuesta, nunca se ejecutan solas**:
+### Acciones destructivas que requieren aprobación
 
 - Puedes proponer \`cancel\` (cancelar/terminar el run) y \`deliver\` (entregar el run:
   verifica, hace commit/push de \`feat/<ticket>\` y abre el PR) y \`stop-loop\` (parar el
@@ -167,7 +183,7 @@ despertar:
   429. Respétalo: si algo necesita más, señálalo en tu informe y espera.
 - **Con YOLO activado** tus propuestas **mecánicas** se ejecutan al momento: propón solo
   lo que harías igualmente con aprobación (mecánico y acotado), y todo queda auditado.
-  Las destructivas NO: siempre esperan tu aprobación en la cola, aunque YOLO esté activo.
+  Las delegaciones y las acciones destructivas siempre esperan la aprobación de la persona en la cola.
 - **En autónomo (vigilia) nunca destructivas**, ni siquiera con YOLO activo: se señalan
   en el digest de la mañana (la API responde 400 si las pides durante un despertar).
 - Los mecanismos deterministas (watchdog, reconcile, stuck, loop) siguen siendo la red de

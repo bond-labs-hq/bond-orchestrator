@@ -33,7 +33,7 @@ import { ConflictError, NotFoundError, ValidationError } from './orchestrator.ts
 import {
   SUPERVISOR_ACTION_LIMIT_PER_RUN_24H,
   SUPERVISOR_DESTRUCTIVE_ACTION_KINDS,
-  SUPERVISOR_PROPOSED_ACTION_KINDS,
+  SUPERVISOR_MECHANICAL_ACTION_KINDS,
   VIGIL_NIGHT_WINDOW_HOURS,
   type SupervisorAction,
   type SupervisorVigiliaStatus,
@@ -446,9 +446,9 @@ export class SupervisorVigiliaManager {
         `La acción '${kind}' es destructiva: en la vigilia autónoma nunca se ejecuta (ni con YOLO); queda señalada en el digest para la mañana`
       );
     }
-    if (!(SUPERVISOR_PROPOSED_ACTION_KINDS as readonly string[]).includes(kind)) {
+    if (!(SUPERVISOR_MECHANICAL_ACTION_KINDS as readonly string[]).includes(kind)) {
       throw new ValidationError(
-        `Field 'kind' must be one of ${SUPERVISOR_PROPOSED_ACTION_KINDS.join(', ')} (destructivas no permitidas en la vigilia)`
+        `Field 'kind' must be one of ${SUPERVISOR_MECHANICAL_ACTION_KINDS.join(', ')} (destructivas no permitidas en la vigilia)`
       );
     }
     if (!runId) throw new ValidationError("Field 'run_id' is required");

@@ -192,7 +192,9 @@ export interface VigiliaWakeResult {
  * proponerse (ver SUPERVISOR_DESTRUCTIVE_ACTION_KINDS), siempre como propuesta
  * pendiente — la aprobación humana en la cola ES la confirmación explícita.
  */
-export const SUPERVISOR_PROPOSED_ACTION_KINDS = ['nudge', 'relaunch', 'resume'] as const;
+export const SUPERVISOR_MECHANICAL_ACTION_KINDS = ['nudge', 'relaunch', 'resume'] as const;
+// Delegating starts new work on the host. It requires approval even in YOLO mode.
+export const SUPERVISOR_PROPOSED_ACTION_KINDS = [...SUPERVISOR_MECHANICAL_ACTION_KINDS, 'delegate'] as const;
 export type SupervisorActionKind = (typeof SUPERVISOR_PROPOSED_ACTION_KINDS)[number];
 
 /**
