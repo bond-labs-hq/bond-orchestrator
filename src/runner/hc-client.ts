@@ -98,6 +98,7 @@ export interface HcMachineInfo {
 }
 
 export interface HcTerminalDetails {
+  parent?: string;
   address?: string;
   name?: string;
   cwd?: string;
@@ -224,8 +225,8 @@ export class HcClient {
 
   /**
    * Start the run's agent in a background terminal on that machine. Returns its address
-   * (`<machine>/t1`). No parent: the terminal must not end with whatever started the
-   * orchestrator. Labels it with herdr.space=s1 and herdr.tab=t1 with --keep so Bond
+   * (`<machine>/t1`). Only delegates have an explicit parent. Never inherit the
+   * orchestrator’s own terminal. Labels it with herdr.space=s1 and herdr.tab=t1 with --keep so Bond
    * adopts it into its own space without an extra shell.
    */
   async startTerminal(
@@ -233,12 +234,14 @@ export class HcClient {
     argv: string[],
     cwd: string,
     name = 'gru',
-    labels: Record<string, string> = { 'herdr.space': 's1', 'herdr.tab': 't1' }
+    labels: Record<string, string> = { 'herdr.space': 's1', 'herdr.tab': 't1' },
+    parent?: string
   ): Promise<string> {
     if (argv.length === 0) throw new HcError('Empty agent command', 'usage');
     const labelArgs = Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
     const res = (await this.call([
-      'run', ...(machine ? ['--on', machine] : []), '--bg', '--json', '--no-parent', '--no-notify',
+      'run', ...(machine ? ['--on', machine] : []), '--bg', '--json',
+      ...(parent ? ['--parent', parent] : ['--no-parent']), '--no-notify',
       ...(machine ? ['--keep'] : []), ...labelArgs,
       '--name', name, '--cwd', cwd, '--', ...argv,
     ])) as { address?: string };
@@ -278,6 +281,7 @@ export class HcClient {
    */
   async getTerminal(address: string): Promise<HcTerminalDetails> {
     const res = (await this.call(['get', address, '--json'])) as {
+      parent?: string;
       state?: string;
       status?: unknown;
       exit_code?: number;
@@ -293,6 +297,7 @@ export class HcClient {
     const agent = isGeneric ? undefined : rawAgent;
     return {
       address,
+      ...(res.parent ? { parent: res.parent } : {}),
       name: res.name,
       cwd: res.cwd,
       state: res.state ?? null,
@@ -310,6 +315,7 @@ export class HcClient {
    */
   async listTerminals(machine?: string, opts: { all?: boolean } = {}): Promise<Array<{
     address: string;
+    parent?: string;
     name?: string;
     cwd?: string;
     state?: string;
@@ -323,6 +329,7 @@ export class HcClient {
     const res = (await this.call(['ls', '--json', ...(opts.all ? ['--all'] : [])])) as {
       terminals?: Array<{
         address: string;
+        parent?: string;
         name?: string;
         cwd?: string;
         state?: string;
@@ -336,6 +343,7 @@ export class HcClient {
     };
     const all = (res.terminals ?? []).map((t) => ({
       address: t.address,
+      ...(t.parent ? { parent: t.parent } : {}),
       name: t.name,
       cwd: t.cwd,
       state: t.state,
