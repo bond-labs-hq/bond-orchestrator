@@ -187,15 +187,32 @@ export interface VigiliaWakeResult {
 }
 
 /**
- * Plan 2026-12-15-ejecucion-supervisor P1: las acciones que el supervisor puede proponer
- * (mecánicas, reutilizando primitivas existentes). Las destructivas (cancel, delete,
- * merge, deliver, budget, stop-loop) SIEMPRE requieren confirmación humana: en P1 ni el
- * supervisor las propone ni la API las ejecuta (400 si llegan).
+ * Plan 2026-12-15-ejecucion-supervisor P1: las acciones mecánicas que el supervisor
+ * propone y, con YOLO, se ejecutan al momento. P3: además las destructivas pueden
+ * proponerse (ver SUPERVISOR_DESTRUCTIVE_ACTION_KINDS), siempre como propuesta
+ * pendiente — la aprobación humana en la cola ES la confirmación explícita.
  */
 export const SUPERVISOR_PROPOSED_ACTION_KINDS = ['nudge', 'relaunch', 'resume'] as const;
 export type SupervisorActionKind = (typeof SUPERVISOR_PROPOSED_ACTION_KINDS)[number];
 
+/**
+ * Las operaciones destructivas del plan (cancelar/terminar run, borrar, mergear,
+ * entregar PR, cambiar presupuesto, parar un loop). Desde P3 el supervisor SÍ puede
+ * proponerlas vía POST /api/v1/supervisor/actions, pero NUNCA se ejecutan solas:
+ * quedan 'pending' (ni con YOLO ni en la vigilia) hasta que la persona las aprueba
+ * en la cola — esa aprobación es la confirmación humana explícita. En la vigilia
+ * (/vigilia/actions) siguen 400: ahí se señalan en el digest (regla dura intacta).
+ */
 export const SUPERVISOR_DESTRUCTIVE_ACTION_KINDS = ['cancel', 'delete', 'merge', 'deliver', 'budget', 'stop-loop'] as const;
+
+/**
+ * P3: las destructivas whose deterministic primitive already exists in the
+ * orchestrator, so approving the proposal executes it: cancel → cancelRun,
+ * deliver → deliverRun, stop-loop → stopLoop. The rest (delete/merge/budget)
+ * have no run-scoped primitive to reuse — proposing them answers 400 (they are
+ * never enqueued). If in doubt, 400.
+ */
+export const SUPERVISOR_DESTRUCTIVE_EXECUTABLE_KINDS = ['cancel', 'deliver', 'stop-loop'] as const;
 
 export type SupervisorActionStatus = 'pending' | 'executed' | 'failed' | 'rejected';
 
@@ -225,6 +242,24 @@ export interface SupervisorAction {
   created_at: string;
   /** Cuándo se decidió (aprobada/rechazada/executada); null mientras está pendiente. */
   decided_at: string | null;
+}
+
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P3: un informe del supervisor guardado como
+ * artefacto. El body (markdown) vive en <dataDir>/supervisor/reports/<id>.md; el
+ * índice (id, title, scope, created_at) en la tabla supervisor_reports de la DB.
+ */
+export interface SupervisorReport {
+  id: string;
+  title: string;
+  /** Alcance del informe (p. ej. «repo/hub» o «todos»); opcional. */
+  scope: string | null;
+  created_at: string;
+}
+
+/** Lo que GET /api/v1/supervisor/reports/<id> responde (el informe con su body). */
+export interface SupervisorReportDetail extends SupervisorReport {
+  body: string;
 }
 
 /** Estado de la sesión persistente del supervisor (terminal hc llamada 'supervisor' en el host). */
@@ -568,7 +603,7 @@ export interface OrchestratorEvent {
   id?: number;
   run_id: string;
   ticket_id: string;
-  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis' | 'supervisor.action' | 'supervisor.yolo' | 'supervisor.vigilia';
+  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis' | 'supervisor.action' | 'supervisor.yolo' | 'supervisor.vigilia' | 'supervisor.report';
   payload: RunStateChangedPayload | RunCostUpdatedPayload | AgentEventPayload | Record<string, unknown>;
   created_at: string;
 }

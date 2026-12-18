@@ -155,8 +155,9 @@ export function initDatabase(dbPath: string): DatabaseSync {
 
     -- Plan 2026-12-15-ejecucion-supervisor P1: the supervisor's proposed actions
     -- (nudge/relaunch/resume). Own table (not on runs): the queue of proposals, its
-    -- history and the 24h per-run cap all read from here. Destructive kinds never get
-    -- here: the API answers 400 before inserting anything.
+    -- history and the 24h per-run cap all read from here. P3: destructive kinds also
+    -- land here, but only as 'pending' — they are never executed without human
+    -- approval (the approval IS the explicit confirmation).
     CREATE TABLE IF NOT EXISTS supervisor_actions (
       id TEXT PRIMARY KEY,
       kind TEXT NOT NULL,
@@ -172,12 +173,24 @@ export function initDatabase(dbPath: string): DatabaseSync {
       decided_at TEXT
     );
 
+    -- Plan 2026-12-15-ejecucion-supervisor P3: the index of the supervisor's reports.
+    -- The markdown body lives in <dataDir>/supervisor/reports/<file>; this table is the
+    -- index (list/detail read from here, the body from the file).
+    CREATE TABLE IF NOT EXISTS supervisor_reports (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      scope TEXT,
+      file TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_runs_ticket_id ON runs(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_runs_state ON runs(state);
     CREATE INDEX IF NOT EXISTS idx_events_run_id ON events(run_id);
     CREATE INDEX IF NOT EXISTS idx_events_ticket_id ON events(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_supervisor_actions_run_id ON supervisor_actions(run_id);
     CREATE INDEX IF NOT EXISTS idx_supervisor_actions_status ON supervisor_actions(status);
+    CREATE INDEX IF NOT EXISTS idx_supervisor_reports_created_at ON supervisor_reports(created_at);
   `);
 
   // H2 & M-E: Migration and schema updates on pre-existing database files.

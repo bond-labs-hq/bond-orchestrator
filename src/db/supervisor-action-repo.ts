@@ -83,7 +83,9 @@ export class SupervisorActionRepository {
       params.push(options.runId);
     }
     if (where.length > 0) sql += ` WHERE ${where.join(' AND ')}`;
-    sql += ' ORDER BY created_at DESC, id DESC';
+    // Empate a milisegundos resuelto por orden de inserción (rowid), no por id (UUID
+    // aleatorio): «más recientes primero» tiene que ser determinista.
+    sql += ' ORDER BY created_at DESC, rowid DESC';
     const rows = this.db.prepare(sql).all(...params) as unknown as Array<Record<string, unknown>>;
     return rows.map(fromRow);
   }

@@ -9,10 +9,15 @@
  * mecánica de runs.
  *
  * Reglas duras del plan: las operaciones destructivas (cancel/delete/merge/deliver/
- * budget/stop-loop) SIEMPRE requieren confirmación humana y en P1 ni el supervisor las
- * propone ni la API las ejecuta (400 si llegan); el motivo es obligatorio; tope de 5
- * acciones por run en 24h (contador persistido en supervisor_actions). Todo queda
- * auditado con eventos 'supervisor.action' (SSE existente /api/v1/events).
+ * budget/stop-loop) SIEMPRE requieren confirmación humana. Desde P3 el supervisor sí
+ * puede proponerlas, pero SOLO como propuesta 'pending': nunca se ejecutan solas (ni
+ * con YOLO, ni en la vigilia — ahí /vigilia/actions sigue respondiendo 400). Al
+ * aprobarlas, la aprobación ES la confirmación humana explícita y se ejecuta la
+ * primitiva determinista cuando existe (cancel→cancelRun, deliver→deliverRun,
+ * stop-loop→stopLoop); una destructiva sin primitiva (delete/merge/budget) responde
+ * 400 al proponer y no se encola. El motivo es obligatorio; tope de 5 acciones por run
+ * en 24h (contador persistido en supervisor_actions). Todo queda auditado con eventos
+ * 'supervisor.action' (SSE existente /api/v1/events).
  */
 import type { EventBus } from '../sse/event-bus.ts';
 import type { SettingsRepository } from '../db/settings-repo.ts';
@@ -20,6 +25,7 @@ import type { SupervisorActionRepository } from '../db/supervisor-action-repo.ts
 import {
   SUPERVISOR_ACTION_LIMIT_PER_RUN_24H,
   SUPERVISOR_DESTRUCTIVE_ACTION_KINDS,
+  SUPERVISOR_DESTRUCTIVE_EXECUTABLE_KINDS,
   SUPERVISOR_PROPOSED_ACTION_KINDS,
   type SupervisorAction,
 } from '../types.ts';
@@ -42,13 +48,18 @@ export interface SupervisorActionManagerOptions {
   eventBus: EventBus;
 }
 
-/** La acción tal cual sale por la API: la fila + `executed_at` (alias del contrato P1). */
-export type SupervisorActionPublic = SupervisorAction & { executed_at: string | null };
+/**
+ * La acción tal cual sale por la API: la fila + `executed_at` (alias del contrato P1)
+ * + `destructive` (P3: si el kind es destructivo — la UI lo marca como «requiere tu
+ * confirmación» en la cola y en el histórico; se deriva del kind, no se persiste).
+ */
+export type SupervisorActionPublic = SupervisorAction & { executed_at: string | null; destructive: boolean };
 
 export function toPublicAction(action: SupervisorAction): SupervisorActionPublic {
   return {
     ...action,
     executed_at: action.status === 'executed' || action.status === 'failed' ? action.decided_at : null,
+    destructive: (SUPERVISOR_DESTRUCTIVE_ACTION_KINDS as readonly string[]).includes(action.kind),
   };
 }
 
@@ -78,9 +89,12 @@ export class SupervisorActionManager {
   }
 
   /**
-   * POST /api/v1/supervisor/actions: el supervisor propone una acción mecánica.
-   * Valida kind (nunca destructivas), motivo obligatorio, run existente y el tope de
-   * 24h; crea la propuesta 'pending' (auditada) y, con YOLO activo, la ejecuta al momento.
+   * POST /api/v1/supervisor/actions: el supervisor propone una acción.
+   * Valida kind, motivo obligatorio, run existente y el tope de 24h; crea la propuesta
+   * 'pending' (auditada) y, con YOLO activo, ejecuta al momento SOLO las mecánicas —
+   * las destructivas nunca se ejecutan solas (P3): quedan pendientes de la aprobación
+   * humana en la cola. Una destructiva sin primitiva determinista (delete/merge/budget)
+   * responde 400 y no se encola.
    */
   async propose(input: {
     kind: unknown;
@@ -89,16 +103,17 @@ export class SupervisorActionManager {
     params?: unknown;
   }): Promise<SupervisorActionPublic> {
     const kind = typeof input.kind === 'string' ? input.kind : '';
-    if ((SUPERVISOR_DESTRUCTIVE_ACTION_KINDS as readonly string[]).includes(kind)) {
-      // Regla dura del plan: destructivas siempre con confirmación humana; en P1 ni el
-      // supervisor las propone ni la API las ejecuta.
+    const destructive = (SUPERVISOR_DESTRUCTIVE_ACTION_KINDS as readonly string[]).includes(kind);
+    if (destructive && !(SUPERVISOR_DESTRUCTIVE_EXECUTABLE_KINDS as readonly string[]).includes(kind)) {
+      // P3: solo se aceptan como propuesta las destructivas whose primitive exists;
+      // delete/merge/budget no la tienen → 400 claro y no se encola (si dudas, 400).
       throw new ValidationError(
-        `La acción '${kind}' es destructiva: en P1 el supervisor no la propone (requiere confirmación humana en la UI)`
+        `La acción destructiva '${kind}' no tiene primitiva determinista en el orquestador: no se acepta como propuesta (400). Señálalo en tu informe para que lo haga una persona.`
       );
     }
-    if (!(SUPERVISOR_PROPOSED_ACTION_KINDS as readonly string[]).includes(kind)) {
+    if (!destructive && !(SUPERVISOR_PROPOSED_ACTION_KINDS as readonly string[]).includes(kind)) {
       throw new ValidationError(
-        `Field 'kind' must be one of ${SUPERVISOR_PROPOSED_ACTION_KINDS.join(', ')} (destructivas no permitidas en P1)`
+        `Field 'kind' must be one of ${SUPERVISOR_PROPOSED_ACTION_KINDS.join(', ')} or a destructive kind with primitive (${SUPERVISOR_DESTRUCTIVE_EXECUTABLE_KINDS.join(', ')})`
       );
     }
     const runId = typeof input.run_id === 'string' ? input.run_id.trim() : '';
@@ -133,20 +148,31 @@ export class SupervisorActionManager {
       params,
       created_by: 'supervisor',
     });
-    this.audit(action, 'supervisor');
-
-    // Con YOLO activado (activación explícita en Ajustes) la acción se ejecuta al momento;
-    // sigue auditada (evento supervisor.action con el resultado).
-    if (this.settingsRepo.getSupervisorSettings().yolo) {
-      return await this.executeAndDecide(action, 'supervisor');
+    // Auditoría (hallazgo P1 nº4, deduplicada): UNA propuesta = UN evento
+    // 'supervisor.action'. En el modo estándar es el 'pending' de la propuesta; con YOLO
+    // la mecánica se ejecuta al momento y el único evento es el final (executed/failed),
+    // con el mismo action_id — antes se emitían dos (pending + resultado) para la misma.
+    // Las destructivas nunca se ejecutan solas (ni con YOLO): su único evento es el
+    // 'pending' hasta que la persona las aprueba (auditaría con actor 'user').
+    if (destructive) {
+      this.audit(action, 'supervisor');
+      return toPublicAction(action);
     }
-    return toPublicAction(action);
+    if (!this.settingsRepo.getSupervisorSettings().yolo) {
+      this.audit(action, 'supervisor');
+      return toPublicAction(action);
+    }
+    // Con YOLO activado (activación explícita en Ajustes) la acción mecánica se ejecuta
+    // al momento; sigue auditada (evento supervisor.action con el resultado).
+    return await this.executeAndDecide(action, 'supervisor');
   }
 
   /**
    * POST /api/v1/supervisor/actions/<id>/approve: la persona autoriza. Ejecuta la
    * primitiva correspondiente y devuelve la acción con status 'executed'|'failed' + result.
-   * 409 si la acción ya estaba decidida (o no existe: 404).
+   * 409 si la acción ya estaba decidida (o no existe: 404). P3: en una destructiva
+   * pendiente, ESTA aprobación es la confirmación humana explícita del plan — se ejecuta
+   * su primitiva (cancel/deliver/stop-loop) y se audita con actor 'user'.
    */
   async approve(id: string): Promise<SupervisorActionPublic> {
     const action = this.repo.get(id);
@@ -240,6 +266,21 @@ export class SupervisorActionManager {
           if (!name) throw new ValidationError("resume needs params.name (el agente que reanudará)");
           const run = await this.orchestrator.scheduleResume(action.run_id, name, params.at);
           return { status: 'executed', result: { agent: name, resume_at: run.resume_at ?? null } };
+        }
+        // P3: destructivas con primitiva determinista — solo se llegan aquí con la
+        // aprobación humana (executeAndDecide desde approve(); propose() y la vigilia
+        // nunca las ejecutan solas).
+        case 'cancel': {
+          const { run } = await this.orchestrator.cancelRun(action.run_id);
+          return { status: 'executed', result: { state: run.state, failure_reason: run.failure_reason ?? null } };
+        }
+        case 'deliver': {
+          const run = await this.orchestrator.deliverRun(action.run_id);
+          return { status: 'executed', result: { state: run.state, pr_url: run.pr_url ?? null } };
+        }
+        case 'stop-loop': {
+          const run = await this.orchestrator.stopLoop(action.run_id, `supervisor: ${action.reason}`.slice(0, 200));
+          return { status: 'executed', result: { state: run.state, loop_state: run.loop_state ?? null } };
         }
         default:
           // Defensivo: propose() ya rechaza cualquier kind que no sea propuesto.
