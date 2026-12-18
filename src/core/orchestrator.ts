@@ -329,12 +329,59 @@ export function runRebootedSince(
 }
 
 /**
- * «Sin contenedor»: sub-agents the main agent launched (herdr worktrees of the ticket's
- * folder, or terminals labelled with this run) live on this computer's default hc core,
- * not in a run session like container runs, so they need picking by hand: this run's
- * `bond.run` label, or a cwd inside the ticket folder or any of its git worktrees. The
- * run's own terminal and dead ones are out (the dead ones surface via closed-agents),
- * and so is anything labelled with another run. Pure so tests drive it without hc.
+ * «Sin contenedor»: the working roots of a folder ticket — the ticket folder itself, the
+ * git worktrees of that folder's repository, and, when the folder is a hub (hub.toml), the
+ * checkout of each linked repo plus the git worktrees of those repos. `bond team` on a hub
+ * spawns one agent per repo, each in a worktree of that repo (a different git repository,
+ * outside the hub's own), so the hub's `worktree list` alone misses them and their terminals
+ * never show in the panel (#12). A symlinked repo is added under both spellings (the link
+ * and its target), since the agent's cwd may use either.
+ */
+export async function hostSubAgentRoots(hostPath: string): Promise<string[]> {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (p: string) => {
+    const clean = p.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      roots.push(clean);
+    }
+  };
+  const fromGit = async (dir: string) => {
+    add(dir);
+    try {
+      const out = await hostExec(
+        ['git', '-C', dir, 'worktree', 'list', '--porcelain'],
+        { cwd: dir, env: process.env }
+      );
+      for (const line of String(out.stdout ?? '').split('\n')) {
+        if (line.startsWith('worktree ')) add(line.slice('worktree '.length));
+      }
+    } catch {}
+  };
+  await fromGit(hostPath);
+  try {
+    const toml = await fs.promises.readFile(path.join(hostPath, 'hub.toml'), 'utf8');
+    for (const repo of parseHubToml(toml).repos) {
+      const dir = path.resolve(hostPath, repo.path);
+      await fromGit(dir);
+      try {
+        const real = fs.realpathSync(dir);
+        if (real !== dir) await fromGit(real);
+      } catch {}
+    }
+  } catch {}
+  return roots;
+}
+
+/**
+ * «Sin contenedor»: sub-agents the main agent launched (worktrees of the ticket folder or
+ * of the hub's linked repos, or terminals labelled with this run) live on this computer's
+ * default hc core, not in a run session like container runs, so they need picking by hand:
+ * this run's `bond.run` label, or a cwd inside the ticket folder or inside any working root
+ * (`hostSubAgentRoots`). The run's own terminal and dead ones are out (the dead ones
+ * surface via closed-agents), and so is anything labelled with another run. Pure so tests
+ * drive it without hc.
  */
 export function hostSubAgentTerminals(
   listed: Array<{
@@ -4218,16 +4265,7 @@ export class Orchestrator {
     ticket: Ticket | null
   ): Promise<Array<Awaited<ReturnType<HcClient['listTerminals']>>[number] & { labels: Record<string, string> }>> {
     if (!ticket?.host_path) return [];
-    const roots = [ticket.host_path];
-    try {
-      const out = await hostExec(
-        ['git', '-C', ticket.host_path, 'worktree', 'list', '--porcelain'],
-        { cwd: ticket.host_path, env: process.env }
-      );
-      for (const line of String(out.stdout ?? '').split('\n')) {
-        if (line.startsWith('worktree ')) roots.push(line.slice('worktree '.length).trim());
-      }
-    } catch {}
+    const roots = await hostSubAgentRoots(ticket.host_path);
     let listed: Awaited<ReturnType<HcClient['listTerminals']>>;
     try {
       listed = await this.hcClient.listTerminals();
