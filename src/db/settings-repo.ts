@@ -20,6 +20,7 @@ import {
   LOOP_DEFAULT_MAX_ITERATIONS,
   LOOP_DEFAULT_STALL_ITERATIONS,
   LOOP_MAX_ITERATIONS_LIMIT,
+  type SupervisorSettings,
 } from '../types.ts';
 import { APT_PACKAGE_RE, DEFAULT_TOOLS, TOOL_IDS } from '../runner/tool-catalog.ts';
 
@@ -564,6 +565,47 @@ export class SettingsRepository {
     if (max !== undefined) this.setSetting('loop_default_max_iterations', String(max));
     if (stall !== undefined) this.setSetting('loop_stall_iterations', String(stall));
     return this.getLoopDefaults();
+  }
+
+  // --- Plan 2026-12-15-ejecucion-supervisor P0: ajustes del supervisor (Ajustes) ----------
+
+  /** Los ajustes del supervisor: on/off global, agente y modelo. Defaults: apagado, sin agente ni modelo. */
+  getSupervisorSettings(): SupervisorSettings {
+    const agent = this.getSetting('supervisor_agent');
+    const model = this.getSetting('supervisor_model');
+    return {
+      enabled: this.getSetting('supervisor_enabled') === '1',
+      agent: agent && isValidAgent(agent) ? agent : null,
+      model: model ? model : null,
+    };
+  }
+
+  /**
+   * Guarda (parcial) los ajustes del supervisor y devuelve los guardados. Lanza Error con un
+   * mensaje claro si algún campo no vale (la API lo mapea a 400 { error }).
+   */
+  saveSupervisorSettings(input: { enabled?: unknown; agent?: unknown; model?: unknown }): SupervisorSettings {
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+      throw new Error("Field 'enabled' must be a boolean");
+    }
+    if (input.agent !== undefined && input.agent !== null) {
+      if (typeof input.agent !== 'string' || !isValidAgent(input.agent)) {
+        throw new Error(`Field 'agent' must be one of ${SUPPORTED_AGENTS.join(', ')} or null`);
+      }
+    }
+    let model: string | null | undefined;
+    if (input.model !== undefined && input.model !== null) {
+      if (typeof input.model !== 'string' || !input.model.trim() || input.model.trim().length > 200) {
+        throw new Error("Field 'model' must be a non-empty string (up to 200 chars) or null");
+      }
+      model = input.model.trim();
+    } else if (input.model === null) {
+      model = null;
+    }
+    if (input.enabled !== undefined) this.setSetting('supervisor_enabled', input.enabled ? '1' : '0');
+    if (input.agent !== undefined) this.setSetting('supervisor_agent', input.agent === null ? '' : String(input.agent));
+    if (model !== undefined) this.setSetting('supervisor_model', model === null ? '' : model);
+    return this.getSupervisorSettings();
   }
 
   getSetting(key: string): string | null {

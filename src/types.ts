@@ -91,6 +91,29 @@ export const LOOP_DEFAULT_MAX_ITERATIONS = 10;
 export const LOOP_DEFAULT_STALL_ITERATIONS = 3;
 export const LOOP_MAX_ITERATIONS_LIMIT = 1000;
 
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P0: los ajustes del supervisor de Ajustes.
+ * `enabled` es el on/off global; `agent` el tipo de agente (los cinco soportados);
+ * `model` el modelo (por ahora solo lo respeta pi, como agentCommandFor).
+ */
+export interface SupervisorSettings {
+  enabled: boolean;
+  agent: SupportedAgent | null;
+  model: string | null;
+}
+
+/** Estado de la sesión persistente del supervisor (terminal hc llamada 'supervisor' en el host). */
+export type SupervisorSessionStatus = 'stopped' | 'starting' | 'running' | 'error';
+
+/** Lo que GET /api/v1/supervisor/session responde. */
+export interface SupervisorSessionState {
+  status: SupervisorSessionStatus;
+  /** Dirección del terminal hc (`hc ls`); null si no hay terminal. */
+  terminal: string | null;
+  startedAt: string | null;
+  error: string | null;
+}
+
 /** Ticket 4ba169ec: per-ticket container memory. A fixed size is at least this many GiB. */
 export const MEMORY_GIB_MIN = 2;
 /** Ceiling for a fixed size: enough for any ticket, small enough to be a guardrail. */

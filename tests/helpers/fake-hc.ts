@@ -4,7 +4,7 @@ import { HcClient, hostViaCommand, viaCommandFor } from '../../src/runner/hc-cli
 export class FakeHcClient extends HcClient {
   machines = new Set<string>();
   machineTargets = new Map<string, string>();
-  terminals: Array<{ machine: string; argv: string[]; cwd: string; address: string; name?: string; labels?: Record<string, string>; state?: string; status?: string; turn?: number; agent?: string; exit_code?: number | null }> = [];
+  terminals: Array<{ machine: string | null; argv: string[]; cwd: string; address: string; name?: string; labels?: Record<string, string>; state?: string; status?: string; turn?: number; agent?: string; exit_code?: number | null }> = [];
   removed: string[] = [];
   added: string[] = [];
   sent: Array<{ address: string; text: string }> = [];
@@ -118,15 +118,19 @@ export class FakeHcClient extends HcClient {
   override async assertTerminalAlive(_address: string, _settleMs?: number): Promise<void> {}
 
   override async startTerminal(
-    machine: string,
+    machine: string | null,
     argv: string[],
     cwd: string,
     name = 'agent',
     labels?: Record<string, string>
   ): Promise<string> {
-    if (!this.machines.has(machine)) throw new Error(`unknown machine ${machine}`);
-    const address = `${machine}/t${this.terminals.filter((t) => t.machine === machine).length + 1}`;
-    this.terminals.push({ machine, argv, cwd, address, name, labels });
+    // machine null: terminal local del core por defecto (p. ej. la sesión del supervisor).
+    if (machine !== null && machine !== undefined && !this.machines.has(machine)) {
+      throw new Error(`unknown machine ${machine}`);
+    }
+    const scope = this.terminals.filter((t) => (t.machine ?? null) === (machine ?? null));
+    const address = machine ? `${machine}/t${scope.length + 1}` : `t${scope.length + 1}`;
+    this.terminals.push({ machine: machine ?? null, argv, cwd, address, name, labels });
     return address;
   }
 
