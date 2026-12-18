@@ -3,7 +3,7 @@
  * Ajustes (settingsRepo + API), sesión hc persistente en el host (SupervisorManager con
  * FakeHcClient, nunca el hc real) y el status agregado del informe-resumen.
  */
-import { describe, it, before, after, beforeEach } from 'node:test';
+import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import http, { Server } from 'node:http';
 import fs from 'node:fs';
@@ -20,7 +20,7 @@ import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { createServer } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
-import { supervisorAgentArgv, SUPERVISOR_TERMINAL_NAME } from '../../src/core/supervisor.ts';
+import { supervisorAgentArgv, SUPERVISOR_TERMINAL_NAME, SupervisorManager } from '../../src/core/supervisor.ts';
 import { SUPERVISOR_FIRST_MESSAGE } from '../../src/core/supervisor-skill.ts';
 
 describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
@@ -213,8 +213,11 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
       assert.strictEqual(created.cwd, path.join(tempDir, 'supervisor'));
 
       // el skill (AGENTS.md) quedó empaquetado en el directorio de trabajo
-      const skill = fs.readFileSync(path.join(tempDir, 'supervisor', 'AGENTS.md'), 'utf8');
+      const skillPath = path.join(tempDir, 'supervisor', 'AGENTS.md');
+      const skill = fs.readFileSync(skillPath, 'utf8');
       assert.match(skill, /supervisor/i);
+      // El skill se escribe con modo 0600 explícito (mismo usuario, nadie más lee).
+      assert.strictEqual(fs.statSync(skillPath).mode & 0o777, 0o600);
       // la API y la ruta del token aparecen; el token nunca va en el fichero
       assert.ok(skill.includes(path.join(tempDir, 'token')));
       assert.ok(!skill.includes(orchestrator.config.authToken));
@@ -260,6 +263,95 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
       } finally {
         hc.startTerminal = original;
       }
+    });
+  });
+
+  // --- ronda de corrección de la revisión P0 ----------------------------------------------
+
+  describe('ronda de revisión P0: carrera, reinicio y persistencia', () => {
+    let settingsRepo: SettingsRepository;
+    let mgrDir: string;
+
+    beforeEach(() => {
+      settingsRepo = new SettingsRepository(initDatabase(':memory:'));
+      settingsRepo.saveSupervisorSettings({ enabled: true, agent: 'pi' });
+      mgrDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bond-supervisor-mgr-'));
+    });
+    afterEach(() => {
+      try {
+        fs.rmSync(mgrDir, { recursive: true, force: true });
+      } catch {
+        // ignorar
+      }
+    });
+
+    const manager = (hcClient: FakeHcClient) =>
+      new SupervisorManager({ settingsRepo, hcClient, dataDir: mgrDir, apiBase: 'http://127.0.0.1:1' });
+
+    it('dos start concurrentes crean un solo terminal (el segundo ve «starting»)', async () => {
+      const hc = new FakeHcClient();
+      const mgr = manager(hc);
+      // Llamadas síncronas consecutivas: la primera deja el flag 'starting' antes de su
+      // primer await; la segunda debe devolver el estado en vuelo, no crear otro terminal.
+      const [a, b] = await Promise.all([mgr.start(), mgr.start()]);
+      assert.strictEqual(a.status, 'running');
+      assert.strictEqual(b.status, 'starting');
+      assert.strictEqual(b.terminal, null);
+      assert.strictEqual(hc.terminals.length, 1);
+      // Al terminar, el flag se libera: un start posterior reanuda el mismo terminal.
+      const c = await mgr.start();
+      assert.strictEqual(c.status, 'running');
+      assert.strictEqual(c.terminal, a.terminal);
+      assert.strictEqual(hc.terminals.length, 1);
+    });
+
+    it('tras reiniciar el orquestador: un manager nuevo re-encontrar el terminal vivo y conserva lo persistido', async () => {
+      const hc1 = new FakeHcClient();
+      const started = await manager(hc1).start();
+      assert.strictEqual(started.status, 'running');
+      assert.ok(started.startedAt);
+
+      // Reinicio del orquestador: misma DB y mismo dataDir, hc nuevo, pero el terminal del
+      // host sigue vivo con el nombre estable.
+      const hc2 = new FakeHcClient();
+      hc2.terminals.push({ machine: null, argv: ['pi'], cwd: path.join(mgrDir, 'supervisor'), address: 't-host-1', name: SUPERVISOR_TERMINAL_NAME });
+      const mgr2 = manager(hc2);
+
+      const state = await mgr2.sessionState();
+      assert.strictEqual(state.status, 'running');
+      assert.strictEqual(state.terminal, 't-host-1');
+      assert.strictEqual(state.startedAt, started.startedAt); // conserva el persistido
+
+      const resumed = await mgr2.start();
+      assert.strictEqual(resumed.status, 'running');
+      assert.strictEqual(resumed.terminal, 't-host-1');
+      assert.strictEqual(hc2.terminals.length, 1); // reanudar no crea otro
+    });
+
+    it('un start fallido persiste el error y sobrevive al reinicio (sin startedAt viejo)', async () => {
+      const hc = new FakeHcClient();
+      hc.startTerminal = async () => {
+        throw new Error('hc caído');
+      };
+      const failed = await manager(hc).start();
+      assert.strictEqual(failed.status, 'error');
+      assert.match(failed.error!, /hc caído/);
+      assert.strictEqual(failed.startedAt, null); // nunca reportar un startedAt de otra corrida
+
+      const mgr2 = manager(new FakeHcClient()); // tras el reinicio: sin terminal vivo
+      const state = await mgr2.sessionState();
+      assert.strictEqual(state.status, 'error');
+      assert.match(state.error!, /hc caído/);
+    });
+
+    it('con el terminal muerto, sessionState conserva el startedAt persistido', async () => {
+      const hc = new FakeHcClient();
+      const started = await manager(hc).start();
+      hc.terminals[0].state = 'finished'; // el terminal del host murió
+      const state = await manager(hc).sessionState();
+      assert.strictEqual(state.status, 'stopped');
+      assert.strictEqual(state.terminal, null);
+      assert.strictEqual(state.startedAt, started.startedAt); // no se pierde supervisor_started_at
     });
   });
 
@@ -314,6 +406,23 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
       assert.strictEqual(team.hub_url, 'https://github.com/acme/hub');
       assert.strictEqual(team.repos.length, 1);
       assert.strictEqual(team.repos[0].status, 'pushed');
+    });
+
+    it('los runs finished no cuentan como «en marcha»', async () => {
+      const t = orchestrator.ticketRepo.create({
+        title: 'Ya entregado',
+        repo_url: 'https://github.com/acme/done',
+        agent: 'pi',
+      });
+      const run = orchestrator.runRepo.create(t.id);
+      orchestrator.runRepo.update(run.id, { state: 'finished' });
+      const res = await request('/api/v1/supervisor/status');
+      assert.strictEqual(res.status, 200);
+      const runIds = res.body.runs.map((r: any) => r.id);
+      assert.ok(!runIds.includes(run.id), 'el run finished no aparece como en marcha');
+      const ticketIds = res.body.tickets.map((x: any) => x.id);
+      assert.ok(!ticketIds.includes(t.id), 'su ticket no cuenta como activo por un run finished');
+      orchestrator.runRepo.update(run.id, { state: 'running' }); // no contaminar otros tests
     });
 
     it('el resume trae las cuatro secciones del contrato', async () => {

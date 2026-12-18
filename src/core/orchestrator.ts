@@ -4326,7 +4326,10 @@ export class Orchestrator {
       repos: Array<{ name: string; status: string; pr_url: string | null }>;
     }>;
   } {
-    const activeRuns = this.runRepo.listActive();
+    // «Runs en marcha»: runRepo.listActive incluye 'finished' (y estados de fallo); el
+    // informe-resumen solo debe reflejar lo que se está trabajando, así que se descartan
+    // los que ya terminaron (finished; 'cancelled' no es un RunState, es FailureReason).
+    const activeRuns = this.runRepo.listActive().filter((r) => r.state !== 'finished');
     const runs = activeRuns.map((r) => {
       const ticket = this.ticketRepo.get(r.ticket_id);
       return {
@@ -4338,7 +4341,7 @@ export class Orchestrator {
         supervisable: ticket ? ticket.supervisable !== false : false,
       };
     });
-    // «Tickets activos»: los que tienen al menos un run en lista activa (runRepo.listActive).
+    // «Tickets activos»: los que tienen al menos un run en marcha (activeRuns, ya sin finished).
     const seen = new Set<string>();
     const tickets: Array<{ id: string; title: string; supervisable: boolean }> = [];
     for (const r of activeRuns) {

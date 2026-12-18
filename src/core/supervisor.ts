@@ -82,10 +82,16 @@ export class SupervisorManager {
     return this.settingsRepo.getSupervisorSettings();
   }
 
-  /** Escribe el skill (AGENTS.md) en el directorio de trabajo, con la URL de la API actual. */
+  /**
+   * Escribe el skill (AGENTS.md) en el directorio de trabajo, con la URL de la API actual.
+   * El fichero lleva 0600 explícito (chmod tras escribir: writeFileSync solo aplica el
+   * mode al crearlo, y si ya existía no lo habría endurecido).
+   */
   private ensureWorkDir(): void {
     fs.mkdirSync(this.workDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(this.workDir, 'AGENTS.md'), supervisorSkillMarkdown(this.apiBase, this.tokenPath));
+    const agentsPath = path.join(this.workDir, 'AGENTS.md');
+    fs.writeFileSync(agentsPath, supervisorSkillMarkdown(this.apiBase, this.tokenPath), { mode: 0o600 });
+    fs.chmodSync(agentsPath, 0o600);
   }
 
   /** El terminal hc vivo llamado 'supervisor', si lo hay. */
@@ -120,7 +126,9 @@ export class SupervisorManager {
       return { status: 'error', terminal: null, startedAt: this.storedStartedAt(), error: (err as Error).message };
     }
     const storedError = this.storedError();
-    return { status: storedError ? 'error' : 'stopped', terminal: null, startedAt: null, error: storedError };
+    // El startedAt persistido se conserva aunque el terminal ya no esté vivo (no se pierde
+    // al mirar el estado con la sesión muerta).
+    return { status: storedError ? 'error' : 'stopped', terminal: null, startedAt: this.storedStartedAt(), error: storedError };
   }
 
   /**
@@ -129,6 +137,11 @@ export class SupervisorManager {
    * configurados. Un fallo de hc queda registrado como estado 'error' (no lanza).
    */
   async start(): Promise<SupervisorSessionState> {
+    // Guarda de carrera: si hay un start en vuelo, devolver el estado 'starting' sin crear
+    // otro terminal (la idempotencia del contrato no puede depender de la suerte del host).
+    if (this.starting) {
+      return { status: 'starting', terminal: null, startedAt: this.storedStartedAt(), error: null };
+    }
     const settings = this.settings();
     if (!settings.enabled) {
       throw new SupervisorConfigError('El supervisor está desactivado: actívalo en Ajustes → Supervisor antes de arrancarlo');
@@ -147,14 +160,15 @@ export class SupervisorManager {
       const argv = supervisorAgentArgv(settings.agent, settings.model);
       const address = await this.hcClient.startTerminal(null, argv, this.workDir, SUPERVISOR_TERMINAL_NAME);
       const now = new Date().toISOString();
-      this.settingsRepo.setSetting('supervisor_terminal', address);
       this.settingsRepo.setSetting('supervisor_started_at', now);
       this.settingsRepo.setSetting('supervisor_error', '');
       return { status: 'running', terminal: address, startedAt: now, error: null };
     } catch (err) {
       const message = (err as Error).message || 'Fallo al arrancar la sesión del supervisor';
       this.settingsRepo.setSetting('supervisor_error', message);
-      return { status: 'error', terminal: null, startedAt: this.storedStartedAt(), error: message };
+      // startedAt null a propósito: el persistido (si hay) es de una corrida anterior
+      // muerta; reportarlo aquí sería un dato viejo en la respuesta de un arranque fallido.
+      return { status: 'error', terminal: null, startedAt: null, error: message };
     } finally {
       this.starting = false;
     }
