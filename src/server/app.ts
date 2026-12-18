@@ -36,6 +36,7 @@ import { isMsgKey, langFrom, localize, localizeBody, msg, type MsgKey, type MsgV
 import { HubCreateError, parseCatalogCreateInput, parseHubCreateInput } from '../core/hub-create.ts';
 import { SupervisorConfigError } from '../core/supervisor.ts';
 import { SupervisorActionLimitError } from '../core/supervisor-actions.ts';
+import { SUPERVISOR_REPORT_BODY_MAX_BYTES } from '../core/supervisor-reports.ts';
 import {
   isValidAgent,
   isSetupAgent,
@@ -1533,9 +1534,15 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       }
 
       // Plan 2026-12-15-ejecucion-supervisor P1: acciones del supervisor (ayuda
-      // interactiva + autorizaciones). POST propone (nudge/relaunch/resume; destructivas
-      // 400), GET lista la cola o el histórico, y approve/reject deciden. Todo auditado
-      // con eventos 'supervisor.action' (SSE /api/v1/events).
+      // interactiva + autorizaciones). POST propone (nudge/relaunch/resume; P3: también
+      // las destructivas con primitiva —cancel/deliver/stop-loop— solo como propuesta
+      // pendiente; delete/merge/budget 400), GET lista la cola o el histórico, y
+      // approve/reject deciden (la aprobación de una destructiva es la confirmación
+      // humana explícita). Todo auditado con eventos 'supervisor.action'.
+      // Plan 2026-12-15-ejecucion-supervisor P3: los informes del supervisor como
+      // artefacto. POST guarda un informe markdown (<dataDir>/supervisor/reports/ +
+      // índice en la DB, evento 'supervisor.report'), GET lista los 50 más recientes y
+      // GET /reports/<id> devuelve el informe con su body.
       if (pathname === '/api/v1/supervisor/actions') {
         if (method === 'GET') {
           const status = parsedUrl.searchParams.get('status');
@@ -1635,6 +1642,47 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             return;
           }
           throw err; // ConflictError → 409 en el catch global
+        }
+        return;
+      }
+
+      // P3: POST guarda el informe (201 { id, title, scope, created_at }); el body se
+      // acota al tope del contrato (200KB) más el margen del JSON.
+      if (pathname === '/api/v1/supervisor/reports') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.supervisorReports.list());
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJson(SUPERVISOR_REPORT_BODY_MAX_BYTES + 16 * 1024);
+          try {
+            const report = orchestrator.supervisorReports.create({
+              title: body.title,
+              body: body.body,
+              scope: body.scope,
+            });
+            sendJson(201, report);
+          } catch (err: unknown) {
+            if (err instanceof ValidationError) {
+              sendJson(400, { error: (err as Error).message });
+              return;
+            }
+            throw err;
+          }
+          return;
+        }
+      }
+
+      const supervisorReportMatch = pathname.match(/^\/api\/v1\/supervisor\/reports\/([^/]+)$/);
+      if (supervisorReportMatch && method === 'GET') {
+        try {
+          sendJson(200, orchestrator.supervisorReports.get(supervisorReportMatch[1]));
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          throw err;
         }
         return;
       }

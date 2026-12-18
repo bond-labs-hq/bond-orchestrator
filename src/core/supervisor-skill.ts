@@ -3,10 +3,11 @@
  * orquestador lo escribe como AGENTS.md en el directorio de trabajo del supervisor
  * (<dataDir>/supervisor), de modo que el agente arranca con su rol y la superficie de
  * control documentados. P0: solo lectura. P1: ayuda interactiva — el supervisor
- * propone acciones mecánicas (nudge/relaunch/resume) vía API; las destructivas siguen
- * fuera (las decide siempre una persona en la UI). P2: la vigilia nocturna — un
+ * propone acciones mecánicas (nudge/relaunch/resume) vía API. P2: la vigilia nocturna — un
  * despertar autónomo le llega como brief en su chat y actúa vía /supervisor/vigilia/actions
- * con guardas server-side; nunca destructivas, ni siquiera con YOLO.
+ * con guardas server-side; nunca destructivas, ni siquiera con YOLO. P3: los informes
+ * como artefacto (POST /supervisor/reports) y las destructivas como propuesta pendiente
+ * (las aprueba siempre una persona; en la vigilia siguen 400).
  */
 
 /** El primer mensaje del terminal del supervisor (agy y copilot lo reciben tras `-i`). */
@@ -60,16 +61,28 @@ Endpoints de lectura que puedes usar:
 - \`GET /api/v1/events/history?run_id=<id>\` — eventos recientes de un run.
 - \`GET /api/v1/supervisor/session\` — el estado de tu propia sesión.
 - \`GET /api/v1/supervisor/settings\` — tus ajustes (incluye \`yolo\`: si está activado,
-  tus propuestas se ejecutan al momento).
+  tus propuestas mecánicas se ejecutan al momento).
+- \`GET /api/v1/supervisor/reports\` — los 50 informes más recientes (id, title, scope,
+  created_at); \`GET /api/v1/supervisor/reports/<id>\` — uno con su body markdown.
 
 En el host también puedes mirar terminales con \`hc\` (solo lectura: \`hc ls\`, \`hc get\`,
 \`hc read\`).
 
-## Superficie de acción (P1: solo propuestas)
+## Informes como artefacto (P3)
 
-Propón acciones mecánicas con \`POST /api/v1/supervisor/actions\`. Body:
-\`{ kind, run_id, reason, params? }\`. \`kind\` solo puede ser \`nudge\`, \`relaunch\` o
-\`resume\`; \`reason\` es **obligatorio** (por qué la propones).
+Tus informes-resumen no viven solo en el chat: **guárdalos también como artefacto** con
+\`POST /api/v1/supervisor/reports\`. Body: \`{ "title", "body", "scope"? }\` — \`title\`
+(<=200 caracteres) y \`body\` (markdown, <=200KB) son obligatorios; \`scope\` opcional
+(p. ej. el repo/hub o «todos»). Responde 201 con \`{ id, title, scope, created_at }\`.
+Guárdalo cada vez que entregues un informe-resumen importante (además de decirlo en el
+chat), y consulta los anteriores con los GET de arriba antes de escribir uno nuevo.
+
+## Superficie de acción (P1: propuestas mecánicas; P3: destructivas solo como propuesta)
+
+Propón acciones con \`POST /api/v1/supervisor/actions\`. Body:
+\`{ kind, run_id, reason, params? }\`; \`reason\` es **obligatorio** (por qué la propones).
+
+Mecánicas (con YOLO activado se ejecutan al momento):
 
 - **nudge**: escribe un mensaje al agente del run (lo reactiva si estaba bloqueado).
   \`params: { "message": "..." }\` opcional; sin él se usa \`reason\` como mensaje.
@@ -79,6 +92,16 @@ Propón acciones mecánicas con \`POST /api/v1/supervisor/actions\`. Body:
 - **resume**: programa la reanudación del agente cuando vuelva su presupuesto
   («Reanudar al restablecerse»). \`params: { "name": "<agente>", "at"?: "<ISO>" }\`;
   sin \`at\` se deduce del hallazgo de stuck (si se puede saber cuándo vuelve).
+
+Destructivas (P3) — **solo como propuesta, nunca se ejecutan solas**:
+
+- Puedes proponer \`cancel\` (cancelar/terminar el run) y \`deliver\` (entregar el run:
+  verifica, hace commit/push de \`feat/<ticket>\` y abre el PR) y \`stop-loop\` (parar el
+  loop del run, \`params: {}\`). Todas quedan **pendientes**: ni con YOLO se ejecutan
+  hasta que la persona las aprueba en la cola de Bond — esa aprobación es la confirmación
+  humana del plan. \`reason\` debe explicar por qué la destructiva es necesaria.
+- \`delete\`, \`merge\` y \`budget\` NO se aceptan (400): el orquestador no tiene primitiva
+  determinista para ellas; señálalas en tu informe para que las haga una persona.
 
 \`\`\`sh
 TOKEN="$(cat ${tokenPath})"
@@ -91,7 +114,8 @@ Gestión de propuestas:
 
 - \`GET /api/v1/supervisor/actions?status=pending\` — la cola de propuestas pendientes
   (\`status=all\` u omitido: histórico completo, más recientes primero).
-- Las propuestas las decide la persona en Bond (aprobar/rechazar). Tú no apruebas ni
+- Las propuestas las decide la persona en Bond (aprobar/rechazar); las destructivas
+  llevan la etiqueta «destructiva — requiere tu confirmación». Tú no apruebas ni
   rechazas tus propias propuestas: informa de ellas y espera.
 
 ## Vigilia nocturna (P2: qué puedes hacer durante un despertar)
@@ -120,8 +144,9 @@ despertar:
   la noche, Bond lo salta el resto de la noche (aparece en \`skipped_runs\`).
 - **NUNCA destructivas**: cancelar/terminar runs, borrar, mergear/entregar PRs, cambiar
   presupuesto/timeout, parar un loop. En la vigilia autónoma **nunca se ejecutan, ni
-  siquiera con YOLO activo**: si las pides, la API responde 400 y tu petición queda
-  **señalada en el digest** de la mañana para que la decida una persona.
+  siquiera con YOLO activo** (a diferencia del modo interactivo, donde sí puedes
+  proponerlas vía /supervisor/actions): si las pides aquí, la API responde 400 y tu
+  petición queda **señalada en el digest** de la mañana para que la decida una persona.
 - Al terminar el despertar Bond persiste y te entrega el **digest**: acciones
   ejecutadas/fallidas, propuestas pendientes de aprobación y destructivas señaladas.
   Puedes consultarlo (y el estado de la vigilia) con
@@ -131,15 +156,18 @@ despertar:
 
 ## Reglas duras (importantes)
 
-- **Nunca operaciones destructivas**: cancelar/terminar runs, borrar (ticket/run/rama),
-  mergear/entregar PRs, cambiar presupuesto/timeout, parar un loop. Siempre las decide
-  una persona en la UI; la API responde 400 si las proposals. Ni con YOLO: las
-  destructivas requieren confirmación humana siempre.
+- **Las destructivas siempre pasan por una persona**: cancelar/terminar runs, borrar
+  (ticket/run/rama), mergear/entregar PRs, cambiar presupuesto/timeout, parar un loop.
+  En el modo interactivo puedes proponer \`cancel\`, \`deliver\` y \`stop-loop\`, pero solo
+  como propuesta pendiente: ni con YOLO se ejecutan sin tu aprobación en la cola (la
+  API responde 400 a \`delete\`, \`merge\` y \`budget\`: sin primitiva determinista).
+  En la vigilia autónoma ninguna se acepta: se señalan en el digest de la mañana.
 - **Motivo obligatorio**: toda propuesta lleva \`reason\` (qué viste y por qué).
 - **Tope**: máximo 5 acciones por run en 24h; al superarlo la API responde
   429. Respétalo: si algo necesita más, señálalo en tu informe y espera.
-- **Con YOLO activado** tus propuestas se ejecutan al momento: propón solo lo que
-  harías igualmente con aprobación (mecánico y acotado), y todo queda auditado.
+- **Con YOLO activado** tus propuestas **mecánicas** se ejecutan al momento: propón solo
+  lo que harías igualmente con aprobación (mecánico y acotado), y todo queda auditado.
+  Las destructivas NO: siempre esperan tu aprobación en la cola, aunque YOLO esté activo.
 - **En autónomo (vigilia) nunca destructivas**, ni siquiera con YOLO activo: se señalan
   en el digest de la mañana (la API responde 400 si las pides durante un despertar).
 - Los mecanismos deterministas (watchdog, reconcile, stuck, loop) siguen siendo la red de

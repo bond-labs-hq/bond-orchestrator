@@ -56,7 +56,9 @@ import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, 
 import { SupervisorManager } from './supervisor.ts';
 import { SupervisorActionManager } from './supervisor-actions.ts';
 import { SupervisorVigiliaManager } from './supervisor-vigil.ts';
+import { SupervisorReportManager } from './supervisor-reports.ts';
 import { SupervisorActionRepository } from '../db/supervisor-action-repo.ts';
+import { SupervisorReportRepository } from '../db/supervisor-report-repo.ts';
 import {
   validateGitHubUrl,
   validateGitHubIssueUrl,
@@ -473,6 +475,12 @@ export class Orchestrator {
    * /api/v1/supervisor/vigilia* la usan.
    */
   public supervisorVigil: SupervisorVigiliaManager;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P3: los informes del supervisor como artefacto
+   * (<dataDir>/supervisor/reports/*.md + índice en la DB); los endpoints
+   * /api/v1/supervisor/reports lo usan.
+   */
+  public supervisorReports: SupervisorReportManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -569,6 +577,18 @@ export class Orchestrator {
       supervisor: this.supervisor,
       hcClient,
       orchestrator: this,
+      eventBus: this.eventBus,
+    });
+    // P3: los informes-resumen del supervisor como artefacto (mismo patrón de dataDir que
+    // hostLayout: en pruebas ':memory:' los .md viven en un directorio temporal).
+    const supervisorReportsBase =
+      config.dataDir === ':memory:'
+        ? path.join(os.tmpdir(), `bond-app-memory-${process.pid}`)
+        : config.dataDir;
+    const supervisorReportsRepo = new SupervisorReportRepository(this.eventBus.eventRepo.database);
+    this.supervisorReports = new SupervisorReportManager({
+      repo: supervisorReportsRepo,
+      reportsDir: path.join(supervisorReportsBase, 'supervisor', 'reports'),
       eventBus: this.eventBus,
     });
   }

@@ -21,7 +21,7 @@ import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { createServer } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
-import { SUPERVISOR_DESTRUCTIVE_ACTION_KINDS, SUPERVISOR_ACTION_LIMIT_PER_RUN_24H } from '../../src/types.ts';
+import { SUPERVISOR_ACTION_LIMIT_PER_RUN_24H } from '../../src/types.ts';
 
 describe('supervisor P1 — acciones, autorizaciones y YOLO', () => {
   let server: Server;
@@ -185,15 +185,15 @@ describe('supervisor P1 — acciones, autorizaciones y YOLO', () => {
       });
     });
 
-    it('rechaza las destructivas con 400 (ni el supervisor las propone en P1)', async () => {
-      const { runId } = makeRunningRun('Destructivas');
-      for (const kind of SUPERVISOR_DESTRUCTIVE_ACTION_KINDS) {
+    it('rechaza con 400 las destructivas sin primitiva (delete/merge/budget): no se encolan', async () => {
+      const { runId } = makeRunningRun('Destructivas sin primitiva');
+      for (const kind of ['delete', 'merge', 'budget']) {
         const res = await propose({ kind, run_id: runId, reason: 'x' });
         assert.strictEqual(res.status, 400, `${kind} debe responder 400`);
-        assert.match(res.body.error, /destructiva/);
+        assert.match(res.body.error, /destructiva|primitiva/);
       }
       const pending = await request('/api/v1/supervisor/actions?status=pending');
-      assert.ok(!pending.body.some((a: any) => a.run_id === runId), 'ninguna destructiva quedó persistida');
+      assert.ok(!pending.body.some((a: any) => a.run_id === runId), 'ninguna quedó persistida');
     });
 
     it('kind desconocido, reason vacío y params no-objeto: 400; run inexistente: 404', async () => {
