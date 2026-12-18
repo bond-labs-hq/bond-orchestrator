@@ -34,6 +34,7 @@ import { runDoctor, type DoctorDeps, type DoctorOptions, type DoctorReport } fro
 import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isMsgKey, langFrom, localize, localizeBody, msg, type MsgKey, type MsgVars } from '../i18n.ts';
 import { HubCreateError, parseCatalogCreateInput, parseHubCreateInput } from '../core/hub-create.ts';
+import { SupervisorConfigError } from '../core/supervisor.ts';
 import {
   isValidAgent,
   isSetupAgent,
@@ -1498,6 +1499,51 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           }
           return;
         }
+      }
+
+      // Plan 2026-12-15-ejecucion-supervisor P0: el supervisor (supervisión de solo lectura,
+      // aún no actúa). Ajustes (agente + modelo + on/off), su sesión hc persistente en el
+      // host ('supervisor', identidad reanudable) y el status agregado del informe-resumen.
+      if (pathname === '/api/v1/supervisor/settings') {
+        if (method === 'GET') {
+          sendJson(200, orchestrator.settingsRepo.getSupervisorSettings());
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJson(4 * 1024);
+          try {
+            sendJson(200, orchestrator.settingsRepo.saveSupervisorSettings(body));
+          } catch (err: unknown) {
+            sendJson(400, { error: (err as Error).message });
+          }
+          return;
+        }
+      }
+
+      if (pathname === '/api/v1/supervisor/session') {
+        if (method === 'GET') {
+          sendJson(200, await orchestrator.supervisor.sessionState());
+          return;
+        }
+      }
+
+      if (pathname === '/api/v1/supervisor/session/start' && method === 'POST') {
+        // Arranca o reanuda (idempotente) la sesión hc 'supervisor' en el HOST.
+        try {
+          sendJson(200, await orchestrator.supervisor.start());
+        } catch (err: unknown) {
+          if (err instanceof SupervisorConfigError) {
+            sendJson(400, { error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (pathname === '/api/v1/supervisor/status' && method === 'GET') {
+        sendJson(200, orchestrator.getSupervisorStatus());
+        return;
       }
 
       if (pathname === '/api/v1/setup') {

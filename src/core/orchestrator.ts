@@ -53,6 +53,7 @@ import { inspectCleanup, runCleanup, type CleanupReport, type CleanupResult } fr
 import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC, COPILOT_LOGIN_SPEC, type AgyLoginDriver } from './agy-login.ts';
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
+import { SupervisorManager } from './supervisor.ts';
 import {
   validateGitHubUrl,
   validateGitHubIssueUrl,
@@ -452,6 +453,11 @@ export class Orchestrator {
   /** «Hay versión nueva» (bond-app, bond): started by the real process (index.ts), not by tests. */
   public updates = new UpdateChecker();
   public jira: JiraClient;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P0: la sesión persistente del supervisor (terminal
+   * hc 'supervisor' en el host) y sus ajustes; los endpoints /api/v1/supervisor/* lo usan.
+   */
+  public supervisor: SupervisorManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -525,6 +531,12 @@ export class Orchestrator {
     if (this.config.dataDir) {
       this.settingsRepo.setDataDir(this.config.dataDir);
     }
+    this.supervisor = new SupervisorManager({
+      settingsRepo: this.settingsRepo,
+      hcClient,
+      dataDir: config.dataDir,
+      apiBase: `http://${config.host}:${config.port}`,
+    });
   }
 
   async start(): Promise<void> {
@@ -4279,6 +4291,80 @@ export class Orchestrator {
       } satisfies TeamStatusRow);
     }
     return rows;
+  }
+
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P0: los hallazgos de stuck que la revisión
+   * periódica dejó asentados (contexto lleno, presupuesto agotado), para el informe-resumen
+   * del supervisor. Solo lectura: consume lo que checkStuckAgents ya decidió.
+   */
+  getStuckFindings(): Array<{ run_id: string; agent: string; kind: StuckKind; reason: string; resets: string | null }> {
+    return [...this.stuckByRun.entries()].map(([runId, f]) => ({
+      run_id: runId,
+      agent: f.name,
+      kind: f.kind,
+      reason: f.reason,
+      resets: f.resets ?? null,
+    }));
+  }
+
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P0: el status agregado de solo lectura para el
+   * informe-resumen del supervisor — runs en marcha (id, ticket, estado, agente), tickets
+   * activos con su flag supervisable, hallazgos de stuck (src/core/stuck.ts) y resumen de
+   * equipos (hubs: repos y loop). No toca hc ni docker: solo lo ya decidido por el core.
+   */
+  getSupervisorStatus(): {
+    runs: Array<{ id: string; ticket_id: string; state: RunState; agent: string | null; supervisable: boolean }>;
+    tickets: Array<{ id: string; title: string; supervisable: boolean }>;
+    stuck: Array<{ run_id: string; agent: string; kind: StuckKind; reason: string; resets: string | null }>;
+    teams: Array<{
+      run_id: string;
+      hub_url: string | null;
+      loop_state: string | null;
+      loop_iteration: number | null;
+      repos: Array<{ name: string; status: string; pr_url: string | null }>;
+    }>;
+  } {
+    const activeRuns = this.runRepo.listActive();
+    const runs = activeRuns.map((r) => {
+      const ticket = this.ticketRepo.get(r.ticket_id);
+      return {
+        id: r.id,
+        ticket_id: r.ticket_id,
+        state: r.state,
+        // El agente vigente del run: el override de «Relanzar con resumen» o el del ticket.
+        agent: r.agent_override || ticket?.agent || null,
+        supervisable: ticket ? ticket.supervisable !== false : false,
+      };
+    });
+    // «Tickets activos»: los que tienen al menos un run en lista activa (runRepo.listActive).
+    const seen = new Set<string>();
+    const tickets: Array<{ id: string; title: string; supervisable: boolean }> = [];
+    for (const r of activeRuns) {
+      if (seen.has(r.ticket_id)) continue;
+      seen.add(r.ticket_id);
+      const ticket = this.ticketRepo.get(r.ticket_id);
+      if (ticket) tickets.push({ id: ticket.id, title: ticket.title, supervisable: ticket.supervisable !== false });
+    }
+    const teams = activeRuns
+      .filter((r) => this.ticketRepo.get(r.ticket_id)?.mode === 'hub')
+      .map((r) => {
+        const ticket = this.ticketRepo.get(r.ticket_id)!;
+        const repos = Object.entries(r.repo_states ?? {}).map(([name, d]) => ({
+          name,
+          status: d.status,
+          pr_url: d.pr_url ?? null,
+        }));
+        return {
+          run_id: r.id,
+          hub_url: ticket.hub_url ?? null,
+          loop_state: r.loop_state ?? null,
+          loop_iteration: typeof r.loop_iteration === 'number' ? r.loop_iteration : null,
+          repos,
+        };
+      });
+    return { runs, tickets, stuck: this.getStuckFindings(), teams };
   }
 
   async getRunTeamStatus(runId: string): Promise<TeamStatusRow[]> {
