@@ -15,6 +15,14 @@
 
 export type StuckKind = 'context' | 'budget';
 
+/**
+ * Plan 2026-12-18-supervisor-de-la-factoria P3: the marks the waiting reason carries, so the
+ * supervisor's wait classification (supervisor-attention.ts) can recognize a stuck finding from
+ * the persisted reason alone. The panel parses the same strings (bond-agents/model.js).
+ */
+export const STUCK_CONTEXT_MARK = 'contexto lleno';
+export const STUCK_BUDGET_MARK = 'presupuesto agotado';
+
 export interface StuckFinding {
   kind: StuckKind;
   /** Short facts for the reason: «126K de 131K», «se restablece a las 3pm». */
@@ -244,7 +252,7 @@ export function piContextStuck(tail: Partial<PiSessionTail> | null): StuckFindin
 /** The run's waiting reason for a stuck agent: «<name>: contexto lleno (…)…», parseable by the panel. */
 export function stuckReason(name: string, f: StuckFinding): string {
   if (f.kind === 'context') {
-    return `${name}: contexto lleno${f.detail ? ` (${f.detail})` : ''}, la compactación no puede liberar sitio. Relánzalo con resumen.`;
+    return `${name}: ${STUCK_CONTEXT_MARK}${f.detail ? ` (${f.detail})` : ''}, la compactación no puede liberar sitio. Relánzalo con resumen.`;
   }
-  return `${name}: presupuesto agotado${f.detail ? ` (${f.detail})` : ''}. Relánzalo con resumen con otro agente.`;
+  return `${name}: ${STUCK_BUDGET_MARK}${f.detail ? ` (${f.detail})` : ''}. Relánzalo con resumen con otro agente.`;
 }

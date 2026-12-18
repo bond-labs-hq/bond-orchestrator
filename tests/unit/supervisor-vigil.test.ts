@@ -7,6 +7,12 @@
  * Además: los params viajan a la ejecución (relaunch/resume exitosos vía /vigilia/actions)
  * y al desactivar la vigilia se resetean armed_at/last_run_at (re-activar no despierta
  * de inmediato).
+ *
+ * Plan 2026-12-18-supervisor-de-la-factoria P3: las esperas protegidas (de la persona,
+ * con hora prevista o inciertas) se informan (protected_waits del digest y el brief con
+ * «NO los toques») y la vigilia no interviene: vigilAct las rechaza con 400 sin consumir
+ * cuota; si el estado cambia tras el aviso se protege el nuevo estado; cada kind solo con
+ * su recuperación correspondiente (resume ↔ presupuesto, relaunch ↔ agente cerrado/stuck).
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
@@ -25,7 +31,7 @@ import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { createServer } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
 import { FakeHcClient } from '../helpers/fake-hc.ts';
-import { ConflictError } from '../../src/core/orchestrator.ts';
+import { ConflictError, ValidationError, agentExitedReason } from '../../src/core/orchestrator.ts';
 import { SupervisorActionLimitError } from '../../src/core/supervisor-actions.ts';
 import { SUPERVISOR_DESTRUCTIVE_ACTION_KINDS } from '../../src/types.ts';
 
@@ -141,6 +147,24 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
     return run.id;
   };
 
+  /** P3: run 'waiting' con causa mecánica confirmada (agente cerrado) y terminal vivo. */
+  const makeMechanicalRun = (title: string): { runId: string; terminal: string } => {
+    const ticket = orchestrator.ticketRepo.create({
+      title,
+      repo_url: `https://github.com/acme/${title.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase() || 'run'}`,
+      agent: 'pi',
+    });
+    const run = orchestrator.runRepo.create(ticket.id);
+    orchestrator.runRepo.update(run.id, {
+      state: 'waiting',
+      failure_reason: agentExitedReason(0),
+      hc_machine: 'm1',
+      hc_terminal: 't-agent',
+    });
+    hc.terminals.push({ machine: 'm1', argv: ['pi'], cwd: '/workspace/repo', address: 't-agent', name: 'gru' });
+    return { runId: run.id, terminal: 't-agent' };
+  };
+
   // --- ajustes: el objeto 'vigilia' y sus rangos ------------------------------------------------
 
   describe('GET/PUT /api/v1/supervisor/settings — vigilia', () => {
@@ -224,8 +248,9 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
   // --- acciones del despertar: guardas server-side ------------------------------------------------
 
   describe('POST /api/v1/supervisor/vigilia/actions', () => {
-    it('ejecuta un nudge sobre un run supervisable y lo audita con actor «vigilia»', async () => {
-      const { runId, terminal } = makeRunningRun('Vigilia nudge');
+    it('ejecuta un nudge sobre un run supervisable con causa mecánica y lo audita con actor «vigilia»', async () => {
+      // P3: la vigilia solo actúa con causa mecánica comprobada (agente cerrado).
+      const { runId, terminal } = makeMechanicalRun('Vigilia nudge');
       const sentBefore = hc.sent.length;
       const res = await vigilAct({ kind: 'nudge', run_id: runId, reason: 'despertar: el agente no responde' });
       assert.strictEqual(res.status, 201);
@@ -286,6 +311,10 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
 
     it('resume con params.name sale exitoso vía /vigilia/actions (los params viajan a la primitiva)', async () => {
       const runId = makeWaitingRun('Vigilia resume');
+      // P3: resume es la recuperación de un presupuesto agotado (causa mecánica).
+      orchestrator.runRepo.update(runId, {
+        failure_reason: 'gru: presupuesto agotado (se restablece a las 3pm). Relánzalo con resumen con otro agente.',
+      });
       const at = new Date(Date.now() + 3600_000).toISOString();
       const res = await vigilAct({ kind: 'resume', run_id: runId, reason: 'presupuesto agotado, vuelve en una hora', params: { name: 'gru', at } });
       assert.strictEqual(res.status, 201);
@@ -296,9 +325,9 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       const run = orchestrator.runRepo.get(runId)!;
       assert.strictEqual(run.resume_agent, 'gru');
       assert.ok(run.resume_at, 'scheduleResume quedó programado');
-      // Cleanup: el run queda 'waiting' tras el resume y los tests posteriores del despertar
-      // asumen que no hay problemas mecánicos detectables.
-      orchestrator.runRepo.update(runId, { state: 'running' });
+      // Cleanup: el run queda 'running' sin causa ni reanudación y los tests posteriores
+      // del despertar asumen que no hay problemas mecánicos detectables.
+      orchestrator.runRepo.update(runId, { state: 'running', failure_reason: null, resume_at: null, resume_agent: null });
     });
   });
 
@@ -324,24 +353,32 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       orch2.supervisorVigil.stop();
     });
 
-    const runWithTerminal = (title: string): string => {
+    // P3: la vigilia solo actúa con causa mecánica comprobada: el run nace 'waiting'
+    // con un motivo mecánico (por defecto, agente cerrado; o el que se pase).
+    const runWithTerminal = (title: string, failureReason?: string): string => {
       const ticket = orch2.ticketRepo.create({
         title,
         repo_url: `https://github.com/acme/${title.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}`,
         agent: 'pi',
       });
       const run = orch2.runRepo.create(ticket.id);
-      orch2.runRepo.update(run.id, { state: 'running', hc_machine: 'm2', hc_terminal: 't-x' });
+      orch2.runRepo.update(run.id, {
+        state: 'waiting',
+        failure_reason: failureReason ?? agentExitedReason(0),
+        hc_machine: 'm2',
+        hc_terminal: 't-x',
+      });
       hc2.terminals.push({ machine: 'm2', argv: ['pi'], cwd: '/workspace/repo', address: 't-x', name: 'gru' });
       return run.id;
     };
 
     it('tope de noche: con max_actions_per_night=2 la tercera acción responde 429', async () => {
-      const runId = runWithTerminal('Tope de noche');
-      const act = (reason: string) => orch2.supervisorVigil.vigilAct({ kind: 'nudge', run_id: runId, reason });
-      assert.strictEqual((await act('primera')).status, 'executed');
-      assert.strictEqual((await act('segunda')).status, 'executed');
-      await assert.rejects(() => act('tercera'), (err: unknown) => {
+      // Un run mecánico por acción: el nudge reactiva el run (waiting→running) y la
+      // comprobación P3 exige causa mecánica actual en cada acción.
+      const act = (runId: string, reason: string) => orch2.supervisorVigil.vigilAct({ kind: 'nudge', run_id: runId, reason });
+      assert.strictEqual((await act(runWithTerminal('Tope de noche 1'), 'primera')).status, 'executed');
+      assert.strictEqual((await act(runWithTerminal('Tope de noche 2'), 'segunda')).status, 'executed');
+      await assert.rejects(() => act(runWithTerminal('Tope de noche 3'), 'tercera'), (err: unknown) => {
         assert.ok(err instanceof SupervisorActionLimitError);
         assert.match(err.message, /Tope de noche/);
         return true;
@@ -351,7 +388,11 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
     it('backoff: 3 fallos consecutivos del mismo run lo saltan el resto de la noche', async () => {
       // El tope de noche del test anterior (2) ya se consumió: subirlo deja sitio a esta ronda.
       orch2.settingsRepo.saveSupervisorSettings({ vigilia: { max_actions_per_night: 20 } });
-      const runId = runWithTerminal('Backoff de noche');
+      // Run con presupuesto agotado: resume es su recuperación correspondiente (P3).
+      const runId = runWithTerminal(
+        'Backoff de noche',
+        'gru: presupuesto agotado. Relánzalo con resumen con otro agente.'
+      );
       // 'resume' sin params.name falla de forma controlada (status failed), como en P1.
       const fail = () => orch2.supervisorVigil.vigilAct({ kind: 'resume', run_id: runId, reason: 'olvidé el nombre' });
       for (let i = 0; i < 3; i++) {
@@ -363,7 +404,7 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       assert.ok(skipped.some((s) => s.run_id === runId && /backoff/i.test(s.reason)));
       // Y se salta el resto de la noche: la siguiente acción responde 429 (no se ejecuta).
       await assert.rejects(
-        () => orch2.supervisorVigil.vigilAct({ kind: 'nudge', run_id: runId, reason: 'no debería' }),
+        () => orch2.supervisorVigil.vigilAct({ kind: 'resume', run_id: runId, reason: 'no debería', params: { name: 'gru' } }),
         (err: unknown) => {
           assert.ok(err instanceof SupervisorActionLimitError);
           assert.match(err.message, /salta el resto de la noche/);
@@ -406,14 +447,15 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       assert.deepStrictEqual(vig.body.digest.trigger, 'manual');
     });
 
-    it('con un run supervisable parado: lanza al agente con el brief y entrega el digest al chat', async () => {
+    it('con un run supervisable parado con causa mecánica: lanza al agente con el brief y entrega el digest al chat', async () => {
       const ticket = orchestrator.ticketRepo.create({
         title: 'Vigilia run parado',
         repo_url: 'https://github.com/acme/vigilia-parado',
         agent: 'pi',
       });
       const run = orchestrator.runRepo.create(ticket.id);
-      orchestrator.runRepo.update(run.id, { state: 'waiting' });
+      // P3: 'run_parado' solo con causa mecánica confirmada (antes cualquier waiting salía).
+      orchestrator.runRepo.update(run.id, { state: 'waiting', failure_reason: agentExitedReason(0) });
 
       // La sesión del supervisor (idempotente) y su terminal «a la espera» (fake hc).
       const session = await request('/api/v1/supervisor/session/start', { method: 'POST' });
@@ -477,6 +519,131 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       const wakes = eventRepo.list().filter((e) => e.type === 'supervisor.vigilia');
       assert.ok(wakes.length >= 1, 'cada despertar emite su evento');
       assert.ok(wakes.every((e) => typeof (e.payload as any).trigger === 'string'));
+    });
+  });
+
+  // --- P3: esperas protegidas (plan 2026-12-18-supervisor-de-la-factoria) --------------------------
+
+  describe('P3 — esperas protegidas: se informan, no se interviene', () => {
+    let orch4: Orchestrator;
+    let hc4: FakeHcClient;
+
+    before(() => {
+      const db = initDatabase(':memory:');
+      hc4 = new FakeHcClient();
+      orch4 = new Orchestrator(
+        new TicketRepository(db),
+        new RunRepository(db),
+        new SettingsRepository(db),
+        new EventBus(new EventRepository(db)),
+        new DockerClient(),
+        loadConfig({ dbPath: ':memory:', dataDir: tempDir }),
+        undefined,
+        hc4
+      );
+      orch4.settingsRepo.saveSupervisorSettings({ enabled: true, agent: 'pi', vigilia: { enabled: false } });
+      // El terminal del supervisor «a la espera»: el despertar no se queda esperando.
+      hc4.terminalStates.set('t1', { status: 'done', turn: 1 });
+    });
+    after(() => {
+      orch4.supervisorVigil.stop();
+    });
+
+    let seq = 0;
+    /** Un run en el orquestador propio de este bloque, con el estado pedido. */
+    const makeRun = (title: string, updates: Record<string, unknown>): string => {
+      const id = `p3-${title.replace(/[^A-Za-z0-9]+/g, '-')}-${seq++}`;
+      const ticket = orch4.ticketRepo.create({ id, title, repo_url: `https://github.com/acme/${id}`, agent: 'pi' });
+      const run = orch4.runRepo.create(ticket.id);
+      orch4.runRepo.update(run.id, updates);
+      return run.id;
+    };
+    type ActBody = { kind: string; run_id: string; reason: string; params?: unknown };
+    const act = (body: ActBody) => orch4.supervisorVigil.vigilAct(body);
+    const rejectsProtected = (runId: string, body: Omit<ActBody, 'run_id'>, pattern: RegExp) =>
+      assert.rejects(() => act({ ...body, run_id: runId }), (err: unknown) => {
+        assert.ok(err instanceof ValidationError, `debe ser ValidationError (fue ${String(err)})`);
+        assert.match(err.message, pattern);
+        return true;
+      });
+
+    it('el despertar informa las esperas protegidas (protected_waits) y no las lista como problemas', async () => {
+      const humanId = makeRun('p3-human', { state: 'waiting', failure_reason: 'gru necesita a una persona: revisa el plan' });
+      const scheduledId = makeRun('p3-scheduled', {
+        state: 'waiting',
+        resume_at: new Date(Date.now() + 3600_000).toISOString(),
+        resume_agent: 'gru',
+        // Con señal mecánica simultánea (presupuesto agotado) sigue protegida.
+        failure_reason: 'gru: presupuesto agotado. Relánzalo con resumen con otro agente.',
+      });
+      const unknownId = makeRun('p3-unknown', { state: 'waiting' });
+      const mechanicalId = makeRun('p3-mechanical', { state: 'waiting', failure_reason: agentExitedReason(0) });
+
+      const wake = await orch4.supervisorVigil.wake('manual');
+      // Solo el run con causa mecánica confirmada sale como problema.
+      assert.ok(!wake.issues.some((i) => [humanId, scheduledId, unknownId].includes(i.run_id)), 'las esperas protegidas no son problemas');
+      assert.ok(wake.issues.some((i) => i.run_id === mechanicalId && i.kind === 'run_parado'));
+      // Y se informan en el digest con su clasificación.
+      const prot = wake.digest.protected_waits ?? [];
+      assert.ok(prot.some((p) => p.run_id === humanId && p.kind === 'human'));
+      assert.ok(prot.some((p) => p.run_id === scheduledId && p.kind === 'scheduled'));
+      assert.ok(prot.some((p) => p.run_id === unknownId && p.kind === 'unknown'));
+      assert.ok(!prot.some((p) => p.run_id === mechanicalId));
+      // El listado del manager coincide.
+      const listed = orch4.supervisorVigil.listProtectedWaits();
+      assert.ok(listed.some((p) => p.run_id === humanId && p.kind === 'human'));
+      assert.ok(listed.some((p) => p.run_id === scheduledId && p.kind === 'scheduled'));
+      assert.ok(listed.some((p) => p.run_id === unknownId && p.kind === 'unknown'));
+    });
+
+    it('ni el mensaje automático reactiva esperas protegidas: 400, sin cuota ni terminales', async () => {
+      const humanId = makeRun('p3-rechazo-human', { state: 'waiting', failure_reason: 'Loop parado: stall. gru necesita a una persona.' });
+      const scheduledId = makeRun('p3-rechazo-scheduled', { state: 'waiting', resume_at: new Date(Date.now() + 3600_000).toISOString() });
+      const unknownId = makeRun('p3-rechazo-unknown', { state: 'waiting' });
+      const sentBefore = hc4.sent.length;
+      for (const runId of [humanId, scheduledId, unknownId]) {
+        await rejectsProtected(runId, { kind: 'nudge', reason: 'x' }, /no interviene/);
+        await rejectsProtected(runId, { kind: 'relaunch', reason: 'x', params: { name: 'gru' } }, /no interviene/);
+        await rejectsProtected(runId, { kind: 'resume', reason: 'x', params: { name: 'gru' } }, /no interviene/);
+      }
+      // Sin cuota consumida (ni una fila) y sin tocar terminales.
+      assert.strictEqual(orch4.supervisorVigil.status().actions_in_night, 0);
+      assert.deepStrictEqual(orch4.supervisorActions.list({ status: 'all' }), []);
+      assert.strictEqual(hc4.sent.length, sentBefore);
+    });
+
+    it('si el estado cambia tras el aviso se protege el nuevo estado (comprobación justo antes de ejecutar)', async () => {
+      const runId = makeRun('p3-carrera', { state: 'waiting', failure_reason: agentExitedReason(0), hc_machine: 'm9', hc_terminal: 't-c' });
+      hc4.terminals.push({ machine: 'm9', argv: ['pi'], cwd: '/workspace/repo', address: 't-c', name: 'gru' });
+      const ok = await act({ kind: 'nudge', run_id: runId, reason: 'el agente cerró' });
+      assert.strictEqual(ok.status, 'executed');
+      // El estado cambió tras el aviso: ahora el run espera a una persona.
+      orch4.runRepo.update(runId, { state: 'waiting', failure_reason: 'gru necesita a una persona: decide el enfoque' });
+      await rejectsProtected(runId, { kind: 'nudge', reason: 'otra vez' }, /espera de persona/);
+      // Solo cuenta la primera acción: la rechazada no consume cuota.
+      assert.strictEqual(orch4.supervisorVigil.status().actions_in_night, 1);
+    });
+
+    it('cada kind solo con su recuperación correspondiente (vigilia)', async () => {
+      const exitedId = makeRun('p3-kinds-exited', { state: 'waiting', failure_reason: agentExitedReason(0) });
+      // resume sobre una causa que no es presupuesto: se rechaza.
+      await rejectsProtected(
+        exitedId,
+        { kind: 'resume', reason: 'x', params: { name: 'gru', at: new Date(Date.now() + 3600_000).toISOString() } },
+        /presupuesto agotado/
+      );
+      // relaunch sin agente cerrado ni hallazgo de stuck: se rechaza.
+      await rejectsProtected(exitedId, { kind: 'relaunch', reason: 'x', params: { name: 'gru' } }, /agente cerrado|stuck/);
+      // Run en actividad normal sin evidencia mecánica actual: se rechaza.
+      const normalId = makeRun('p3-kinds-normal', { state: 'running' });
+      await rejectsProtected(normalId, { kind: 'nudge', reason: 'x' }, /actividad normal/);
+      // Presupuesto agotado → resume es su recuperación: pasa la comprobación y ejecuta.
+      const budgetId = makeRun('p3-kinds-budget', {
+        state: 'waiting',
+        failure_reason: 'gru: presupuesto agotado. Relánzalo con resumen con otro agente.',
+      });
+      const res = await act({ kind: 'resume', run_id: budgetId, reason: 'programar reanudación', params: { name: 'gru', at: new Date(Date.now() + 3600_000).toISOString() } });
+      assert.strictEqual(res.status, 'executed');
     });
   });
 
@@ -590,6 +757,8 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       // El hc real nombra al agente del run «gru»; el fake lo nombra «agent».
       const main = hc3.terminals.find((t) => t.address === orch3.runRepo.get(runId)!.hc_terminal)!;
       main.name = 'gru';
+      // P3: la vigilia solo actúa con causa mecánica comprobada: el agente terminó.
+      hc3.terminalStates.set(main.address, { state: 'exited', exit_code: 0 });
 
       const res = await orch3.supervisorVigil.vigilAct({
         kind: 'relaunch',
@@ -619,6 +788,10 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       });
       const run = orch3.createRun(ticket.id);
       await orch3.startRun(run.id);
+      // P3: con causa mecánica comprobada (agente cerrado) la acción llega a la primitiva.
+      const main2 = hc3.terminals.find((t) => t.address === orch3.runRepo.get(run.id)!.hc_terminal)!;
+      main2.name = 'gru'; // el hc real nombra al agente del run «gru»
+      hc3.terminalStates.set(main2.address, { state: 'exited', exit_code: 0 });
       const res = await orch3.supervisorVigil.vigilAct({ kind: 'relaunch', run_id: run.id, reason: 'se colgó' });
       assert.strictEqual(res.status, 'failed');
       assert.match(String(res.result?.error), /name/);

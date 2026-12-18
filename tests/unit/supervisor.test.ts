@@ -399,6 +399,12 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
       assert.strictEqual(byId[runSingle.id].supervisable, false);
       assert.strictEqual(byId[runHub.id].agent, 'pi');
       assert.strictEqual(byId[runHub.id].supervisable, true);
+      // P3 (plan 2026-12-18-supervisor-de-la-factoria): cada run trae su attention
+      // (contrato aditivo con bond-app): actividad normal vs espera sin causa confirmada.
+      assert.strictEqual(byId[runSingle.id].attention.kind, 'none');
+      assert.match(byId[runSingle.id].attention.reason, /actividad normal/);
+      assert.strictEqual(byId[runHub.id].attention.kind, 'unknown');
+      assert.match(byId[runHub.id].attention.reason, /no se interviene/);
 
       const tickets = Object.fromEntries(res.body.tickets.map((t: any) => [t.id, t]));
       assert.strictEqual(tickets[single.id].supervisable, false);

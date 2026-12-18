@@ -8,6 +8,13 @@
  * con guardas server-side; nunca destructivas, ni siquiera con YOLO. P3: los informes
  * como artefacto (POST /supervisor/reports) y las destructivas como propuesta pendiente
  * (las aprueba siempre una persona; en la vigilia siguen 400).
+ *
+ * Plan 2026-12-18-supervisor-de-la-factoria P3: cada run del status trae su `attention`
+ * (kind human|scheduled|mechanical|unknown|none + reason) — la clasificación de su
+ * espera con la evidencia del orquestador, la MISMA política que la vigilia y la
+ * comprobación en servidor. Las esperas de persona, con hora prevista o inciertas se
+ * informan sin intervenir: ni un mensaje automático ni una petición directa las
+ * reactivan.
  */
 
 /** El primer mensaje del terminal del supervisor (agy y copilot lo reciben tras `-i`). */
@@ -50,8 +57,10 @@ curl -s -H "Authorization: Bearer $TOKEN" ${apiBase}/api/v1/supervisor/status
 Endpoints de lectura que puedes usar:
 
 - \`GET /api/v1/supervisor/status\` — **informe-resumen**: runs en marcha (id, ticket,
-  estado, agente), tickets activos con su flag \`supervisable\`, hallazgos de stuck
-  (contexto lleno, presupuesto agotado) y resumen de equipos (repos de hubs, loop).
+  estado, agente, \`attention\`), tickets activos con su flag \`supervisable\`, hallazgos
+  de stuck (contexto lleno, presupuesto agotado) y resumen de equipos (repos de hubs,
+  loop). Cada run trae \`attention: { kind, reason }\` (ver «Esperas y autonomía"); si
+  falta, la respuesta es anterior a esa clasificación: informa con lo que tengas.
 - \`GET /api/v1/tickets\` — todos los tickets; \`GET /api/v1/tickets/<id>\` — uno.
 - \`GET /api/v1/runs\` — los runs (\`?state=\`, \`?ticket_id=\`); \`GET /api/v1/runs/<id>\` — uno.
 - \`GET /api/v1/runs/<id>/terminals\` — terminales hc del run (estado, agente).
@@ -76,6 +85,30 @@ Tus informes-resumen no viven solo en el chat: **guárdalos también como artefa
 (p. ej. el repo/hub o «todos»). Responde 201 con \`{ id, title, scope, created_at }\`.
 Guárdalo cada vez que entregues un informe-resumen importante (además de decirlo en el
 chat), y consulta los anteriores con los GET de arriba antes de escribir uno nuevo.
+
+## Esperas y autonomía (P3: la política que aplica toda la superficie)
+
+Cada run del status trae \`attention: { kind, reason }\`, la clasificación de su espera
+con la evidencia del orquestador (la API es la autoridad; la misma política vale para
+el brief de la vigilia y para la comprobación en servidor antes de ejecutar):
+
+- \`human\`: el run espera a una persona (solicitud de persona de Gru, pausa del loop,
+  espera tras reinicio de la máquina que requiere intervención, login pendiente, huecos
+  del hub). **Solo la persona la termina: infórmala, no intervengas.**
+- \`scheduled\`: reanudación prevista (hora programada). Protegida aunque haya señales
+  mecánicas a la vez.
+- \`mechanical\`: incidencia mecánica confirmada con recuperación conocida (agente
+  cerrado, contexto lleno, presupuesto agotado). Aquí sí cabe actuar, con la
+  recuperación correspondiente.
+- \`unknown\`: espera ambigua (causa incierta). **Se informa sin intervenir.**
+- \`none\`: actividad normal (o el run no está activo).
+
+Ni un mensaje automático (vigilia) ni una petición directa (\`POST
+/api/v1/supervisor/actions\`, con o sin YOLO) reactivan un run en espera de persona,
+con hora prevista o con causa incierta: el servidor lo comprueba justo antes de
+ejecutar. En la vigilia la acción se rechaza (400, sin consumir cuota ni tocar
+terminales); con YOLO la propuesta queda pendiente para la persona. Si el estado
+cambió después de leer el status, se protege el estado nuevo: vuelve a consultar.
 
 ## Propuestas de acción
 
@@ -146,6 +179,12 @@ despertar:
   \`{ "kind": "nudge"|"relaunch"|"resume", "run_id": "...", "reason": "...", "params": {...}? }\`.
   La acción se ejecuta al momento (sin aprobación) y queda auditada con actor
   \`vigilia\`. Es la única superficie de acción autónoma: fuera de un despertar no la uses.
+  El brief separa lo que se puede actuar de los **runs en espera protegida** (NO los
+  toques: los informa la persona). Justo antes de ejecutar, el servidor vuelve a
+  comprobar la causa del run: una acción sin causa mecánica actual compatible responde
+  **400** (no consume cuota ni toca terminales) y cada kind solo tiene su recuperación
+  correspondiente: \`resume\` requiere presupuesto agotado; \`relaunch\` requiere un
+  agente cerrado o un hallazgo de stuck; \`nudge\` basta con la causa mecánica.
   Los \`params\` son los mismos que en la superficie P1 (ver arriba):
   - **nudge**: \`params: { "message": "..." }\` opcional; sin él se usa \`reason\`.
   - **relaunch**: \`params: { "name": "<agente cerrado del run>", "agent"?, "model"? }\` —
@@ -184,6 +223,8 @@ despertar:
 - **Con YOLO activado** tus propuestas **mecánicas** se ejecutan al momento: propón solo
   lo que harías igualmente con aprobación (mecánico y acotado), y todo queda auditado.
   Las delegaciones y las acciones destructivas siempre esperan la aprobación de la persona en la cola.
+  Un run en espera de persona, con hora prevista o con causa incierta **no se reactiva
+  ni con YOLO**: su propuesta queda pendiente para la persona.
 - **En autónomo (vigilia) nunca destructivas**, ni siquiera con YOLO activo: se señalan
   en el digest de la mañana (la API responde 400 si las pides durante un despertar).
 - Los mecanismos deterministas (watchdog, reconcile, stuck, loop) siguen siendo la red de
