@@ -55,3 +55,12 @@ it('hostSubAgentTerminals: a subdirectory of the folder counts, a prefix of the 
   const picked = hostSubAgentTerminals(listed, RUN, ROOTS);
   assert.deepEqual(picked.map((t) => t.address), ['t3a', 't3c']);
 });
+
+it('hostSubAgentTerminals keeps children of Gru after they change directories', () => {
+  const listed = [
+    term('t1a', { parent: RUN.hc_terminal, cwd: '/tmp' }),
+    term('t1b', { parent: RUN.hc_terminal, labels: { 'bond.run': 'other' } }),
+    term('t1d', { parent: 'other', cwd: '/tmp' }),
+  ];
+  assert.deepEqual(hostSubAgentTerminals(listed, RUN, ROOTS).map((t) => t.address), ['t1a']);
+});
