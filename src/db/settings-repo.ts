@@ -21,6 +21,13 @@ import {
   LOOP_DEFAULT_STALL_ITERATIONS,
   LOOP_MAX_ITERATIONS_LIMIT,
   type SupervisorSettings,
+  type VigiliaSettings,
+  VIGIL_INTERVAL_MIN_MIN,
+  VIGIL_INTERVAL_MIN_MAX,
+  VIGIL_INTERVAL_MIN_DEFAULT,
+  VIGIL_MAX_ACTIONS_MIN,
+  VIGIL_MAX_ACTIONS_MAX,
+  VIGIL_MAX_ACTIONS_DEFAULT,
 } from '../types.ts';
 import { APT_PACKAGE_RE, DEFAULT_TOOLS, TOOL_IDS } from '../runner/tool-catalog.ts';
 
@@ -570,8 +577,9 @@ export class SettingsRepository {
   // --- Plan 2026-12-15-ejecucion-supervisor P0: ajustes del supervisor (Ajustes) ----------
 
   /**
-   * Los ajustes del supervisor: on/off global, agente, modelo y (P1) el modo YOLO.
-   * Defaults: apagado, sin agente ni modelo, yolo desactivado (activación explícita).
+   * Los ajustes del supervisor: on/off global, agente, modelo, (P1) el modo YOLO y
+   * (P2) la vigilia nocturna. Defaults: apagado, sin agente ni modelo, yolo desactivado
+   * (activación explícita), vigilia desactivada con intervalo 60 y tope 10.
    */
   getSupervisorSettings(): SupervisorSettings {
     const agent = this.getSetting('supervisor_agent');
@@ -581,14 +589,37 @@ export class SettingsRepository {
       agent: agent && isValidAgent(agent) ? agent : null,
       model: model ? model : null,
       yolo: this.getSetting('supervisor_yolo') === '1',
+      vigilia: this.getVigiliaSettings(),
+    };
+  }
+
+  /**
+   * P2: los ajustes de la vigilia. Defensivo: un valor guardado fuera de rango (o ilegible)
+   * cae al default en vez de romper la lectura de los ajustes.
+   */
+  private getVigiliaSettings(): VigiliaSettings {
+    const interval = Number(this.getSetting('vigilia_interval_minutes'));
+    const maxActions = Number(this.getSetting('vigilia_max_actions_per_night'));
+    return {
+      enabled: this.getSetting('vigilia_enabled') === '1',
+      interval_minutes:
+        Number.isInteger(interval) && interval >= VIGIL_INTERVAL_MIN_MIN && interval <= VIGIL_INTERVAL_MIN_MAX
+          ? interval
+          : VIGIL_INTERVAL_MIN_DEFAULT,
+      max_actions_per_night:
+        Number.isInteger(maxActions) && maxActions >= VIGIL_MAX_ACTIONS_MIN && maxActions <= VIGIL_MAX_ACTIONS_MAX
+          ? maxActions
+          : VIGIL_MAX_ACTIONS_DEFAULT,
     };
   }
 
   /**
    * Guarda (parcial) los ajustes del supervisor y devuelve los guardados. Lanza Error con un
    * mensaje claro si algún campo no vale (la API lo mapea a 400 { error }).
+   * P2: `vigilia` es un objeto parcial { enabled?, interval_minutes?, max_actions_per_night? }
+   * con sus rangos válidos (15–720 minutos, 1–50 acciones por noche): fuera de rango, Error.
    */
-  saveSupervisorSettings(input: { enabled?: unknown; agent?: unknown; model?: unknown; yolo?: unknown }): SupervisorSettings {
+  saveSupervisorSettings(input: { enabled?: unknown; agent?: unknown; model?: unknown; yolo?: unknown; vigilia?: unknown }): SupervisorSettings {
     if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
       throw new Error("Field 'enabled' must be a boolean");
     }
@@ -609,10 +640,39 @@ export class SettingsRepository {
     if (input.yolo !== undefined && typeof input.yolo !== 'boolean') {
       throw new Error("Field 'yolo' must be a boolean");
     }
+    // P2: el objeto 'vigilia' (parcial) con sus rangos; se valida TODO antes de guardar nada
+    // (un PUT inválido no deja ajustes a medias).
+    let vigilia: { enabled?: boolean; interval_minutes?: number; max_actions_per_night?: number } | undefined;
+    if (input.vigilia !== undefined) {
+      if (typeof input.vigilia !== 'object' || input.vigilia === null || Array.isArray(input.vigilia)) {
+        throw new Error("Field 'vigilia' must be an object");
+      }
+      const v = input.vigilia as Record<string, unknown>;
+      vigilia = {};
+      if (v.enabled !== undefined) {
+        if (typeof v.enabled !== 'boolean') throw new Error("Field 'vigilia.enabled' must be a boolean");
+        vigilia.enabled = v.enabled;
+      }
+      if (v.interval_minutes !== undefined) {
+        if (!Number.isInteger(v.interval_minutes) || (v.interval_minutes as number) < VIGIL_INTERVAL_MIN_MIN || (v.interval_minutes as number) > VIGIL_INTERVAL_MIN_MAX) {
+          throw new Error(`Field 'vigilia.interval_minutes' must be an integer between ${VIGIL_INTERVAL_MIN_MIN} and ${VIGIL_INTERVAL_MIN_MAX}`);
+        }
+        vigilia.interval_minutes = v.interval_minutes as number;
+      }
+      if (v.max_actions_per_night !== undefined) {
+        if (!Number.isInteger(v.max_actions_per_night) || (v.max_actions_per_night as number) < VIGIL_MAX_ACTIONS_MIN || (v.max_actions_per_night as number) > VIGIL_MAX_ACTIONS_MAX) {
+          throw new Error(`Field 'vigilia.max_actions_per_night' must be an integer between ${VIGIL_MAX_ACTIONS_MIN} and ${VIGIL_MAX_ACTIONS_MAX}`);
+        }
+        vigilia.max_actions_per_night = v.max_actions_per_night as number;
+      }
+    }
     if (input.enabled !== undefined) this.setSetting('supervisor_enabled', input.enabled ? '1' : '0');
     if (input.agent !== undefined) this.setSetting('supervisor_agent', input.agent === null ? '' : String(input.agent));
     if (model !== undefined) this.setSetting('supervisor_model', model === null ? '' : model);
     if (input.yolo !== undefined) this.setSetting('supervisor_yolo', input.yolo ? '1' : '0');
+    if (vigilia?.enabled !== undefined) this.setSetting('vigilia_enabled', vigilia.enabled ? '1' : '0');
+    if (vigilia?.interval_minutes !== undefined) this.setSetting('vigilia_interval_minutes', String(vigilia.interval_minutes));
+    if (vigilia?.max_actions_per_night !== undefined) this.setSetting('vigilia_max_actions_per_night', String(vigilia.max_actions_per_night));
     return this.getSupervisorSettings();
   }
 

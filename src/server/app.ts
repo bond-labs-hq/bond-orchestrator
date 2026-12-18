@@ -1521,6 +1521,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             if (body.yolo === true && !before.yolo) {
               orchestrator.eventBus.publish('', '', 'supervisor.yolo', { yolo: true, actor: 'user' });
             }
+            // P2: re-sincronizar el timer de la vigilia (se limpia al apagar el supervisor
+            // o la vigilia; se arma si ambos quedan activos).
+            orchestrator.supervisorVigil.resyncTimer();
             sendJson(200, saved);
           } catch (err: unknown) {
             sendJson(400, { error: (err as Error).message });
@@ -1562,6 +1565,47 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           }
           return;
         }
+      }
+
+      // Plan 2026-12-15-ejecucion-supervisor P2: la vigilia nocturna autónoma. GET el
+      // estado (con el último digest), POST /now un despertar manual (409 si hay uno en
+      // curso) y POST /actions las acciones del agente DURANTE un despertar, con sus
+      // guardas server-side (supervisables, topes, backoff; destructivas 400 y señaladas).
+      if (pathname === '/api/v1/supervisor/vigilia' && method === 'GET') {
+        sendJson(200, orchestrator.supervisorVigil.status());
+        return;
+      }
+
+      if (pathname === '/api/v1/supervisor/vigilia/now' && method === 'POST') {
+        try {
+          sendJson(200, await orchestrator.supervisorVigil.wake('manual'));
+        } catch (err: unknown) {
+          if (err instanceof SupervisorConfigError) {
+            sendJson(400, { error: err.message });
+            return;
+          }
+          throw err; // ConflictError (despertar en curso) → 409 en el catch global
+        }
+        return;
+      }
+
+      if (pathname === '/api/v1/supervisor/vigilia/actions' && method === 'POST') {
+        const body = await readJson(16 * 1024);
+        try {
+          const action = await orchestrator.supervisorVigil.vigilAct({
+            kind: body.kind,
+            run_id: body.run_id,
+            reason: body.reason,
+          });
+          sendJson(201, action);
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError || err instanceof ValidationError) {
+            sendJson(err instanceof NotFoundError ? 404 : 400, { error: (err as Error).message });
+            return;
+          }
+          throw err; // SupervisorActionLimitError (tope de run/noche, backoff) → 429 global
+        }
+        return;
       }
 
       const supervisorActionMatch = pathname.match(/^\/api\/v1\/supervisor\/actions\/([^/]+)\/(approve|reject)$/);

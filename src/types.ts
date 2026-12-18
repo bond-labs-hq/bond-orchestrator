@@ -97,12 +97,93 @@ export const LOOP_MAX_ITERATIONS_LIMIT = 1000;
  * `model` el modelo (por ahora solo lo respeta pi, como agentCommandFor).
  * P1: `yolo` — modo de acción directa (el supervisor actúa sin aprobación por acción);
  * activación explícita (PUT con yolo:true), auditada como evento. Default false.
+ * P2: `vigilia` — la vigilia nocturna autónoma (despertares periódicos con brief,
+ * acciones mecánicas con topes/backoff y digest de la mañana).
  */
 export interface SupervisorSettings {
   enabled: boolean;
   agent: SupportedAgent | null;
   model: string | null;
   yolo: boolean;
+  vigilia: VigiliaSettings;
+}
+
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P2: los ajustes de la vigilia nocturna.
+ * `enabled` on/off de los despertares automáticos (que además exigen el on/off global
+ * del supervisor); `interval_minutes` cada cuántos minutos despierta (15–720);
+ * `max_actions_per_night` tope de acciones autónomas en la ventana de noche (1–50).
+ */
+export interface VigiliaSettings {
+  enabled: boolean;
+  interval_minutes: number;
+  max_actions_per_night: number;
+}
+
+/** Rangos y defaults del contrato P2 (la validación de Ajustes usa estos). */
+export const VIGIL_INTERVAL_MIN_MIN = 15;
+export const VIGIL_INTERVAL_MIN_MAX = 720;
+export const VIGIL_INTERVAL_MIN_DEFAULT = 60;
+export const VIGIL_MAX_ACTIONS_MIN = 1;
+export const VIGIL_MAX_ACTIONS_MAX = 50;
+export const VIGIL_MAX_ACTIONS_DEFAULT = 10;
+/** La «noche»: ventana móvil de 12h para tope de noche, backoff y digest. */
+export const VIGIL_NIGHT_WINDOW_HOURS = 12;
+
+/** Un problema mecánico detectado por la vigilia en un run supervisable (P2). */
+export interface VigiliaIssue {
+  run_id: string;
+  /** 'run_parado' | 'terminal_muerto' | 'stuck_context' | 'stuck_budget'. */
+  kind: string;
+  detail: string;
+}
+
+/** Una acción destructiva pedida durante un despertar: se señala, nunca se ejecuta. */
+export interface VigiliaFlag {
+  run_id: string | null;
+  kind: string;
+  reason: string;
+  at: string;
+}
+
+/** El digest de la mañana: lo que pasó en la noche, persistido y enviado al chat. */
+export interface VigiliaDigest {
+  generated_at: string;
+  trigger: 'auto' | 'manual';
+  /** Los problemas mecánicos detectados en este despertar (runs supervisables y activos). */
+  issues: VigiliaIssue[];
+  /** Acciones autónomas ejecutadas en la ventana de noche. */
+  executed: Array<{ id: string; kind: string; run_id: string; reason: string }>;
+  /** Acciones autónomas fallidas en la ventana de noche (con su error). */
+  failed: Array<{ id: string; kind: string; run_id: string; reason: string; error: string | null }>;
+  /** Propuestas pendientes de aprobación humana al generar el digest (cola P1). */
+  pending_proposals: Array<{ id: string; kind: string; run_id: string; reason: string }>;
+  /** Destructivas pedidas y señaladas (regla dura: nunca se ejecutan en autónomo). */
+  flagged_destructive: VigiliaFlag[];
+  /** Runs saltados el resto de la noche (backoff tras 3 fallos consecutivos). */
+  skipped_runs: Array<{ run_id: string; reason: string }>;
+  /** Notas del despertar (p. ej. «sin sesión de supervisor», espera agotada). */
+  notes: string[];
+}
+
+/** Lo que GET /api/v1/supervisor/vigilia responde (P2). */
+export interface SupervisorVigiliaStatus {
+  enabled: boolean;
+  running: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  actions_in_night: number;
+  skipped_runs: Array<{ run_id: string; reason: string }>;
+  digest: VigiliaDigest | null;
+}
+
+/** El resultado de un despertar (POST /api/v1/supervisor/vigilia/now). */
+export interface VigiliaWakeResult {
+  started_at: string;
+  finished_at: string;
+  trigger: 'auto' | 'manual';
+  issues: VigiliaIssue[];
+  digest: VigiliaDigest;
 }
 
 /**
@@ -124,7 +205,9 @@ export const SUPERVISOR_ACTION_LIMIT_PER_RUN_24H = 5;
 /**
  * Una acción propuesta por el supervisor (P1): nudge/relaunch/resume sobre un run.
  * `status`: 'pending' (espera aprobación), 'executed'/'failed' (decidida y ejecutada),
- * 'rejected' (la persona la rechazó). `created_by`/quién la decidió: 'supervisor' o 'user'.
+ * 'rejected' (la persona la rechazó). `created_by`/quién la decidió: 'supervisor' (propuso,
+ * con YOLO ejecutó), 'user' (la aprobó/rechazó) o 'vigilia' (P2: acción autónoma de un
+ * despertar, ejecutada al momento y auditada con actor 'vigilia').
  */
 export interface SupervisorAction {
   id: string;
@@ -134,7 +217,7 @@ export interface SupervisorAction {
   reason: string;
   params: Record<string, unknown> | null;
   status: SupervisorActionStatus;
-  created_by: 'supervisor' | 'user';
+  created_by: 'supervisor' | 'user' | 'vigilia';
   /** Resultado de la ejecución (o { error } si falló); null mientras está pendiente. */
   result: Record<string, unknown> | null;
   /** Motivo del rechazo (POST /actions/<id>/reject { reason }). */
@@ -485,7 +568,7 @@ export interface OrchestratorEvent {
   id?: number;
   run_id: string;
   ticket_id: string;
-  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis' | 'supervisor.action' | 'supervisor.yolo';
+  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis' | 'supervisor.action' | 'supervisor.yolo' | 'supervisor.vigilia';
   payload: RunStateChangedPayload | RunCostUpdatedPayload | AgentEventPayload | Record<string, unknown>;
   created_at: string;
 }
