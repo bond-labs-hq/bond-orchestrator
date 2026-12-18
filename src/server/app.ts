@@ -35,6 +35,7 @@ import { InvalidStateTransitionError } from '../core/state-machine.ts';
 import { isMsgKey, langFrom, localize, localizeBody, msg, type MsgKey, type MsgVars } from '../i18n.ts';
 import { HubCreateError, parseCatalogCreateInput, parseHubCreateInput } from '../core/hub-create.ts';
 import { SupervisorConfigError } from '../core/supervisor.ts';
+import { SupervisorActionLimitError } from '../core/supervisor-actions.ts';
 import {
   isValidAgent,
   isSetupAgent,
@@ -1504,6 +1505,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       // Plan 2026-12-15-ejecucion-supervisor P0: el supervisor (supervisión de solo lectura,
       // aún no actúa). Ajustes (agente + modelo + on/off), su sesión hc persistente en el
       // host ('supervisor', identidad reanudable) y el status agregado del informe-resumen.
+      // P1: además el modo YOLO (yolo, activación explícita auditada como evento).
       if (pathname === '/api/v1/supervisor/settings') {
         if (method === 'GET') {
           sendJson(200, orchestrator.settingsRepo.getSupervisorSettings());
@@ -1512,12 +1514,82 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         if (method === 'PUT') {
           const body = await readJson(4 * 1024);
           try {
-            sendJson(200, orchestrator.settingsRepo.saveSupervisorSettings(body));
+            const before = orchestrator.settingsRepo.getSupervisorSettings();
+            const saved = orchestrator.settingsRepo.saveSupervisorSettings(body);
+            // P1: cada activación de YOLO se audita como evento (transición false→true;
+            // PUT yolo:true con YOLO ya activo no vuelve a emitir).
+            if (body.yolo === true && !before.yolo) {
+              orchestrator.eventBus.publish('', '', 'supervisor.yolo', { yolo: true, actor: 'user' });
+            }
+            sendJson(200, saved);
           } catch (err: unknown) {
             sendJson(400, { error: (err as Error).message });
           }
           return;
         }
+      }
+
+      // Plan 2026-12-15-ejecucion-supervisor P1: acciones del supervisor (ayuda
+      // interactiva + autorizaciones). POST propone (nudge/relaunch/resume; destructivas
+      // 400), GET lista la cola o el histórico, y approve/reject deciden. Todo auditado
+      // con eventos 'supervisor.action' (SSE /api/v1/events).
+      if (pathname === '/api/v1/supervisor/actions') {
+        if (method === 'GET') {
+          const status = parsedUrl.searchParams.get('status');
+          if (status !== null && status !== 'pending' && status !== 'all') {
+            sendJson(400, { error: "Field 'status' must be 'pending' or 'all'" });
+            return;
+          }
+          sendJson(200, orchestrator.supervisorActions.list({ status: status === 'pending' ? 'pending' : 'all' }));
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJson(16 * 1024);
+          try {
+            const action = await orchestrator.supervisorActions.propose({
+              kind: body.kind,
+              run_id: body.run_id,
+              reason: body.reason,
+              params: body.params,
+            });
+            sendJson(201, action);
+          } catch (err: unknown) {
+            if (err instanceof NotFoundError || err instanceof ValidationError) {
+              sendJson(err instanceof NotFoundError ? 404 : 400, { error: (err as Error).message });
+              return;
+            }
+            throw err; // SupervisorActionLimitError → 429 en el catch global
+          }
+          return;
+        }
+      }
+
+      const supervisorActionMatch = pathname.match(/^\/api\/v1\/supervisor\/actions\/([^/]+)\/(approve|reject)$/);
+      if (supervisorActionMatch && method === 'POST') {
+        const [, actionId, decision] = supervisorActionMatch;
+        if (decision === 'reject') {
+          const body = await readJson(4 * 1024);
+          try {
+            sendJson(200, orchestrator.supervisorActions.reject(actionId, body.reason));
+          } catch (err: unknown) {
+            if (err instanceof NotFoundError) {
+              sendJson(404, { error: (err as Error).message });
+              return;
+            }
+            throw err; // ConflictError → 409 en el catch global
+          }
+          return;
+        }
+        try {
+          sendJson(200, await orchestrator.supervisorActions.approve(actionId));
+        } catch (err: unknown) {
+          if (err instanceof NotFoundError) {
+            sendJson(404, { error: (err as Error).message });
+            return;
+          }
+          throw err; // ConflictError → 409 en el catch global
+        }
+        return;
       }
 
       if (pathname === '/api/v1/supervisor/session') {
@@ -1865,6 +1937,11 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       if (err instanceof PayloadTooLargeError) {
         sendJson(413, { error: (err as Error).message });
         req.destroy();
+        return;
+      }
+      // Plan 2026-12-15-ejecucion-supervisor P1: tope de acciones por run en 24h excedido.
+      if (err instanceof SupervisorActionLimitError) {
+        sendJson(429, { error: (err as Error).message });
         return;
       }
       if (err instanceof NotFoundError) {

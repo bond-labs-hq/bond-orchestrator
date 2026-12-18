@@ -8,6 +8,11 @@ export class EventRepository {
     this.db = db;
   }
 
+  /** The shared database handle, for the sibling repositories created next to it (P1 supervisor actions). */
+  get database(): DatabaseSync {
+    return this.db;
+  }
+
   add(
     runId: string,
     ticketId: string,

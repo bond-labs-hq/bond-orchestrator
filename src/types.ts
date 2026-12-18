@@ -95,11 +95,53 @@ export const LOOP_MAX_ITERATIONS_LIMIT = 1000;
  * Plan 2026-12-15-ejecucion-supervisor P0: los ajustes del supervisor de Ajustes.
  * `enabled` es el on/off global; `agent` el tipo de agente (los cinco soportados);
  * `model` el modelo (por ahora solo lo respeta pi, como agentCommandFor).
+ * P1: `yolo` — modo de acción directa (el supervisor actúa sin aprobación por acción);
+ * activación explícita (PUT con yolo:true), auditada como evento. Default false.
  */
 export interface SupervisorSettings {
   enabled: boolean;
   agent: SupportedAgent | null;
   model: string | null;
+  yolo: boolean;
+}
+
+/**
+ * Plan 2026-12-15-ejecucion-supervisor P1: las acciones que el supervisor puede proponer
+ * (mecánicas, reutilizando primitivas existentes). Las destructivas (cancel, delete,
+ * merge, deliver, budget, stop-loop) SIEMPRE requieren confirmación humana: en P1 ni el
+ * supervisor las propone ni la API las ejecuta (400 si llegan).
+ */
+export const SUPERVISOR_PROPOSED_ACTION_KINDS = ['nudge', 'relaunch', 'resume'] as const;
+export type SupervisorActionKind = (typeof SUPERVISOR_PROPOSED_ACTION_KINDS)[number];
+
+export const SUPERVISOR_DESTRUCTIVE_ACTION_KINDS = ['cancel', 'delete', 'merge', 'deliver', 'budget', 'stop-loop'] as const;
+
+export type SupervisorActionStatus = 'pending' | 'executed' | 'failed' | 'rejected';
+
+/** Tope de acciones (cualquier kind) por run en 24h; excedido, la API responde 429. */
+export const SUPERVISOR_ACTION_LIMIT_PER_RUN_24H = 5;
+
+/**
+ * Una acción propuesta por el supervisor (P1): nudge/relaunch/resume sobre un run.
+ * `status`: 'pending' (espera aprobación), 'executed'/'failed' (decidida y ejecutada),
+ * 'rejected' (la persona la rechazó). `created_by`/quién la decidió: 'supervisor' o 'user'.
+ */
+export interface SupervisorAction {
+  id: string;
+  kind: SupervisorActionKind | (string & {});
+  run_id: string;
+  ticket_id: string;
+  reason: string;
+  params: Record<string, unknown> | null;
+  status: SupervisorActionStatus;
+  created_by: 'supervisor' | 'user';
+  /** Resultado de la ejecución (o { error } si falló); null mientras está pendiente. */
+  result: Record<string, unknown> | null;
+  /** Motivo del rechazo (POST /actions/<id>/reject { reason }). */
+  reject_reason: string | null;
+  created_at: string;
+  /** Cuándo se decidió (aprobada/rechazada/executada); null mientras está pendiente. */
+  decided_at: string | null;
 }
 
 /** Estado de la sesión persistente del supervisor (terminal hc llamada 'supervisor' en el host). */
@@ -443,7 +485,7 @@ export interface OrchestratorEvent {
   id?: number;
   run_id: string;
   ticket_id: string;
-  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis';
+  type: 'run.state_changed' | 'run.cost_updated' | 'agent.event' | 'run.pr_opened' | 'hub.analysis' | 'supervisor.action' | 'supervisor.yolo';
   payload: RunStateChangedPayload | RunCostUpdatedPayload | AgentEventPayload | Record<string, unknown>;
   created_at: string;
 }

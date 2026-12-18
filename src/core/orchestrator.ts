@@ -54,6 +54,8 @@ import { AgyLoginManager, AZURE_LOGIN_SPEC, CLAUDE_LOGIN_SPEC, CODEX_LOGIN_SPEC,
 import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import { SupervisorManager } from './supervisor.ts';
+import { SupervisorActionManager } from './supervisor-actions.ts';
+import { SupervisorActionRepository } from '../db/supervisor-action-repo.ts';
 import {
   validateGitHubUrl,
   validateGitHubIssueUrl,
@@ -458,6 +460,12 @@ export class Orchestrator {
    * hc 'supervisor' en el host) y sus ajustes; los endpoints /api/v1/supervisor/* lo usan.
    */
   public supervisor: SupervisorManager;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P1: propuestas de acción del supervisor
+   * (nudge/relaunch/resume), su cola de autorizaciones y su histórico; los endpoints
+   * /api/v1/supervisor/actions lo usan.
+   */
+  public supervisorActions: SupervisorActionManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -536,6 +544,14 @@ export class Orchestrator {
       hcClient,
       dataDir: config.dataDir,
       apiBase: `http://${config.host}:${config.port}`,
+    });
+    // P1: la tabla supervisor_actions vive en la misma DB que los eventos (initDatabase la
+    // crea y migra); el handle se toma del eventRepo con el que se construyó el eventBus.
+    this.supervisorActions = new SupervisorActionManager({
+      repo: new SupervisorActionRepository(this.eventBus.eventRepo.database),
+      orchestrator: this,
+      settingsRepo: this.settingsRepo,
+      eventBus: this.eventBus,
     });
   }
 
