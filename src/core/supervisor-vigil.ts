@@ -10,10 +10,13 @@
  * SEÑALADAS (nunca ejecutadas — regla dura del plan).
  *
  * Durante un despertar el agente actúa vía POST /api/v1/supervisor/vigilia/actions
- * (vigilAct): guardas server-side — solo nudge/relaunch/resume, solo runs cuyo ticket
+ * (vigilAct) con body { kind, run_id, reason, params? }: guardas server-side — solo
+ * nudge/relaunch/resume, solo runs cuyo ticket
  * sea supervisable, tope por run (5/24h, el de P1) y tope de noche (max_actions_per_night
  * en la ventana de 12h), y backoff: 3 fallos consecutivos del mismo run en la noche lo
- * saltan el resto de la noche. Todo queda auditado con actor 'vigilia'. Los topes y el
+ * saltan el resto de la noche. Los params (name/agent/model/message/at según el kind,
+ * opcionales) se pasan a la ejecución igual que en el contrato P1: relaunch y resume
+ * los necesitan (params.name) o fallan de forma controlada. Todo queda auditado con actor 'vigilia'. Los topes y el
  * backoff se cuentan sobre filas persistidas (sobreviven reinicios).
  */
 import type { EventBus } from '../sse/event-bus.ts';
@@ -155,6 +158,11 @@ export class SupervisorVigiliaManager {
         if (this.running) return;
         const next = this.nextRunAt();
         if (next && Date.now() >= Date.parse(next)) {
+          // El ciclo automático se traga los errores del despertar a propósito (p. ej. un
+          // PUT que acaba de apagar el supervisor entre el tick y el wake): el tick
+          // siguiente lo reintenta, y los errores quedan visibles en el digest y en
+          // GET /vigilia del último despertar. Un despertar manual (POST /now) sí los
+          // responde por HTTP.
           void this.wake('auto').catch(() => {});
         }
       }, VIGIL_TICK_MS);
@@ -162,6 +170,14 @@ export class SupervisorVigiliaManager {
     if (!shouldRun && this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    if (!shouldRun) {
+      // Al desactivar la vigilia (o el on/off global) se resetean las marcas del ciclo:
+      // si armed_at/last_run_at quedaran en el pasado, re-activar dispararía un despertar
+      // inmediato (next_run_at quedaría vencido). Al re-armar, la línea de arranque es
+      // «ahora» de nuevo. El último digest se conserva (solo se pierden las marcas).
+      this.settingsRepo.setSetting('supervisor_vigil_armed_at', '');
+      this.settingsRepo.setSetting('supervisor_vigil_last_run_at', '');
     }
   }
 
@@ -298,6 +314,10 @@ export class SupervisorVigiliaManager {
       });
       if (terminal) {
         // El digest va al chat del supervisor (hc sendText); un fallo de hc no lo pierde.
+        // Sin terminal no hay digest al chat (a propósito): si no se detectó nada
+        // (issues==0) no se arranca sesión solo para decir «no pasó nada», y si el
+        // lanzamiento falló tampoco hay dónde enviarlo. En ambos casos el digest queda
+        // persistido y se consulta en GET /api/v1/supervisor/vigilia.
         await this.hcClient.sendText(terminal, this.formatDigest(digest)).catch(() => {});
       }
       return { started_at: startedAt, finished_at: new Date().toISOString(), trigger, issues, digest };
@@ -335,7 +355,10 @@ export class SupervisorVigiliaManager {
     lines.push(
       '',
       'Actúa SOLO sobre los runs enumerados y SOLO con acciones mecánicas vía',
-      'POST /api/v1/supervisor/vigilia/actions { kind: nudge|relaunch|resume, run_id, reason }.',
+      'POST /api/v1/supervisor/vigilia/actions { kind: nudge|relaunch|resume, run_id, reason, params? }.',
+      'params según el kind: nudge { "message"? }; relaunch { "name" (obligatorio), "agent"?, "model"? };',
+      'resume { "name" (obligatorio), "at"? } (ISO, ventana de 7 días). Sin params.name,',
+      'relaunch y resume fallan.',
       'NUNCA operaciones destructivas: en autónomo se señalan en el digest y nunca se ejecutan.',
       'Respeta los topes (429 = para, señálalo y deja de insistir). Cuando termines, no hace falta avisar.',
       '',
@@ -400,12 +423,21 @@ export class SupervisorVigiliaManager {
    * - backoff: 3 fallos consecutivos del mismo run en la noche lo saltan el resto de
    *   la noche (429 y aparece en skipped_runs de GET /vigilia).
    * La acción se ejecuta al momento con las primitivas del orquestador y se audita con
-   * actor 'vigilia'.
+   * actor 'vigilia'. Los params (name/agent/model/message/at según el kind, opcionales)
+   * viajan igual que en el contrato P1 de POST /api/v1/supervisor/actions: relaunch y
+   * resume los necesitan (params.name) y sin ellos la ejecución falla.
    */
-  async vigilAct(input: { kind: unknown; run_id: unknown; reason: unknown }): Promise<SupervisorActionPublic> {
+  async vigilAct(input: { kind: unknown; run_id: unknown; reason: unknown; params?: unknown }): Promise<SupervisorActionPublic> {
     const kind = typeof input.kind === 'string' ? input.kind : '';
     const runId = typeof input.run_id === 'string' ? input.run_id.trim() : '';
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    let params: Record<string, unknown> | null = null;
+    if (input.params !== undefined && input.params !== null) {
+      if (typeof input.params !== 'object' || Array.isArray(input.params)) {
+        throw new ValidationError("Field 'params' must be an object");
+      }
+      params = input.params as Record<string, unknown>;
+    }
     if ((SUPERVISOR_DESTRUCTIVE_ACTION_KINDS as readonly string[]).includes(kind)) {
       // Regla dura del plan: en autónomo las destructivas NUNCA se ejecutan, ni con YOLO.
       // Se señalan en el digest de la mañana (peticion registrada) y responde 400.
@@ -456,7 +488,7 @@ export class SupervisorVigiliaManager {
       run_id: runId,
       ticket_id: run.ticket_id,
       reason,
-      params: null,
+      params,
       created_by: 'vigilia',
     });
     return await this.actionManager.actDuringVigil(action);

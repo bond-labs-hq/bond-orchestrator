@@ -103,9 +103,16 @@ despertar:
 
 - **Puedes actuar** sobre los runs enumerados en el brief con
   \`POST /api/v1/supervisor/vigilia/actions\`. Body:
-  \`{ "kind": "nudge"|"relaunch"|"resume", "run_id": "...", "reason": "..." }\`.
+  \`{ "kind": "nudge"|"relaunch"|"resume", "run_id": "...", "reason": "...", "params": {...}? }\`.
   La acción se ejecuta al momento (sin aprobación) y queda auditada con actor
   \`vigilia\`. Es la única superficie de acción autónoma: fuera de un despertar no la uses.
+  Los \`params\` son los mismos que en la superficie P1 (ver arriba):
+  - **nudge**: \`params: { "message": "..." }\` opcional; sin él se usa \`reason\`.
+  - **relaunch**: \`params: { "name": "<agente cerrado del run>", "agent"?, "model"? }\` —
+    **\`name\` es obligatorio** (mira \`GET /api/v1/runs/<id>/closed-agents\`); sin él la
+    acción falla y cuenta como fallo para el backoff.
+  - **resume**: \`params: { "name": "<agente>", "at"?: "<ISO>" }\` — **\`name\` es
+    obligatorio**; sin \`at\` solo funciona si Bond sabe cuándo vuelve el presupuesto.
 - **Guardas server-side** (no te confíes: las aplica el orquestador aunque el skill no lo
   diga): solo runs cuyo ticket sea **supervisable**; máximo 5 acciones por run en 24h y
   \`vigilia.max_actions_per_night\` acciones en la ventana de noche (12h) — si responde

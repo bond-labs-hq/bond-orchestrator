@@ -4,6 +4,9 @@
  * guardas server-side de las acciones del despertar (supervisables, destructivas 400
  * y señaladas, tope de noche 429, backoff tras 3 fallos), el despertar manual (409 en
  * curso) y el digest (persistido, enviado al chat y con las destructivas señaladas).
+ * Además: los params viajan a la ejecución (relaunch/resume exitosos vía /vigilia/actions)
+ * y al desactivar la vigilia se resetean armed_at/last_run_at (re-activar no despierta
+ * de inmediato).
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
@@ -17,7 +20,7 @@ import { RunRepository } from '../../src/db/run-repo.ts';
 import { EventRepository } from '../../src/db/event-repo.ts';
 import { SettingsRepository } from '../../src/db/settings-repo.ts';
 import { EventBus } from '../../src/sse/event-bus.ts';
-import { DockerClient } from '../../src/runner/docker-client.ts';
+import { DockerClient, type ContainerStartOptions } from '../../src/runner/docker-client.ts';
 import { Orchestrator } from '../../src/core/orchestrator.ts';
 import { createServer } from '../../src/server/app.ts';
 import { loadConfig } from '../../src/config.ts';
@@ -125,6 +128,18 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
 
   const vigilAct = (body: Record<string, unknown>) =>
     request('/api/v1/supervisor/vigilia/actions', { method: 'POST', body });
+
+  /** Un ticket con un run 'waiting' (resume-able, como en P1). */
+  const makeWaitingRun = (title: string): string => {
+    const ticket = orchestrator.ticketRepo.create({
+      title,
+      repo_url: `https://github.com/acme/${title.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase() || 'run'}`,
+      agent: 'pi',
+    });
+    const run = orchestrator.runRepo.create(ticket.id);
+    orchestrator.runRepo.update(run.id, { state: 'waiting' });
+    return run.id;
+  };
 
   // --- ajustes: el objeto 'vigilia' y sus rangos ------------------------------------------------
 
@@ -260,11 +275,29 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       }
     });
 
-    it('kind desconocido, reason vacío y run inexistente: 400/404', async () => {
+    it('kind desconocido, reason vacío, params no-objeto y run inexistente: 400/404', async () => {
       const { runId } = makeRunningRun('Vigilia validaciones');
       assert.strictEqual((await vigilAct({ kind: 'hack', run_id: runId, reason: 'x' })).status, 400);
       assert.strictEqual((await vigilAct({ kind: 'nudge', run_id: runId, reason: '  ' })).status, 400);
+      assert.strictEqual((await vigilAct({ kind: 'nudge', run_id: runId, reason: 'x', params: [1] })).status, 400);
       assert.strictEqual((await vigilAct({ kind: 'nudge', run_id: 'run-inexistente', reason: 'x' })).status, 404);
+    });
+
+    it('resume con params.name sale exitoso vía /vigilia/actions (los params viajan a la primitiva)', async () => {
+      const runId = makeWaitingRun('Vigilia resume');
+      const at = new Date(Date.now() + 3600_000).toISOString();
+      const res = await vigilAct({ kind: 'resume', run_id: runId, reason: 'presupuesto agotado, vuelve en una hora', params: { name: 'gru', at } });
+      assert.strictEqual(res.status, 201);
+      assert.strictEqual(res.body.kind, 'resume');
+      assert.strictEqual(res.body.status, 'executed');
+      assert.strictEqual(res.body.created_by, 'vigilia');
+      assert.strictEqual(res.body.result.agent, 'gru');
+      const run = orchestrator.runRepo.get(runId)!;
+      assert.strictEqual(run.resume_agent, 'gru');
+      assert.ok(run.resume_at, 'scheduleResume quedó programado');
+      // Cleanup: el run queda 'waiting' tras el resume y los tests posteriores del despertar
+      // asumen que no hay problemas mecánicos detectables.
+      orchestrator.runRepo.update(runId, { state: 'running' });
     });
   });
 
@@ -459,7 +492,16 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       await putSettings({ vigilia: { enabled: false } });
       const off = await request('/api/v1/supervisor/vigilia');
       assert.strictEqual(off.body.next_run_at, null);
+      // Al desactivar se resetean las marcas del ciclo (armed_at/last_run_at): sin eso,
+      // re-activar podría disparar un despertar inmediato con next_run_at vencido.
+      assert.strictEqual(orchestrator.settingsRepo.getSetting('supervisor_vigil_armed_at'), '');
+      assert.strictEqual(orchestrator.settingsRepo.getSetting('supervisor_vigil_last_run_at'), '');
+      // Re-activar arranca el ciclo de cero: el próximo despertar es futuro, no inmediato.
       await putSettings({ vigilia: { enabled: true } });
+      const re = await request('/api/v1/supervisor/vigilia');
+      assert.ok(re.body.next_run_at);
+      assert.ok(Date.parse(re.body.next_run_at) > Date.now() + 60_000, 're-activar no despierta de inmediato');
+      assert.strictEqual(re.body.last_run_at, null);
       await putSettings({ enabled: false });
       const killed = await request('/api/v1/supervisor/vigilia');
       assert.strictEqual(killed.body.next_run_at, null);
@@ -467,6 +509,118 @@ describe('supervisor P2 — vigilia nocturna autónoma', () => {
       // stop() es idempotente: limpiar dos veces no rompe.
       orchestrator.supervisorVigil.stop();
       orchestrator.supervisorVigil.stop();
+    });
+  });
+
+  // --- relaunch exitoso vía /vigilia/actions (misma mecánica que P1: doble de docker + fake hc) ----
+
+  describe('vigilia: relaunch exitoso vía /vigilia/actions', () => {
+    /** Doble de docker (como en relaunch.test): la imagen del run trae pi y claude. */
+    class VigilDocker extends DockerClient {
+      override async createNetwork() {
+        return 'bond-net-vig';
+      }
+      override async createAndStartContainer(o: ContainerStartOptions) {
+        return { containerId: `ctr-${o.runId}`, containerName: `bond-app-${o.runId}`, networkName: 'n' };
+      }
+      override async waitForHealthy() {
+        return true;
+      }
+      override async listManagedContainers() {
+        return [];
+      }
+      override async listManagedNetworks() {
+        return [];
+      }
+      override async stopAndRemoveContainer() {
+        return 1;
+      }
+      override async removeNetwork() {}
+      override async exec(_c: string, command: string[]) {
+        if (command[0] === 'cat' && command[1] === '/opt/runner-agents') {
+          return { stdout: '# runner\nagent=pi version=1 config_sha256=none credentials=no\nagent=claude version=2 config_sha256=none credentials=no\n', stderr: '', exitCode: 0 };
+        }
+        if (command[3] === 'bond-handoff') return { stdout: '@@summary\nmitad hecho\n@@branch\nfeat/x\n', stderr: '', exitCode: 0 };
+        if (command.includes('rev-parse')) return { stdout: '', stderr: '', exitCode: 1 }; // la rama destino no existe aún (N4)
+        return { stdout: '', stderr: '', exitCode: 0 };
+      }
+      override async injectStdin(_c: string, _command: string[], _input: string) {
+        return { stdout: '', stderr: '', exitCode: 0 };
+      }
+    }
+
+    let orch3: Orchestrator;
+    let hc3: FakeHcClient;
+
+    before(() => {
+      const db = initDatabase(':memory:');
+      const settingsRepo = new SettingsRepository(db);
+      settingsRepo.setGitHubCredential('gho_' + 'q'.repeat(36), 'octo'); // startRun la exige (como en relaunch.test)
+      settingsRepo.setCredential('pi', JSON.stringify({ providers: { lan: { models: [{ id: 'm', contextWindow: 131072 }] } } }));
+      settingsRepo.setCredential('claude', 'claude-oauth-token-value');
+      hc3 = new FakeHcClient();
+      orch3 = new Orchestrator(
+        new TicketRepository(db),
+        new RunRepository(db),
+        settingsRepo,
+        new EventBus(new EventRepository(db)),
+        new VigilDocker(),
+        loadConfig({ dbPath: ':memory:', dataDir: tempDir, reconcileIntervalMs: 0, runnerLauncher: 'pi' }),
+        undefined,
+        hc3
+      );
+    });
+    after(() => {
+      orch3.supervisorVigil.stop();
+    });
+
+    it('relaunch con params.name (y agent) se ejecuta al momento y queda auditado con actor vigilia', async () => {
+      const ticket = orch3.ticketRepo.create({
+        id: 'tk-vig-relaunch',
+        title: 'Vigilia relaunch',
+        repo_url: 'https://github.com/o/r.git',
+        prompt: 'fix it',
+        agent: 'pi',
+        model: 'lan/m',
+      });
+      const run = orch3.createRun(ticket.id);
+      await orch3.startRun(run.id);
+      const runId = run.id;
+      // El hc real nombra al agente del run «gru»; el fake lo nombra «agent».
+      const main = hc3.terminals.find((t) => t.address === orch3.runRepo.get(runId)!.hc_terminal)!;
+      main.name = 'gru';
+
+      const res = await orch3.supervisorVigil.vigilAct({
+        kind: 'relaunch',
+        run_id: runId,
+        reason: 'el agente terminó (exit 0): relanzar con handoff',
+        params: { name: 'gru', agent: 'claude' },
+      });
+      assert.strictEqual(res.status, 'executed');
+      assert.strictEqual(res.kind, 'relaunch');
+      assert.strictEqual(res.created_by, 'vigilia');
+      assert.strictEqual(res.result?.agent, 'claude');
+
+      // La mecánica es la de P1: terminal nuevo con el mismo nombre y el run con el agente nuevo.
+      const fresh = orch3.runRepo.get(runId)!;
+      assert.strictEqual(fresh.agent_override, 'claude');
+      assert.strictEqual(hc3.terminals.at(-1)!.name, 'gru');
+      assert.ok(hc3.killed.includes(main.address), 'el terminal viejo se terminó desde fuera');
+    });
+
+    it('relaunch sin params.name falla de forma controlada (no 500, no se traga el error)', async () => {
+      const ticket = orch3.ticketRepo.create({
+        id: 'tk-vig-relaunch-2',
+        title: 'Vigilia relaunch sin nombre',
+        repo_url: 'https://github.com/o/r2.git',
+        prompt: 'fix it',
+        agent: 'pi',
+      });
+      const run = orch3.createRun(ticket.id);
+      await orch3.startRun(run.id);
+      const res = await orch3.supervisorVigil.vigilAct({ kind: 'relaunch', run_id: run.id, reason: 'se colgó' });
+      assert.strictEqual(res.status, 'failed');
+      assert.match(String(res.result?.error), /name/);
     });
   });
 });

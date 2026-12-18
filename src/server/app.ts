@@ -1596,6 +1596,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             kind: body.kind,
             run_id: body.run_id,
             reason: body.reason,
+            // Mismos params que el contrato P1 (nudge: message; relaunch: name/agent/model;
+            // resume: name/at): opcionales, pero relaunch/resume los necesitan para ejecutar.
+            params: body.params,
           });
           sendJson(201, action);
         } catch (err: unknown) {
