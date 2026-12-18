@@ -153,10 +153,31 @@ export function initDatabase(dbPath: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    -- Plan 2026-12-15-ejecucion-supervisor P1: the supervisor's proposed actions
+    -- (nudge/relaunch/resume). Own table (not on runs): the queue of proposals, its
+    -- history and the 24h per-run cap all read from here. Destructive kinds never get
+    -- here: the API answers 400 before inserting anything.
+    CREATE TABLE IF NOT EXISTS supervisor_actions (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      ticket_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      params TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_by TEXT NOT NULL DEFAULT 'supervisor',
+      result TEXT,
+      reject_reason TEXT,
+      created_at TEXT NOT NULL,
+      decided_at TEXT
+    );
+
     CREATE INDEX IF NOT EXISTS idx_runs_ticket_id ON runs(ticket_id);
     CREATE INDEX IF NOT EXISTS idx_runs_state ON runs(state);
     CREATE INDEX IF NOT EXISTS idx_events_run_id ON events(run_id);
     CREATE INDEX IF NOT EXISTS idx_events_ticket_id ON events(ticket_id);
+    CREATE INDEX IF NOT EXISTS idx_supervisor_actions_run_id ON supervisor_actions(run_id);
+    CREATE INDEX IF NOT EXISTS idx_supervisor_actions_status ON supervisor_actions(status);
   `);
 
   // H2 & M-E: Migration and schema updates on pre-existing database files.

@@ -569,7 +569,10 @@ export class SettingsRepository {
 
   // --- Plan 2026-12-15-ejecucion-supervisor P0: ajustes del supervisor (Ajustes) ----------
 
-  /** Los ajustes del supervisor: on/off global, agente y modelo. Defaults: apagado, sin agente ni modelo. */
+  /**
+   * Los ajustes del supervisor: on/off global, agente, modelo y (P1) el modo YOLO.
+   * Defaults: apagado, sin agente ni modelo, yolo desactivado (activación explícita).
+   */
   getSupervisorSettings(): SupervisorSettings {
     const agent = this.getSetting('supervisor_agent');
     const model = this.getSetting('supervisor_model');
@@ -577,6 +580,7 @@ export class SettingsRepository {
       enabled: this.getSetting('supervisor_enabled') === '1',
       agent: agent && isValidAgent(agent) ? agent : null,
       model: model ? model : null,
+      yolo: this.getSetting('supervisor_yolo') === '1',
     };
   }
 
@@ -584,7 +588,7 @@ export class SettingsRepository {
    * Guarda (parcial) los ajustes del supervisor y devuelve los guardados. Lanza Error con un
    * mensaje claro si algún campo no vale (la API lo mapea a 400 { error }).
    */
-  saveSupervisorSettings(input: { enabled?: unknown; agent?: unknown; model?: unknown }): SupervisorSettings {
+  saveSupervisorSettings(input: { enabled?: unknown; agent?: unknown; model?: unknown; yolo?: unknown }): SupervisorSettings {
     if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
       throw new Error("Field 'enabled' must be a boolean");
     }
@@ -602,9 +606,13 @@ export class SettingsRepository {
     } else if (input.model === null) {
       model = null;
     }
+    if (input.yolo !== undefined && typeof input.yolo !== 'boolean') {
+      throw new Error("Field 'yolo' must be a boolean");
+    }
     if (input.enabled !== undefined) this.setSetting('supervisor_enabled', input.enabled ? '1' : '0');
     if (input.agent !== undefined) this.setSetting('supervisor_agent', input.agent === null ? '' : String(input.agent));
     if (model !== undefined) this.setSetting('supervisor_model', model === null ? '' : model);
+    if (input.yolo !== undefined) this.setSetting('supervisor_yolo', input.yolo ? '1' : '0');
     return this.getSupervisorSettings();
   }
 
