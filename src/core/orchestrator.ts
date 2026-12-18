@@ -55,6 +55,7 @@ import { buildSetupState, parseRunnerManifest } from './setup.ts';
 import { HUB_DIR, NAME_RE, agentGaps, analysisPrompt, buildAnalysis, fixedGaps, parseAgentAnswer, parseHubToml, repoNameFromUrl, teamAgentFor, teamAgents, type HubToml } from './hub.ts';
 import { SupervisorManager } from './supervisor.ts';
 import { SupervisorActionManager } from './supervisor-actions.ts';
+import { SupervisorVigiliaManager } from './supervisor-vigil.ts';
 import { SupervisorActionRepository } from '../db/supervisor-action-repo.ts';
 import {
   validateGitHubUrl,
@@ -466,6 +467,12 @@ export class Orchestrator {
    * /api/v1/supervisor/actions lo usan.
    */
   public supervisorActions: SupervisorActionManager;
+  /**
+   * Plan 2026-12-15-ejecucion-supervisor P2: la vigilia nocturna autónoma (despertares
+   * periódicos con brief, acciones con guardas y digest); los endpoints
+   * /api/v1/supervisor/vigilia* la usan.
+   */
+  public supervisorVigil: SupervisorVigiliaManager;
 
   constructor(
     ticketRepo: TicketRepository,
@@ -547,10 +554,21 @@ export class Orchestrator {
     });
     // P1: la tabla supervisor_actions vive en la misma DB que los eventos (initDatabase la
     // crea y migra); el handle se toma del eventRepo con el que se construyó el eventBus.
+    const supervisorActionsRepo = new SupervisorActionRepository(this.eventBus.eventRepo.database);
     this.supervisorActions = new SupervisorActionManager({
-      repo: new SupervisorActionRepository(this.eventBus.eventRepo.database),
+      repo: supervisorActionsRepo,
       orchestrator: this,
       settingsRepo: this.settingsRepo,
+      eventBus: this.eventBus,
+    });
+    // P2: la vigilia nocturna consume los mismos repos y las mismas primitivas del orquestador.
+    this.supervisorVigil = new SupervisorVigiliaManager({
+      settingsRepo: this.settingsRepo,
+      actionsRepo: supervisorActionsRepo,
+      actionManager: this.supervisorActions,
+      supervisor: this.supervisor,
+      hcClient,
+      orchestrator: this,
       eventBus: this.eventBus,
     });
   }
@@ -574,6 +592,8 @@ export class Orchestrator {
         this.checkStuckAgents().catch(() => {});
       }, this.config.stuckCheckIntervalMs);
     }
+    // P2: el timer del ciclo automático de la vigilia (se arma solo si está activada).
+    this.supervisorVigil.resyncTimer();
   }
 
   async stop(): Promise<void> {
@@ -586,6 +606,8 @@ export class Orchestrator {
       clearInterval(this.stuckTimer);
       this.stuckTimer = null;
     }
+    // P2: limpiar el timer de la vigilia al apagarse (kill switch del ciclo automático).
+    this.supervisorVigil.stop();
     await this.agyLoginManager.cancel();
     await this.claudeLoginManager.cancel();
     await this.codexLoginManager.cancel();

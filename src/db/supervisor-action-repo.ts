@@ -17,7 +17,7 @@ function fromRow(row: Record<string, unknown>): SupervisorAction {
     reason: String(row.reason),
     params: row.params ? (JSON.parse(String(row.params)) as Record<string, unknown>) : null,
     status: String(row.status) as SupervisorActionStatus,
-    created_by: String(row.created_by) as 'supervisor' | 'user',
+    created_by: String(row.created_by) as 'supervisor' | 'user' | 'vigilia',
     result: row.result ? (JSON.parse(String(row.result)) as Record<string, unknown>) : null,
     reject_reason: row.reject_reason ? String(row.reject_reason) : null,
     created_at: String(row.created_at),
@@ -39,7 +39,7 @@ export class SupervisorActionRepository {
     ticket_id: string;
     reason: string;
     params: Record<string, unknown> | null;
-    created_by?: 'supervisor' | 'user';
+    created_by?: 'supervisor' | 'user' | 'vigilia';
   }): SupervisorAction {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
@@ -91,12 +91,28 @@ export class SupervisorActionRepository {
   /**
    * Cuántas acciones (cualquier kind) se propusieron para un run desde `sinceIso`
    * (ventana móvil de 24h): el tope del contrato se cuenta sobre filas persistidas,
-   * sobrevive reinicios y cuenta también las ya decididas.
+   * sobrevive reinicios y cuenta también las ya decididas. `creator` (P2) acota a un
+   * actor concreto ('vigilia'): el tope de noche solo cuenta las acciones autónomas.
    */
-  countSince(runId: string, sinceIso: string): number {
+  countSince(runId: string, sinceIso: string, creator?: 'supervisor' | 'user' | 'vigilia'): number {
     const row = this.db
-      .prepare('SELECT COUNT(*) AS n FROM supervisor_actions WHERE run_id = ? AND created_at >= ?')
-      .get(runId, sinceIso) as { n?: number } | undefined;
+      .prepare(
+        creator
+          ? 'SELECT COUNT(*) AS n FROM supervisor_actions WHERE run_id = ? AND created_at >= ? AND created_by = ?'
+          : 'SELECT COUNT(*) AS n FROM supervisor_actions WHERE run_id = ? AND created_at >= ?'
+      )
+      .get(...(creator ? [runId, sinceIso, creator] : [runId, sinceIso])) as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  /**
+   * P2: cuántas acciones de un actor (típicamente 'vigilia') se crearon desde `sinceIso`
+   * en cualquier run: el tope de noche (max_actions_per_night en la ventana de 12h).
+   */
+  countAllSince(sinceIso: string, creator: 'supervisor' | 'user' | 'vigilia'): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS n FROM supervisor_actions WHERE created_by = ? AND created_at >= ?')
+      .get(creator, sinceIso) as { n?: number } | undefined;
     return Number(row?.n ?? 0);
   }
 

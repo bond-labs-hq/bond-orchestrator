@@ -176,8 +176,17 @@ export class SupervisorActionManager {
     return toPublicAction(decided);
   }
 
+  /**
+   * P2 (vigilia): ejecuta una acción ya creada por la vigilia nocturna
+   * (created_by 'vigilia', con sus guardas server-side en SupervisorVigiliaManager):
+   * las mismas primitivas que approve/YOLO y auditoría con actor 'vigilia'.
+   */
+  async actDuringVigil(action: SupervisorAction): Promise<SupervisorActionPublic> {
+    return await this.executeAndDecide(action, 'vigilia');
+  }
+
   /** Ejecuta la acción pendiente y fija su decisión (executed/failed); emite el evento. */
-  private async executeAndDecide(action: SupervisorAction, actor: 'supervisor' | 'user'): Promise<SupervisorActionPublic> {
+  private async executeAndDecide(action: SupervisorAction, actor: 'supervisor' | 'user' | 'vigilia'): Promise<SupervisorActionPublic> {
     if (this.executing.has(action.id)) {
       throw new ConflictError(`La acción '${action.id}' ya se está ejecutando`);
     }
@@ -246,7 +255,7 @@ export class SupervisorActionManager {
    * 'supervisor.action' (SSE /api/v1/events, histórico en events) con
    * { action_id, kind, run_id, status, actor }.
    */
-  private audit(action: SupervisorAction, actor: 'supervisor' | 'user'): void {
+  private audit(action: SupervisorAction, actor: 'supervisor' | 'user' | 'vigilia'): void {
     this.eventBus.publish(action.run_id, action.ticket_id, 'supervisor.action', {
       action_id: action.id,
       kind: action.kind,

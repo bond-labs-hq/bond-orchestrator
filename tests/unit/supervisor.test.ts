@@ -107,14 +107,14 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
     });
 
     it('por defecto: apagado, sin agente ni modelo, yolo desactivado', () => {
-      assert.deepStrictEqual(repo.getSupervisorSettings(), { enabled: false, agent: null, model: null, yolo: false });
+      assert.deepStrictEqual(repo.getSupervisorSettings(), { enabled: false, agent: null, model: null, yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
     });
 
     it('guarda un body parcial y devuelve los ajustes guardados', () => {
       const saved = repo.saveSupervisorSettings({ agent: 'pi', model: 'anthropic/claude-x' });
-      assert.deepStrictEqual(saved, { enabled: false, agent: 'pi', model: 'anthropic/claude-x', yolo: false });
+      assert.deepStrictEqual(saved, { enabled: false, agent: 'pi', model: 'anthropic/claude-x', yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
       const on = repo.saveSupervisorSettings({ enabled: true });
-      assert.deepStrictEqual(on, { enabled: true, agent: 'pi', model: 'anthropic/claude-x', yolo: false });
+      assert.deepStrictEqual(on, { enabled: true, agent: 'pi', model: 'anthropic/claude-x', yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
       // P1: yolo se activa y desactiva por PUT explícito.
       const yolo = repo.saveSupervisorSettings({ yolo: true });
       assert.strictEqual(yolo.yolo, true);
@@ -123,8 +123,8 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
 
     it('agent null limpia el agente; model null limpia el modelo', () => {
       repo.saveSupervisorSettings({ agent: 'claude', model: 'm' });
-      assert.deepStrictEqual(repo.saveSupervisorSettings({ agent: null }), { enabled: false, agent: null, model: 'm', yolo: false });
-      assert.deepStrictEqual(repo.saveSupervisorSettings({ model: null }), { enabled: false, agent: null, model: null, yolo: false });
+      assert.deepStrictEqual(repo.saveSupervisorSettings({ agent: null }), { enabled: false, agent: null, model: 'm', yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
+      assert.deepStrictEqual(repo.saveSupervisorSettings({ model: null }), { enabled: false, agent: null, model: null, yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
     });
 
     it('rechaza un agente inválido, un enabled no booleano, un model vacío y un yolo no booleano', () => {
@@ -133,7 +133,7 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
       assert.throws(() => repo.saveSupervisorSettings({ model: '  ' }), /model/);
       assert.throws(() => repo.saveSupervisorSettings({ yolo: 'yes' }), /yolo/);
       // nada se guardó a medias
-      assert.deepStrictEqual(repo.getSupervisorSettings(), { enabled: false, agent: null, model: null, yolo: false });
+      assert.deepStrictEqual(repo.getSupervisorSettings(), { enabled: false, agent: null, model: null, yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
     });
   });
 
@@ -155,7 +155,7 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
     it('GET devuelve los defaults del contrato (P1: con yolo false)', async () => {
       const res = await request('/api/v1/supervisor/settings');
       assert.strictEqual(res.status, 200);
-      assert.deepStrictEqual(res.body, { enabled: false, agent: null, model: null, yolo: false });
+      assert.deepStrictEqual(res.body, { enabled: false, agent: null, model: null, yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
     });
 
     it('PUT guarda un body parcial y devuelve los ajustes guardados', async () => {
@@ -164,9 +164,9 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
         body: { enabled: true, agent: 'claude', model: 'opus' },
       });
       assert.strictEqual(res.status, 200);
-      assert.deepStrictEqual(res.body, { enabled: true, agent: 'claude', model: 'opus', yolo: false });
+      assert.deepStrictEqual(res.body, { enabled: true, agent: 'claude', model: 'opus', yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
       const got = await request('/api/v1/supervisor/settings');
-      assert.deepStrictEqual(got.body, { enabled: true, agent: 'claude', model: 'opus', yolo: false });
+      assert.deepStrictEqual(got.body, { enabled: true, agent: 'claude', model: 'opus', yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
     });
 
     it('PUT con un agente inválido responde 400 { error } y no cambia nada', async () => {
@@ -174,7 +174,7 @@ describe('supervisor P0 — ajustes, sesión y status (solo lectura)', () => {
       assert.strictEqual(res.status, 400);
       assert.ok(res.body.error);
       const got = await request('/api/v1/supervisor/settings');
-      assert.deepStrictEqual(got.body, { enabled: true, agent: 'claude', model: 'opus', yolo: false });
+      assert.deepStrictEqual(got.body, { enabled: true, agent: 'claude', model: 'opus', yolo: false, vigilia: { enabled: false, interval_minutes: 60, max_actions_per_night: 10 } });
     });
   });
 
