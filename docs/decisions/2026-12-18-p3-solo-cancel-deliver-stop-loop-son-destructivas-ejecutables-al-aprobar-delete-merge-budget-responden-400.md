@@ -1,11 +1,11 @@
 ---
 id: "2026-12-18-p3-solo-cancel-deliver-stop-loop-son-destructivas-ejecutables-al-aprobar-delete-merge-budget-responden-400"
 title: "P3: solo cancel/deliver/stop-loop son destructivas ejecutables al aprobar; delete/merge/budget responden 400"
-status: "proposed"
+status: "accepted"
 date: "2026-12-18"
 decided_by: "agent:pi/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "user"
+accepted_via: "conversación pi 2026-12-21: «todo, la 1, la 2, la 3»"
 supersedes: ""
 superseded_by: ""
 links:

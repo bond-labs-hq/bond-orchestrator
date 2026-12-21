@@ -1,11 +1,11 @@
 ---
 id: "2026-12-18-mecanica-de-la-vigilia-p2-topes-y-backoff-sobre-filas-persistidas-ventana-12h-digest-server-side-y-espera-del-agente-con-tope"
 title: "Mecánica de la vigilia P2: topes y backoff sobre filas persistidas (ventana 12h), digest server-side y espera del agente con tope"
-status: "proposed"
+status: "accepted"
 date: "2026-12-18"
 decided_by: "agent:pi/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "user"
+accepted_via: "conversación pi 2026-12-21: «todo, la 1, la 2, la 3»"
 supersedes: ""
 superseded_by: ""
 links:

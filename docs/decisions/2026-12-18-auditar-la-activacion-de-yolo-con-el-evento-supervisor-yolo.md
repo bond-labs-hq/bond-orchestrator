@@ -1,11 +1,11 @@
 ---
 id: "2026-12-18-auditar-la-activacion-de-yolo-con-el-evento-supervisor-yolo"
 title: "Auditar la activación de YOLO con el evento supervisor.yolo"
-status: "proposed"
+status: "accepted"
 date: "2026-12-18"
 decided_by: "agent:pi/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "user"
+accepted_via: "conversación pi 2026-12-21: «todo, la 1, la 2, la 3»"
 supersedes: ""
 superseded_by: ""
 links:

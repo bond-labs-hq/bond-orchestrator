@@ -1,11 +1,11 @@
 ---
 id: "2026-12-18-la-comprobacion-previa-de-la-vigilia-exige-causa-mecanica-actual-compatible-y-cada-kind-solo-con-su-recuperacion-correspondiente-en-yolo-la-propuesta-sobre-espera-protegida-queda-pendiente"
 title: "La comprobación previa de la vigilia exige causa mecánica actual compatible y cada kind solo con su recuperación correspondiente; en YOLO la propuesta sobre espera protegida queda pendiente"
-status: "proposed"
+status: "accepted"
 date: "2026-12-18"
 decided_by: "agent:pi/kevin"
-accepted_by: ""
-accepted_via: ""
+accepted_by: "user"
+accepted_via: "conversación pi 2026-12-21: «todo, la 1, la 2, la 3»"
 supersedes: ""
 superseded_by: ""
 links:
