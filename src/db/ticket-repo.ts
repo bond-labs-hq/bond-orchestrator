@@ -281,9 +281,14 @@ export class TicketRepository {
     if (input.bondify !== undefined && typeof input.bondify !== 'boolean') {
       throw new Error("Field 'bondify' must be a boolean");
     }
+    // Plan 2026-12-15-ejecucion-supervisor: el flag del supervisor; por defecto true.
+    if (input.supervisable !== undefined && typeof input.supervisable !== 'boolean') {
+      throw new Error("Field 'supervisable' must be a boolean");
+    }
     // Ticket 4ba169ec: a fixed container memory in whole GiB (>= 2), or null to inherit.
     const memoryGib = normalizeMemoryGib(input.memory_gib);
     const bondify = !hostPath && input.bondify !== false;
+    const supervisable = input.supervisable !== false;
     if (input.docker !== undefined && typeof input.docker !== 'boolean') {
       throw new Error("Field 'docker' must be a boolean");
     }
@@ -306,9 +311,9 @@ export class TicketRepository {
       INSERT INTO tickets (
         id, title, description, repo_url, base_branch, target_branch, host_path,
         budget_usd, timeout_minutes, agent, model, prompt, verify_commands,
-        hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, memory_gib, docker, host,
+        hub_url, hub_base, repos, repo_agents, issue_url, story, source_pr_url, team_engine, bondify, supervisable, memory_gib, docker, host,
         host_browser, compress_context, azure_login, azure_subscription, loop_enabled, loop_max_iterations, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const teamEngine = input.team_engine === 'herdr' ? 'herdr' : 'hc';
@@ -336,6 +341,7 @@ export class TicketRepository {
       sourceUrl,
       teamEngine,
       bondify ? 1 : 0,
+      supervisable ? 1 : 0,
       memoryGib,
       input.docker === true ? 1 : 0,
       input.host === true ? 1 : 0,
@@ -484,6 +490,10 @@ export class TicketRepository {
     if (updates.bondify !== undefined && typeof updates.bondify !== 'boolean') {
       throw new Error("Field 'bondify' must be a boolean");
     }
+    // Plan 2026-12-15-ejecucion-supervisor: el flag del supervisor; solo se toca si se envía.
+    if (updates.supervisable !== undefined && typeof updates.supervisable !== 'boolean') {
+      throw new Error("Field 'supervisable' must be a boolean");
+    }
     // Ticket 4ba169ec: null clears the fixed size (back to inheriting the orchestrator's).
     if (updates.memory_gib !== undefined) updates.memory_gib = normalizeMemoryGib(updates.memory_gib);
     if (updates.docker !== undefined && typeof updates.docker !== 'boolean') {
@@ -511,7 +521,7 @@ export class TicketRepository {
         title = ?, description = ?, repo_url = ?, base_branch = ?, target_branch = ?,
         budget_usd = ?, timeout_minutes = ?, agent = ?, model = ?, prompt = ?,
         verify_commands = ?, hub_url = ?, hub_base = ?, repos = ?, repo_agents = ?,
-        issue_url = ?, story = ?, team_engine = ?, bondify = ?, memory_gib = ?, docker = ?, host = ?, host_browser = ?, compress_context = ?, azure_login = ?, azure_subscription = ?,
+        issue_url = ?, story = ?, team_engine = ?, bondify = ?, supervisable = ?, memory_gib = ?, docker = ?, host = ?, host_browser = ?, compress_context = ?, azure_login = ?, azure_subscription = ?,
         loop_enabled = ?, loop_max_iterations = ?, status = ?, updated_at = ?
       WHERE id = ?
     `);
@@ -536,6 +546,7 @@ export class TicketRepository {
       merged.story ?? null,
       merged.team_engine === 'herdr' ? 'herdr' : 'hc',
       merged.bondify ? 1 : 0,
+      merged.supervisable ? 1 : 0,
       merged.memory_gib ?? null,
       merged.docker ? 1 : 0,
       merged.host ? 1 : 0,
@@ -590,6 +601,7 @@ export class TicketRepository {
       verify_commands: parseVerifyCommands(row.verify_commands),
       team_engine: (row.team_engine === 'hc' ? 'hc' : 'herdr') as 'hc' | 'herdr',
       bondify: row.bondify !== null && row.bondify !== undefined ? Number(row.bondify) !== 0 : true,
+      supervisable: row.supervisable != null ? Number(row.supervisable) !== 0 : true,
       memory_gib: row.memory_gib === null || row.memory_gib === undefined ? null : Number(row.memory_gib),
       docker: Number(row.docker ?? 0) !== 0,
       host: Number(row.host ?? 0) !== 0,

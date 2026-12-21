@@ -19,7 +19,14 @@ import { useHcSandbox, sandboxMachines } from '../helpers/hc-sandbox.ts';
 const sandbox = useHcSandbox();
 after(() => sandbox.cleanup());
 
-it('creates, launches, reconciles and cancels a Dockerless ticket through the API', async () => {
+it('creates, launches, reconciles and cancels a Dockerless ticket through the API', async (t) => {
+  // Ensure the relaunch availability probe finds a test executable even on CI.
+  const previousPath = process.env.PATH;
+  const bin = path.join(sandbox.root, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+  process.env.PATH = bin + path.delimiter + previousPath;
+  t.after(() => { process.env.PATH = previousPath; });
   const workspace = path.join(sandbox.root, 'local workspace');
   fs.mkdirSync(workspace);
   const db = initDatabase(':memory:');
@@ -92,11 +99,67 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     await orchestrator.reconcile({ boot: false });
     assert.equal(orchestrator.runRepo.get(run.id)?.state, 'running');
 
+    // hc ls omits labels in the real core. Exercise the wire path and the actual parent.
+    const action = {
+      kind: 'delegate', run_id: run.id, reason: 'Design review',
+      params: { name: 'codex-design', agent: 'codex', message: 'Review the design' },
+    };
+    const propose = async () => {
+      const response = await request('/supervisor/actions', 'POST', action);
+      const text = await response.text();
+      assert.equal(response.status, 201, text);
+      const pending = JSON.parse(text);
+      assert.equal(pending.status, 'pending');
+      return async () => {
+        const approved = await request(`/supervisor/actions/${pending.id}/approve`, 'POST', {});
+        assert.equal(approved.status, 200);
+        return await approved.json() as { status: string; result: { terminal: string; parent: string } };
+      };
+    };
+    assert.equal((await request('/supervisor/settings', 'PUT', { yolo: true })).status, 200);
+    for (const bad of [{ parent: 't55' }, { cwd: '/' }, { name: 'gru' }, { agent: 'sh' }, { message: '' }]) {
+      const invalid = await request('/supervisor/actions', 'POST', { ...action, params: { ...action.params, ...bad } });
+      assert.equal(invalid.status, 400, JSON.stringify(bad));
+    }
+    const approve = await propose();
+    assert.equal((await orchestrator.getRunTerminals(run.id)).length, 1);
+    const approved = await approve();
+    assert.equal(approved.status, 'executed', JSON.stringify(approved));
+    const child = approved.result.terminal;
+    const detail = await orchestrator.hcClient.getTerminal(child);
+    assert.equal(detail.parent, run.hc_terminal);
+    assert.equal(detail.cwd, workspace);
+    assert.equal(detail.labels?.['bond.run'], run.id);
+    assert.equal(orchestrator.runRepo.get(run.id)?.hc_terminal, run.hc_terminal);
+    const terms = await orchestrator.getRunTerminals(run.id);
+    assert.deepEqual(terms.filter((t) => t.address === child).map((t) => t.agent), ['codex']);
+    const team = await orchestrator.getRunTeamStatus(run.id);
+    assert.deepEqual(team.filter((r) => r.agent?.pane === child).map((r) => r.agent?.kind), ['codex']);
+    const duplicate = await propose();
+    assert.equal((await duplicate()).status, 'failed', 'cannot duplicate a live delegate');
+    await assert.rejects(orchestrator.relaunchOptions(run.id, 'unknown'), /No delegate/);
+    assert.equal((await sandbox.hc(['kill', child, '--json'])).code, 0);
+    const closed = await orchestrator.getClosedAgents(run.id);
+    assert.ok(closed.some((c) => c.name === action.params.name), JSON.stringify(closed));
+    const relaunched = await orchestrator.relaunchAgent(run.id, action.params.name, {
+      agent: 'codex', handoff: 'Continue the review',
+    });
+    assert.equal(relaunched.hc_terminal, run.hc_terminal);
+    assert.equal(relaunched.agent_override, run.agent_override);
+    const replacement = (await orchestrator.getRunTerminals(run.id)).find((t) => t.name === action.params.name);
+    assert.ok(replacement);
+    assert.notEqual(replacement.address, child);
+    assert.equal((await orchestrator.hcClient.getTerminal(replacement.address)).parent, run.hc_terminal);
+    const stale = await propose();
+
     const cancelled = await request(`/runs/${run.id}/cancel`, 'POST', {});
     assert.equal(cancelled.status, 200, await cancelled.text());
     assert.equal(orchestrator.runRepo.get(run.id)?.state, 'failed');
     assert.equal(orchestrator.runRepo.get(run.id)?.hc_terminal, undefined);
     assert.notEqual((await sandbox.hc(['get', run.hc_terminal, '--json'])).code, 0);
+    assert.notEqual((await sandbox.hc(['get', child, '--json'])).code, 0);
+    assert.notEqual((await sandbox.hc(['get', replacement.address, '--json'])).code, 0);
+    assert.equal((await stale()).status, 'failed', 'a cancelled run cannot receive new work');
     assert.equal(fs.statSync(workspace).isDirectory(), true);
     assert.deepEqual(dockerCalls, []);
   } finally {
