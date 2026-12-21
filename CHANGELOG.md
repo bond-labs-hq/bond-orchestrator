@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.0 — 2026-12-21
+
+- **Modo supervisor (backend).** API `/api/v1/supervisor/*`: ajustes (agente, modelo pi-only, YOLO con confirmación, vigilia con intervalo y tope), sesión hc persistente en el host con skill `AGENTS.md` en el data-dir, cola de propuestas con aprobar/rechazar (las destructivas solo `cancel`, `deliver` y `stop-loop`; el resto responden 400 y se hacen desde la UI), vigilia con tope de acciones por noche y backoff, informes-resumen guardados y auditoría de cada acción (#28).
+
 ## v0.7.4 — 2026-12-11
 
 - **Los runs sin contenedor exponen a todos sus agentes.** El panel de Agentes y el estado del equipo de un run sin contenedor ya incluyen también a los sub-agentes que el agente principal levantó en worktrees (antes solo aparecía el principal y el run parecía no tener más terminales), y el terminal principal del run se llama `gru`, igual que en los runs con contenedor; los nombres antiguos (`bond-<run>`) siguen funcionando (#23).
