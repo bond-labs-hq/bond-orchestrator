@@ -2,6 +2,7 @@
 
 ## v0.9.0 — 2026-12-22
 
+- **Agentes Dockerless.** Los delegados conservan a Gru como padre al relanzarse y las terminales de otros tickets quedan fuera de la cancelación, incluso si comparten carpeta (#27).
 - **Loop supervisado por defecto.** Cada fase pasa por desarrollo, revisión independiente del commit y verificación antes de integrar en la rama del ticket. La aceptación humana queda separada de la publicación. El modo libre sigue disponible.
 - **Equipo local.** Configura el agente y el modelo por rol y el límite de revisiones. Puedes cambiar el equipo de una ejecución sin modificar los valores predeterminados.
 - **Loops Dockerless.** Ejecuta la historia o planes de `docs/plans/` y `project-docs/plans/` en una carpeta o un clon gestionado de Linux o macOS.

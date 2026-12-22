@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../../src/config.ts';
-import { Orchestrator } from '../../src/core/orchestrator.ts';
+import { Orchestrator, ValidationError } from '../../src/core/orchestrator.ts';
 import { initDatabase } from '../../src/db/database.ts';
 import { EventRepository } from '../../src/db/event-repo.ts';
 import { RunRepository } from '../../src/db/run-repo.ts';
@@ -118,11 +118,16 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     };
     assert.equal((await request('/supervisor/settings', 'PUT', { yolo: true })).status, 200);
     for (const bad of [{ parent: 't55' }, { cwd: '/' }, { name: 'gru' }, { agent: 'sh' }, { message: '' }]) {
+      await assert.rejects(orchestrator.delegateAgent(run.id, { ...action.params, ...bad }), ValidationError);
       const invalid = await request('/supervisor/actions', 'POST', { ...action, params: { ...action.params, ...bad } });
       assert.equal(invalid.status, 400, JSON.stringify(bad));
     }
     const approve = await propose();
     assert.equal((await orchestrator.getRunTerminals(run.id)).length, 1);
+    const unrelated = await orchestrator.hcClient.startTerminal(
+      null, config.agentCommand!, workspace, 'unrelated', { 'bond.run': 'other-run' },
+    );
+    await assert.rejects(orchestrator.relaunchOptions(run.id, 'unrelated'), /No delegate/);
     const approved = await approve();
     assert.equal(approved.status, 'executed', JSON.stringify(approved));
     const child = approved.result.terminal;
@@ -132,9 +137,11 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     assert.equal(detail.labels?.['bond.run'], run.id);
     assert.equal(orchestrator.runRepo.get(run.id)?.hc_terminal, run.hc_terminal);
     const terms = await orchestrator.getRunTerminals(run.id);
+    assert.ok(!terms.some(t => t.address === unrelated));
     assert.deepEqual(terms.filter((t) => t.address === child).map((t) => t.agent), ['codex']);
     const team = await orchestrator.getRunTeamStatus(run.id);
     assert.deepEqual(team.filter((r) => r.agent?.pane === child).map((r) => r.agent?.kind), ['codex']);
+    await assert.rejects(orchestrator.delegateAgent(run.id, action.params), /already exists/);
     const duplicate = await propose();
     assert.equal((await duplicate()).status, 'failed', 'cannot duplicate a live delegate');
     await assert.rejects(orchestrator.relaunchOptions(run.id, 'unknown'), /No delegate/);
@@ -160,6 +167,9 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     assert.notEqual((await sandbox.hc(['get', child, '--json'])).code, 0);
     assert.notEqual((await sandbox.hc(['get', replacement.address, '--json'])).code, 0);
     assert.equal((await stale()).status, 'failed', 'a cancelled run cannot receive new work');
+    await assert.rejects(orchestrator.delegateAgent(run.id, action.params), /active run/);
+    assert.equal((await orchestrator.hcClient.getTerminal(unrelated)).state, 'live');
+    await orchestrator.hcClient.killTerminal(unrelated);
     assert.equal(fs.statSync(workspace).isDirectory(), true);
     assert.deepEqual(dockerCalls, []);
   } finally {

@@ -394,7 +394,7 @@ export async function hostSubAgentRoots(hostPath: string): Promise<string[]> {
  * «Sin contenedor»: sub-agents the main agent launched (worktrees of the ticket folder or
  * of the hub's linked repos, or terminals labelled with this run) live on this computer's
  * default hc core, not in a run session like container runs, so they need picking by hand:
- * this run's `bond.run` label, or a cwd inside the ticket folder or inside any working root
+ * a child of Gru, this run's `bond.run` label, or a cwd inside the ticket folder or any working root
  * (`hostSubAgentRoots`). The run's own terminal and dead ones are out (the dead ones
  * surface via closed-agents), and so is anything labelled with another run. Pure so tests
  * drive it without hc.
@@ -3789,8 +3789,13 @@ export class Orchestrator {
       if (name && t.name !== name) continue;
       const leader = t.address === run.hc_terminal || (!run.hc_terminal && this.isHostMainTerminal(t.name, run.id));
       if (!leader && (!run.hc_terminal || t.parent !== run.hc_terminal)) continue;
-      const detail = await this.hcClient.getTerminal(t.address);
-      if (detail.labels?.['bond.run'] !== run.id) continue;
+      // A child can exit between ls and get. A failed leader lookup must
+      // not be treated as permission to replace it or forget its address.
+      const detail = await this.hcClient.getTerminal(t.address).catch((err) => {
+        if (leader) throw err;
+        return null;
+      });
+      if (detail?.labels?.['bond.run'] !== run.id) continue;
       if (!leader && (!detail.labels['bond.agent'] || detail.parent !== run.hc_terminal)) continue;
       owned.push({ ...t, labels: detail.labels });
     }
@@ -7390,7 +7395,7 @@ export class Orchestrator {
     if (runRow && runTicket?.host) {
       return this.teardownHostRun(runId, runRow.hc_machine || null);
     }
-    // Dockerless in an existing folder (host_path): only the agent's terminal goes; the folder stays.
+    // In an existing folder, remove only the run's own terminals and keep the folder.
     if (runRow && runTicket?.host_path) {
       // Remove only Bond's private channel, never the existing checkout.
       if (runTicket.loop?.enabled) {
