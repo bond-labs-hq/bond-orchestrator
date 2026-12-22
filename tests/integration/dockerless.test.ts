@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../../src/config.ts';
-import { Orchestrator } from '../../src/core/orchestrator.ts';
+import { Orchestrator, ValidationError } from '../../src/core/orchestrator.ts';
 import { initDatabase } from '../../src/db/database.ts';
 import { EventRepository } from '../../src/db/event-repo.ts';
 import { RunRepository } from '../../src/db/run-repo.ts';
@@ -118,11 +118,16 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     };
     assert.equal((await request('/supervisor/settings', 'PUT', { yolo: true })).status, 200);
     for (const bad of [{ parent: 't55' }, { cwd: '/' }, { name: 'gru' }, { agent: 'sh' }, { message: '' }]) {
+      await assert.rejects(orchestrator.delegateAgent(run.id, { ...action.params, ...bad }), ValidationError);
       const invalid = await request('/supervisor/actions', 'POST', { ...action, params: { ...action.params, ...bad } });
       assert.equal(invalid.status, 400, JSON.stringify(bad));
     }
     const approve = await propose();
     assert.equal((await orchestrator.getRunTerminals(run.id)).length, 1);
+    const unrelated = await orchestrator.hcClient.startTerminal(
+      null, config.agentCommand!, workspace, 'unrelated', { 'bond.run': 'other-run' },
+    );
+    await assert.rejects(orchestrator.relaunchOptions(run.id, 'unrelated'), /No delegate/);
     const approved = await approve();
     assert.equal(approved.status, 'executed', JSON.stringify(approved));
     const child = approved.result.terminal;
@@ -132,9 +137,11 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     assert.equal(detail.labels?.['bond.run'], run.id);
     assert.equal(orchestrator.runRepo.get(run.id)?.hc_terminal, run.hc_terminal);
     const terms = await orchestrator.getRunTerminals(run.id);
+    assert.ok(!terms.some(t => t.address === unrelated));
     assert.deepEqual(terms.filter((t) => t.address === child).map((t) => t.agent), ['codex']);
     const team = await orchestrator.getRunTeamStatus(run.id);
     assert.deepEqual(team.filter((r) => r.agent?.pane === child).map((r) => r.agent?.kind), ['codex']);
+    await assert.rejects(orchestrator.delegateAgent(run.id, action.params), /already exists/);
     const duplicate = await propose();
     assert.equal((await duplicate()).status, 'failed', 'cannot duplicate a live delegate');
     await assert.rejects(orchestrator.relaunchOptions(run.id, 'unknown'), /No delegate/);
@@ -160,6 +167,9 @@ it('creates, launches, reconciles and cancels a Dockerless ticket through the AP
     assert.notEqual((await sandbox.hc(['get', child, '--json'])).code, 0);
     assert.notEqual((await sandbox.hc(['get', replacement.address, '--json'])).code, 0);
     assert.equal((await stale()).status, 'failed', 'a cancelled run cannot receive new work');
+    await assert.rejects(orchestrator.delegateAgent(run.id, action.params), /active run/);
+    assert.equal((await orchestrator.hcClient.getTerminal(unrelated)).state, 'live');
+    await orchestrator.hcClient.killTerminal(unrelated);
     assert.equal(fs.statSync(workspace).isDirectory(), true);
     assert.deepEqual(dockerCalls, []);
   } finally {
@@ -271,3 +281,131 @@ it('a Dockerless run survives a machine reboot as waiting and relaunches its age
 function ticketRepoStatus(orchestrator: Orchestrator, ticketId: string): string | undefined {
   return orchestrator.ticketRepo.get(ticketId)?.status;
 }
+
+it('a folder loop uses the live Gru and member shells, waits for manual delivery and cleans its channel', { timeout: 35000 }, async () => {
+  const workspace = path.join(sandbox.root, 'loop workspace');
+  const plans = path.join(workspace, 'docs', 'plans');
+  fs.mkdirSync(plans, { recursive: true });
+  fs.writeFileSync(path.join(plans, 'design.md'), '# Design');
+  const db = initDatabase(':memory:');
+  const dockerCalls: string[] = [];
+  const docker = new Proxy(new DockerClient(), {
+    get(_target, property) {
+      return async () => { dockerCalls.push(String(property)); throw new Error('No Docker'); };
+    },
+  });
+  // Keep the original terminal alive across loop start/stop. Each command runs as a
+  // separate shell tool call, with the environment inherited by that terminal.
+  const agent = [
+    'name=${BOND_AGENT#*/}',
+    'echo "$HC_TERMINAL_ID" > "$name.id"',
+    'while true; do',
+    '  if [ -f "$name.cmd" ]; then',
+    '    mv "$name.cmd" "$name.work"',
+    '    bash "$name.work" > "$name.tmp" 2>&1',
+    '    mv "$name.tmp" "$name.out"',
+    '  fi',
+    '  sleep 0.05',
+    'done',
+  ].join('\n');
+  const o = new Orchestrator(
+    new TicketRepository(db), new RunRepository(db), new SettingsRepository(db),
+    new EventBus(new EventRepository(db)), docker,
+    loadConfig({ dataDir: sandbox.root, agentCommand: ['sh', '-c', agent] }),
+  );
+  const ticket = o.ticketRepo.create({ title: 'Local', host_path: workspace, loop: { enabled: true, max_iterations: 1 } });
+  const run = o.createRun(ticket.id);
+  const layout = o.hostLayout(run.id);
+  const command = async (name: string, text: string) => {
+    const file = path.join(workspace, name);
+    fs.writeFileSync(file + '.new', text);
+    fs.renameSync(file + '.new', file + '.cmd');
+    for (let i = 0; i < 120 && !fs.existsSync(file + '.out'); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    const out = fs.readFileSync(file + '.out', 'utf8').trim();
+    fs.unlinkSync(file + '.out');
+    return out;
+  };
+  try {
+    const started = await o.startRun(run.id);
+    assert.equal(await command('gru', 'echo "$BOND_AGENT:$BOND_LOOP"'), 'pi/gru:');
+    assert.equal(fs.readFileSync(path.join(workspace, 'gru.id'), 'utf8').trim(), started.hc_terminal);
+    assert.deepEqual(await o.listLoopPlans(run.id), ['docs/plans/design.md']);
+    await assert.rejects(o.startLoop(run.id, { mode: 'free', plan: '../unsafe.md' }), /docs\/plans/);
+    const loop = await o.startLoop(run.id, { mode: 'free', plan: 'docs/plans/design.md', instructions: 'One review' });
+    assert.equal(loop.loop_state, 'running');
+    assert.equal(await command('gru', 'echo "$BOND_LOOP:$BOND_LOOP_ROLE:$BOND_LOOP_LOG"'), '1:lead:docs/loops/' + run.id + '.md');
+    const delegate = await o.delegateAgent(run.id, { agent: 'pi', name: 'kevin', message: 'Test' });
+    assert.equal(delegate.parent, started.hc_terminal);
+    assert.equal(await command('kevin', 'echo "$BOND_AGENT:$BOND_LOOP_ROLE"'), 'pi/kevin:member');
+    assert.match(await command('kevin', 'bond-app loop next --progress yes test'), /Solo gru/);
+    const question = command('kevin', 'bond-app ask "Which version?"');
+    for (let i = 0; i < 50 && !o['loopAsks'].get(run.id)?.pending.size; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.match(await command('gru', 'bond-app answer 1 "v2"'), /entregada/);
+    assert.equal(await question, 'v2');
+    assert.equal((await o.pauseLoop(run.id)).loop_state, 'paused');
+    await o.messageLoop(run.id, 'Review v2');
+    assert.equal((await o.resumeLoop(run.id)).loop_state, 'running');
+    assert.match(await command('gru', 'bond-app loop next --progress yes done'), /Límite/);
+    assert.equal(o.runRepo.get(run.id)?.loop_state, 'finishing');
+    assert.match(await command('gru', 'bond-app loop finish --result pass --report "$BOND_LOOP_LOG"'), /carpeta local/);
+    assert.equal(o.runRepo.get(run.id)?.loop_state, 'finished');
+    assert.equal(o.runRepo.get(run.id)?.state, 'waiting');
+    assert.equal(await command('gru', 'echo "$BOND_LOOP:$BOND_LOOP_ROLE"'), ':');
+    const log = path.join(workspace, 'docs', 'loops', run.id + '.md');
+    assert.match(fs.readFileSync(log, 'utf8'), /One review[\s\S]*Review v2/);
+    assert.equal((await o.startLoop(run.id, { mode: 'free' })).state, 'running');
+    assert.equal((await o.stopLoop(run.id)).loop_state, 'stopped');
+    await o.cancelRun(run.id);
+    assert.ok(!fs.existsSync(layout.chan));
+    assert.ok(fs.existsSync(log));
+    assert.deepEqual(dockerCalls, []);
+  } finally {
+    await o.stop();
+    db.close();
+  }
+});
+
+it('runs a supervised phase through real worker terminals and keeps Gru while awaiting acceptance', { timeout: 35000 }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const workspace = path.join(sandbox.root, 'supervised workspace');
+  fs.mkdirSync(workspace);
+  const git = (...args: string[]) => execFileSync('git', ['-C', workspace, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.org');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
+  const db = initDatabase(':memory:');
+  const agent = [
+    'sleep 2',
+    'case "$BOND_AGENT" in',
+    '  */dev-*) echo hello > feature && git add feature && git commit -m feature && bond-app loop submit "$(git rev-parse HEAD)" "tests passed" ;;',
+    '  */rev-*) test -s feature && bond-app loop review approve "$(git rev-parse HEAD)" "verified" ;;',
+    'esac',
+    'exec sleep 60',
+  ].join('\n');
+  const o = new Orchestrator(
+    new TicketRepository(db), new RunRepository(db), new SettingsRepository(db),
+    new EventBus(new EventRepository(db)), new DockerClient(),
+    loadConfig({ dataDir: sandbox.root, agentCommand: ['sh', '-ec', agent] }),
+  );
+  const ticket = o.ticketRepo.create({ title: 'Supervised', host_path: workspace, loop: { enabled: true, max_iterations: 1 } });
+  const run = o.createRun(ticket.id);
+  try {
+    const started = await o.startRun(run.id);
+    await o.startLoop(run.id, { verify: 'test -s feature' });
+    for (let i = 0; i < 160 && o.runRepo.get(run.id)?.loop_state === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    const result = o.runRepo.get(run.id)!;
+    assert.equal(result.loop_state, 'finished', JSON.stringify(result.loop_config));
+    assert.equal(result.loop_config?.supervised?.acceptance, 'pending');
+    assert.equal(git('show', ticket.target_branch + ':feature'), 'hello');
+    assert.equal(git('branch', '--show-current'), 'main');
+    for (let i = 0; i < 80 && git('worktree', 'list', '--porcelain').includes('detached'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(git('worktree', 'list').split('\n').length, 1);
+    assert.deepEqual((await o.getRunTerminals(run.id)).map(t => t.address), [started.hc_terminal]);
+    await o.acceptLoop(run.id);
+  } finally {
+    await o.cancelRun(run.id);
+    await o.stop();
+    db.close();
+  }
+});

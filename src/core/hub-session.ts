@@ -802,7 +802,7 @@ export class HubSession {
         : `- ${r.name} (${r.path}): sin la rama; si hay que cambiarlo, \`git -C ${r.path} switch -c ${branch} origin/${r.base}\`.`);
     }
     const repoList = repos.map((r) => r.name).join(',');
-    const promptText = [
+    const promptText = ticket.loop?.enabled ? 'Eres Gru. Espera a que la persona inicie el loop. No programes ni abras agentes.' : [
       `Eres gru, el agente principal de este run, en la raíz del hub (${HUB_DIR}). Trabajas solo: no hay otros agentes abiertos.`,
       `Historia del ticket:\n${story}`,
       `Rama del run: ${branch}. Repos del hub:\n${repoLines.join('\n')}`,

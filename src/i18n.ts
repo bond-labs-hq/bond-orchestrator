@@ -121,13 +121,13 @@ export const CATALOG = {
 
   // --- Loop ---------------------------------------------------------------------------------
   'loop.not_enabled': { en: 'This ticket does not have loop mode on', es: 'Este ticket no tiene el modo loop activado' },
-  'loop.hub_only': { en: 'Loop mode is only available on hub tickets', es: 'El modo loop solo está disponible en tickets de hub' },
+  'loop.hub_only': { en: 'Loop mode is only available on hub tickets or Dockerless tickets', es: 'El modo loop solo está disponible en tickets de hub o sin contenedor' },
   'loop.start_state': { en: "The loop starts with the run running or waiting (this one is '{state}')", es: "El loop arranca con el run en marcha o en espera (este está '{state}')" },
   'loop.already_running': { en: 'The loop is already running', es: 'El loop ya está en marcha' },
   'loop.instructions_too_long': { en: 'The instructions are longer than {max} characters', es: 'Las instrucciones pasan de {max} caracteres' },
   'loop.iterations_invalid': { en: 'Iterations: an integer from 1 to 1000, or null (no limit)', es: 'Iteraciones: un entero de 1 a 1000, o null (sin límite)' },
   'loop.gru_not_running_start': { en: 'gru is not running: relaunch it before starting the loop', es: 'gru no está en marcha: relánzalo antes de iniciar el loop' },
-  'loop.plan_not_found': { en: "The plan '{plan}' is not in the hub's docs/plans/", es: "El plan '{plan}' no está en docs/plans/ del hub" },
+  'loop.plan_not_found': { en: "The plan '{plan}' is not in the ticket's docs/plans/", es: "El plan '{plan}' no está en docs/plans/ del ticket" },
   'loop.image_without_skills': {
     en: "The run's image carries a bond without the loop skills (loop-lead, loop-member): rebuild the image with a bond that includes them",
     es: 'La imagen del run trae un bond sin las skills del loop (loop-lead, loop-member): reconstruye la imagen con un bond que las incluya',

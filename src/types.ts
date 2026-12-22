@@ -303,6 +303,8 @@ export function normalizeMemoryGib(raw: unknown): number | null {
 }
 
 export interface Ticket {
+  depends_on?: string[];
+  delivery_accepted?: boolean;
   id: string;
   title: string;
   description?: string;
@@ -359,7 +361,7 @@ export interface Ticket {
   azure_login?: boolean;
   /** Issue #4 (P2, D4): the subscription for this ticket; null = the default of Ajustes. */
   azure_subscription?: string | null;
-  /** LOOP P1: the autonomous mode (hub tickets only, v1); disabled by default. */
+  /** LOOP P1: the autonomous mode (hub and Dockerless tickets); disabled by default. */
   loop?: TicketLoop;
   /** P9: engine for bond team inside run container: 'hc' (default, native panes) or 'herdr' (TUI mode). */
   team_engine?: 'hc' | 'herdr';
@@ -369,6 +371,7 @@ export interface Ticket {
 }
 
 export interface CreateTicketInput {
+  depends_on?: string[];
   id?: string;
   title: string;
   description?: string;
@@ -821,6 +824,8 @@ export interface RunTerminal {
 
 /** LOOP (issue #2): what the person chose when starting the loop, and what they told gru later. */
 export interface LoopConfig {
+  /** Absent in pre-supervision sessions, which keep the free protocol. */
+  supervised?: import('./core/loop-plan.ts').Supervised;
   /** The plan gru carries out, relative to the hub (docs/plans/<file>.md). */
   plan: string;
   /** The person's instructions for this loop (may be empty). */

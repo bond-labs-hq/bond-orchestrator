@@ -232,6 +232,28 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       }
 
       // 4. Tickets
+      if (pathname === '/api/v1/ticket-dependencies' && method === 'PUT') {
+        const body = await readJson();
+        try {
+          orchestrator.ticketRepo.setDependencies(body.changes);
+          sendJson(200, { success: true });
+        } catch (error) {
+          sendJson(400, { error: (error as Error).message });
+        }
+        return;
+      }
+
+      const acceptance = pathname.match(/^\/api\/v1\/tickets\/([^/]+)\/accept-delivery$/);
+      if (acceptance && method === 'POST') {
+        const body = await readJson();
+        try {
+          sendJson(200, orchestrator.ticketRepo.acceptDelivery(acceptance[1], body.updated_at));
+        } catch (error) {
+          sendJson(409, { error: (error as Error).message });
+        }
+        return;
+      }
+
       if (pathname === '/api/v1/tickets') {
         if (method === 'GET') {
           const tickets = orchestrator.ticketRepo.list();
@@ -248,6 +270,13 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           // The hub-team check needs the agents the image really carries.
           if (body.host_path === undefined) await orchestrator.refreshImageAgents();
           try {
+            if (body.loop?.enabled && !body.agent) {
+              const lead = orchestrator.settingsRepo.getLoopTeam().lead;
+              if (lead.agent) {
+                body.agent = lead.agent;
+                if (lead.model) body.model ??= lead.model;
+              }
+            }
             // Plan bond-app-ticket-desde-pr P1: from a PR or branch, bond-app resolves it and
             // takes repo, branches, id (and title/story if missing) from it.
             const ticket = body.source_pr_url && body.host_path === undefined
@@ -536,7 +565,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
           const body = await readJson();
           // P4 review M1: the delivery pushes to the ticket's repo and branch; they cannot
           // change under a run that cloned the old ones.
-          const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base', 'repo_agents', 'loop'].filter((k) => body[k] !== undefined);
+          const pinned = ['repo_url', 'target_branch', 'base_branch', 'repos', 'hub_url', 'hub_base', 'repo_agents', 'host', 'loop'].filter((k) => body[k] !== undefined);
           const active = orchestrator.runRepo.listActive().find((r) => r.ticket_id === ticketId);
           if (pinned.length > 0 && active) {
             throw new ConflictError(`Cannot change ${pinned.join(', ')} while run '${active.id}' is active`);
@@ -567,7 +596,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             await orchestrator.deleteTicket(ticketId, { force });
             sendJson(200, { success: true });
           } catch (err: unknown) {
-            if (err instanceof UnmergedBranchError) {
+            if (err instanceof ConflictError) {
+              sendJson(409, { error: err.message });
+            } else if (err instanceof UnmergedBranchError) {
               sendJson(409, {
                 error: 'unmerged_branch',
                 message: err.message,
@@ -771,7 +802,7 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       }
 
       // LOOP P3 (issue #2): «Iniciar loop» and the person's pause, resume and stop.
-      // «Iniciar loop» dialog: the plans gru can carry out (docs/plans/ of the hub).
+      // «Iniciar loop» dialog: the plans gru can carry out (docs/plans/ of the workspace).
       const loopPlansMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/loop\/plans$/);
       if (loopPlansMatch && method === 'GET') {
         try {
@@ -786,12 +817,13 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
         return;
       }
 
-      const loopMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/loop\/(start|pause|resume|stop|message)$/);
+      const loopMatch = pathname.match(/^\/api\/v1\/runs\/([^/]+)\/loop\/(start|pause|resume|stop|message|accept)$/);
       if (loopMatch && method === 'POST') {
         const [, runId, action] = loopMatch;
         const body = action === 'start' || action === 'message' ? await readJson(16 * 1024) : {};
         try {
-          const run = action === 'start' ? await orchestrator.startLoop(runId, { plan: body.plan, instructions: body.instructions, max_iterations: body.max_iterations })
+          const run = action === 'start' ? await orchestrator.startLoop(runId, body)
+            : action === 'accept' ? await orchestrator.acceptLoop(runId)
             : action === 'message' ? await orchestrator.messageLoop(runId, body.text)
             : action === 'pause' ? await orchestrator.pauseLoop(runId)
             : action === 'resume' ? await orchestrator.resumeLoop(runId)
@@ -1158,7 +1190,9 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
             await orchestrator.deleteTicket(r.ticket_id, { force });
             sendJson(200, { success: true });
           } catch (err: unknown) {
-            if (err instanceof UnmergedBranchError) {
+            if (err instanceof ConflictError) {
+              sendJson(409, { error: err.message });
+            } else if (err instanceof UnmergedBranchError) {
               sendJson(409, {
                 error: 'unmerged_branch',
                 message: err.message,
@@ -1487,6 +1521,15 @@ export function createServer(orchestrator: Orchestrator, hooks: ServerHooks = {}
       // agent selection and setup_done (only via an explicit write). No credentials here:
       // the aggregate only says whether each piece is configured (D13 summaries).
       // LOOP P1 (issue #2): the loop defaults of Ajustes (a new ticket's iterations; stall rounds).
+      if (pathname === '/api/v1/settings/loop/team' && (method === 'GET' || method === 'PUT')) {
+        try {
+          sendJson(200, method === 'GET' ? orchestrator.settingsRepo.getLoopTeam() : orchestrator.settingsRepo.saveLoopTeam(await readJson(4096)));
+        } catch (error) {
+          sendJson(400, { error: (error as Error).message });
+        }
+        return;
+      }
+
       if (pathname === '/api/v1/settings/loop') {
         if (method === 'GET') {
           sendJson(200, orchestrator.settingsRepo.getLoopDefaults());
