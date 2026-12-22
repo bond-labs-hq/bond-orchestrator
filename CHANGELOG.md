@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.0 — 2026-12-22
+
+- **Loop supervisado por defecto.** Cada fase pasa por desarrollo, revisión independiente del commit y verificación antes de integrar en la rama del ticket. La aceptación humana queda separada de la publicación. El modo libre sigue disponible.
+- **Equipo local.** Configura el agente y el modelo por rol y el límite de revisiones. Puedes cambiar el equipo de una ejecución sin modificar los valores predeterminados.
+- **Loops Dockerless.** Ejecuta la historia o planes de `docs/plans/` y `project-docs/plans/` en una carpeta o un clon gestionado de Linux o macOS.
+- **Dependencias entre tickets.** La API del mapa permite vincular requisitos, detectar ciclos y aceptar entregas explícitamente.
+
 ## v0.8.0 — 2026-12-21
 
 - **Modo supervisor (backend).** API `/api/v1/supervisor/*`: ajustes (agente, modelo pi-only, YOLO con confirmación, vigilia con intervalo y tope), sesión hc persistente en el host con skill `AGENTS.md` en el data-dir, cola de propuestas con aprobar/rechazar (las destructivas solo `cancel`, `deliver` y `stop-loop`; el resto responden 400 y se hacen desde la UI), vigilia con tope de acciones por noche y backoff, informes-resumen guardados y auditoría de cada acción (#28).
