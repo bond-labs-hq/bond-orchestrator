@@ -592,9 +592,16 @@ describe('LOOP P1: «Modo loop» through the API', () => {
       assert.strictEqual((await req('/api/v1/settings/loop', { method: 'PUT', body: { max_iterations: 0 } })).status, 400);
       assert.deepStrictEqual((await req('/api/v1/settings/loop', { method: 'PUT', body: { max_iterations: 15 } })).body, { max_iterations: 15, stall_iterations: 3 });
 
+      const route = '/api/v1/settings/loop/team';
+      assert.equal((await req(route)).body.max_reviews, 3);
+      const lead = { agent: 'pi', model: 'local/demo' };
+      assert.equal((await req(route, { method: 'PUT', body: { lead, max_reviews: 2 } })).status, 200);
+      assert.equal((await req(route, { method: 'PUT', body: { reviewer: { agent: 'unknown' } } })).status, 400);
+      assert.deepEqual((await req(route)).body.lead, lead);
       const hub = await req('/api/v1/tickets', { method: 'POST', body: { title: 'h', hub_url: 'https://github.com/o/hub.git', target_branch: 'feat/x', loop: { enabled: true } } });
       assert.strictEqual(hub.status, 201, JSON.stringify(hub.body));
       assert.deepStrictEqual(hub.body.loop, { enabled: true, max_iterations: 15 });
+      assert.equal(hub.body.model, lead.model);
       const single = await req('/api/v1/tickets', { method: 'POST', lang: 'es-ES,es;q=0.9,en;q=0.8', body: { title: 's', repo_url: 'https://github.com/o/r.git', loop: { enabled: true } } });
       assert.strictEqual(single.status, 400);
       assert.match(String(single.body.error), /tickets de hub/);
@@ -887,8 +894,8 @@ describe('Accept-Language: the API answers in English or Spanish', () => {
 
       // A text the core throws (ticket-repo, in Spanish) is re-rendered per request.
       const body = { title: 's', repo_url: 'https://github.com/o/r.git', loop: { enabled: true } };
-      assert.strictEqual((await req('/api/v1/tickets', { method: 'POST', body })).body.error, 'Loop mode is only available on hub tickets');
-      assert.strictEqual((await req('/api/v1/tickets', { method: 'POST', body, lang: 'es' })).body.error, 'El modo loop solo está disponible en tickets de hub');
+      assert.strictEqual((await req('/api/v1/tickets', { method: 'POST', body })).body.error, 'Loop mode is only available on hub tickets or Dockerless tickets');
+      assert.strictEqual((await req('/api/v1/tickets', { method: 'POST', body, lang: 'es' })).body.error, 'El modo loop solo está disponible en tickets de hub o sin contenedor');
       // ...and one written in English (with a variable) too.
       const noTitle = { title: '', repo_url: 'https://github.com/o/r.git', base_branch: 'b@d..' };
       assert.match(String((await req('/api/v1/tickets', { method: 'POST', body: { ...noTitle, title: 't' }, lang: 'es' })).body.error), /^base_branch no válida 'b@d\.\.'$/);

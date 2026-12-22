@@ -1,3 +1,4 @@
+import { advance, supervisedPlan, workerReport, type LoopDriver, type LoopOptions } from './supervised-loop.ts';
 import { localize, msg, type Lang, type MsgKey } from '../i18n.ts';
 import fs from 'node:fs';
 import { piCompactionCommand, piCompactionOverrides } from './pi-compaction.ts';
@@ -8,6 +9,7 @@ import { classifyRunAttention, type RunAttention } from './supervisor-attention.
 import { ARTIFACTS_DIR, archiveArtifacts, listArtifacts, readArtifact, type ArtifactEntry } from './artifacts.ts';
 import { attachedContainerUri, ensureAttachedContainerRunnerConfig } from './vscode.ts';
 import { BOND_APP_LOOP_CLI, LOOP_ENV_OFF_COMMAND, LOOP_ENV_ON_COMMAND, LOOP_LOG_APPEND_SCRIPT, LOOP_PLANS_SCRIPT, LOOP_SKILLS_SCRIPT, LOOP_TEXT_MAX, PLAN_PATH_RE, askMessage, loopEnv, loopLogMessage, loopLogPath, loopLogStart, loopMessageText, loopStartMessage, nextRound, sortPlans, type LoopState } from './loop.ts';
+import { appendHostLoopLog, hostLoopCommand, hostLoopEnv, hostLoopPlans } from './host-loop.ts';
 import { HANDOFF_GATHER_SCRIPT, buildHandoff, decisionsBy, parseGather, redactSecrets } from './handoff.ts';
 import os from 'node:os';
 import path from 'node:path';
@@ -132,7 +134,7 @@ export function azureProfileWithDefault(profileText: string, subscriptionId: str
 
 /** The waits the loop puts the run in (loopWait): only the person ends them. */
 export function isLoopWaitReason(reason: string | null | undefined): boolean {
-  return /^(gru necesita a una persona|Loop parado|Loop terminado con evaluación negativa)/.test(String(reason ?? ''));
+  return /^(gru necesita a una persona|Loop parado|Loop terminado con evaluación negativa|Loop terminado en la carpeta local|Loop supervisado terminado)/.test(String(reason ?? ''));
 }
 
 /**
@@ -1776,6 +1778,9 @@ export class Orchestrator {
       const runsMarkedReboot: string[] = [];
 
       const activeRuns = this.runRepo.listActive();
+      for (const run of activeRuns) {
+        if (run.loop_state === 'running' && run.loop_config?.supervised) await this.checkLoopWorker(run);
+      }
       const pendingCleanups = this.runRepo.listCleanupPending();
       for (const run of pendingCleanups) {
         if (!this.ticketRepo.get(run.ticket_id)?.host_path ||
@@ -1798,6 +1803,16 @@ export class Orchestrator {
           const current = this.runRepo.get(run.id);
           if (!current || current.state !== run.state || current.hc_terminal !== run.hc_terminal) continue;
           const hostTicket = this.ticketRepo.get(run.ticket_id);
+          // Restore the loop channel even when Docker is unavailable and reconciliation
+          // returns before the container sweep. Never recreate a lost managed clone.
+          if (hostTicket?.loop?.enabled && run.state !== 'queued' && !this.runPrWatchers.has(run.id)
+              && (hostTicket.host_path || this.hostRunAlive(run) === true)) {
+            try {
+              await this.prepareLocalLoop(run.id);
+            } catch {
+              // Retry this run on the next sweep without blocking other sessions.
+            }
+          }
           if (hostTicket?.host && !hostTicket.host_path) {
             // «Sin contenedor» (clon por run): su sesión de core muere con la máquina y los
             // terminales de dentro con ella — un reinicio se llevó al agente. La carpeta prueba
@@ -2821,7 +2836,12 @@ export class Orchestrator {
 
   /** gru's live terminal in the run, or null. */
   private async gruAddress(run: Run): Promise<string | null> {
-    if (!run.hc_machine) return null;
+    if (!run.hc_machine) {
+      if (!run.hc_terminal || !this.ticketRepo.get(run.ticket_id)?.host_path) return null;
+      const t = await this.hcClient.getTerminal(run.hc_terminal).catch(() => null);
+      return t?.state === 'live' && t.labels?.['bond.run'] === run.id && this.isHostMainTerminal(t.name, run.id)
+        ? run.hc_terminal : null;
+    }
     try {
       const terms = await this.hcClient.getMachineTerminals(run.hc_machine);
       const live = terms.filter((t) => t.state === 'live');
@@ -2857,19 +2877,181 @@ export class Orchestrator {
     for (const p of asks?.pending.values() ?? []) await p.reply({ ok: false, message: why }).catch(() => {});
   }
 
-  /**
-   * D6: «Iniciar loop» from the run. The ticket must have the loop enabled (hub, D7) and gru must
-   * be there. Installs the loop commands and skills in the run, turns on BOND_LOOP for every
-   * agent (loop.env through agent-env.sh: running agents see it from their next command), and
-   * tells gru to start with loop-lead.
-   */
-  async startLoop(runId: string, opts: { plan?: unknown; instructions?: unknown; max_iterations?: unknown } = {}): Promise<Run> {
+  /** Enabling a loop prepares a private command channel. Only the person starts the rounds. */
+  private async prepareLocalLoop(runId: string): Promise<void> {
+    if (process.platform === 'win32') throw new ValidationError('El loop sin contenedor requiere un sistema con FIFO y shell POSIX.');
+    const layout = this.hostLayout(runId);
+    prepareHostRunDir(layout);
+    this.installHostBondAppCli(layout);
+    await this.ensureRunPrWatcher(runId, hostPlace(layout, runId));
+  }
+
+  private async clearLoopEnv(run: Run): Promise<void> {
+    if (run.container_name) {
+      await this.dockerClient.exec(run.container_name, LOOP_ENV_OFF_COMMAND, 'runner').catch(() => undefined);
+    } else {
+      fs.rmSync(hostLoopEnv(this.hostLayout(run.id)), { force: true });
+    }
+  }
+
+  private readonly startingLoops = new Set<string>();
+  private readonly changingPhase = new Set<string>();
+
+  private loopWorkspace(run: Run, ticket: Ticket) {
+    const layout = this.hostLayout(run.id);
+    const place = ticket.host_path ? hostPlace(layout, run.id) : this.placeOf(run, ticket);
+    if (!place) throw new ValidationError('No hay entorno de ejecución');
+    return {
+      run, ticket, place,
+      root: run.container_name ? HUB_DIR : ticket.host_path || layout.repo,
+      scratch: run.container_name ? '/home/runner/.herdr/worktrees/bond-loops' : path.join(layout.bond, 'worktrees'),
+    };
+  }
+
+  /** A closed worker or an interrupted transition needs a visible, resumable
+   * checkpoint. Never start another model session just because Bond rebooted. */
+  private async checkLoopWorker(run: Run) {
+    if (this.startingLoops.has(run.id) || this.changingPhase.has(run.id) || this.inFlightTerminations.has(run.id)) return;
+    const s = run.loop_config!.supervised!;
+    const p = s.phases[s.current];
+    const [addr, name] = p.status === 'developing' ? [p.developer, p.devName]
+      : p.status === 'reviewing' ? [p.reviewer, p.reviewName] : [];
+    const ticket = this.ticketRepo.get(run.ticket_id);
+    if (!ticket) return;
+    const d = this.phaseDriver(run, ticket);
+    if (addr && name && await d.live(addr, name)) return;
+    const latest = this.runRepo.get(run.id);
+    if (!d.active() || this.changingPhase.has(run.id) ||
+        JSON.stringify(latest?.loop_config?.supervised) !== JSON.stringify(s)) return;
+    await d.pause(p.id + ' · ' + (name ? 'Terminal no disponible · ' + name : 'Transición interrumpida') + '. Reanuda para continuar.');
+  }
+
+  private phaseDriver(run: Run, ticket: Ticket): LoopDriver {
+    const cfg = run.loop_config!;
+    const s = cfg.supervised!;
+    const workspace = this.loopWorkspace(run, ticket);
+    const active = () => {
+      const current = this.runRepo.get(run.id);
+      return current?.loop_config?.supervised?.id === s.id && current.loop_state === 'running'
+        && ['running', 'waiting'].includes(current.state) && !this.inFlightTerminations.has(run.id);
+    };
+    const save = () => {
+      const current = this.runRepo.get(run.id);
+      if (current?.loop_config?.supervised?.id !== s.id || current.loop_state === 'stopped') return;
+      this.runRepo.update(run.id, {
+        loop_config: { ...current.loop_config, supervised: s },
+        loop_iteration: s.phases.reduce((count, phase) => count + phase.round, 0),
+      });
+    };
+    const log = async (line: string) => {
+      await this.appendLoopLog(run, '\n- ' + new Date().toISOString() + ' · ' + line + '\n');
+      this.agentEvent(run, 'loop.phase', { phase: s.phases[s.current].id, status: s.phases[s.current].status, line });
+    };
+    const live = async (address: string, name: string) => {
+      const t = await this.hcClient.getTerminal(address).catch(() => null);
+      return t?.state === 'live' && t.name === name && t.labels?.['bond.loop'] === s.id && t.labels?.['bond.run'] === run.id;
+    };
+    return {
+      ...workspace, cfg, active, save, log, live,
+      close: async (address, name) => {
+        if (await live(address, name)) await this.hcClient.killTerminal(address);
+      },
+      send: (address, text) => this.hcClient.sendText(address, text),
+      start: async (name, role, cwd, prompt) => {
+        const { agent, model } = s.team[role];
+        if (!agent) throw new ValidationError('Agente no configurado');
+        const identity = agent + '/' + name;
+        const args = this.config.agentCommand?.length ? [...this.config.agentCommand] : [
+          agent, ...(run.container_name ? unattendedFlags(agent).before : []),
+          ...(model ? ['--model', model] : []), ...promptArgs(agent, [prompt]),
+        ];
+        const argv = run.container_name ? ['env', 'BOND_AGENT=' + identity, ...args]
+          : hostLoopCommand(this.hostLayout(run.id), run.id, identity, args);
+        const parent = await this.gruAddress(run);
+        if (!parent || !active()) throw new Error('Gru no está disponible');
+        const address = await this.hcClient.startTerminal(run.hc_machine ?? null, argv, cwd, name, {
+          'bond.run': run.id, 'bond.loop': s.id, 'bond.agent': agent, 'bond.role': role,
+        }, ticket.host_path ? parent : undefined);
+        await this.hcClient.assertTerminalAlive(address);
+        return address;
+      },
+      pause: async reason => {
+        if (!active()) return;
+        s.blocked = reason;
+        save();
+        this.runRepo.update(run.id, { loop_state: 'paused' });
+        this.loopWait(run.id, 'gru necesita a una persona: ' + reason);
+        this.agentEvent(run, 'loop.paused', { reason });
+      },
+      complete: async () => {
+        if (!active()) return;
+        this.runRepo.update(run.id, { loop_state: 'finished' });
+        await this.clearLoopEnv(run);
+        await this.dropLoopAsks(run.id, 'Loop terminado');
+        this.agentEvent(run, 'loop.finished', { result: 'pass', branch: s.branch, acceptance: 'pending' });
+        if (s.publish && !ticket.host_path) {
+          void this.deliverRun(run.id).catch(() => {});
+        } else {
+          this.loopWait(run.id, 'Loop supervisado terminado en ' + s.branch + ' · pendiente de aceptación.');
+        }
+        await this.tellGru(run, '[bond-app loop] Trabajo técnico terminado. Espera la revisión de la persona.');
+      },
+    };
+  }
+
+  private async progressLoop(runId: string, req?: Record<string, unknown>, resume = false) {
+    if (this.changingPhase.has(runId)) throw new ValidationError('Hay una transición de fase en curso');
+    const { run, ticket } = this.loopRun(runId);
+    if (!run.loop_config?.supervised || run.loop_state !== 'running') throw new ValidationError('No hay una fase activa');
+    const driver = this.phaseDriver(run, ticket);
+    this.changingPhase.add(runId);
+    const initial = JSON.stringify(driver.cfg.supervised);
+    try {
+      if (req) await workerReport(driver, req);
+      else await advance(driver, resume);
+    } catch (error) {
+      // Invalid or out-of-date replies never interrupt another agent's turn.
+      if (req && (!driver.active() || initial === JSON.stringify(driver.cfg.supervised))) throw error;
+      await driver.pause(redactSecrets(String((error as Error).message), this.runSecrets(ticket, runId)));
+    } finally {
+      this.changingPhase.delete(runId);
+    }
+    return this.runRepo.get(runId)!;
+  }
+
+  async acceptLoop(runId: string) {
+    const { run, ticket } = this.loopRun(runId);
+    const cfg = run.loop_config;
+    if (run.loop_state !== 'finished' || cfg?.supervised?.acceptance !== 'pending') throw new ValidationError('No hay una entrega técnica pendiente');
+    cfg.supervised.acceptance = 'accepted';
+    this.runRepo.update(runId, { loop_config: cfg });
+    this.agentEvent(run, 'loop.accepted', { branch: cfg.supervised.branch });
+    if (run.state === 'waiting' && isLoopWaitReason(run.failure_reason) && this.setState(runId, 'waiting', 'running', null)) {
+      this.ticketRepo.updateStatus(ticket.id, 'running');
+    }
+    return this.runRepo.get(runId)!;
+  }
+
+  async startLoop(runId: string, opts: LoopOptions = {}): Promise<Run> {
+    if (this.startingLoops.has(runId) || this.changingPhase.has(runId)) throw new ValidationError('El loop está cambiando de fase');
+    this.startingLoops.add(runId);
+    try {
+      return await this.beginLoop(runId, opts);
+    } finally {
+      this.startingLoops.delete(runId);
+    }
+  }
+
+  private async beginLoop(runId: string, opts: LoopOptions): Promise<Run> {
+    if (opts.mode !== undefined && opts.mode !== 'free' && opts.mode !== 'supervised') throw new ValidationError('Modo de loop no válido');
     const { run, ticket } = this.loopRun(runId);
     if (!ticket.loop?.enabled) throw new ValidationError('Este ticket no tiene el modo loop activado');
-    if (ticket.mode !== 'hub') throw new ValidationError('El modo loop solo está disponible en tickets de hub');
+    const local = Boolean(ticket.host || ticket.host_path);
+    if (!local && ticket.mode !== 'hub') throw new ValidationError('El modo loop solo está disponible en tickets de hub o sin contenedor');
     if (run.state !== 'running' && run.state !== 'waiting') throw new ValidationError(`El loop arranca con el run en marcha o en espera (este está '${run.state}')`);
+    if (run.loop_config?.supervised?.acceptance === 'pending') throw new ValidationError('Hay un resultado pendiente de aceptación');
     if (run.loop_state === 'running' || run.loop_state === 'paused' || run.loop_state === 'finishing') throw new ValidationError('El loop ya está en marcha');
-    if (!run.container_name || !run.hc_machine) throw new ValidationError('El run no tiene contenedor o sesión de hc');
+    if (!local && (!run.container_name || !run.hc_machine)) throw new ValidationError('El run no tiene contenedor o sesión de hc');
     const instructions = opts.instructions === undefined || opts.instructions === null ? '' : String(opts.instructions).trim();
     if (instructions.length > LOOP_TEXT_MAX) throw new ValidationError(`Las instrucciones pasan de ${LOOP_TEXT_MAX} caracteres`);
     let max: number | null = ticket.loop.max_iterations;
@@ -2880,28 +3062,47 @@ export class Orchestrator {
     }
     const gru = await this.gruAddress(run);
     if (!gru) throw new ValidationError('gru no está en marcha: relánzalo antes de iniciar el loop');
-    // No plan file: the plan is the ticket's story (gru writes it in docs/plans/ first).
+    // Without a plan, supervised mode treats the ticket story as a single phase.
     let plan = '';
     if (opts.plan !== undefined && opts.plan !== null && opts.plan !== '') {
       plan = String(opts.plan);
       const plans = PLAN_PATH_RE.test(plan) ? await this.listLoopPlans(run.id) : [];
-      if (!plans.includes(plan)) throw new ValidationError(`El plan '${plan.slice(0, 120)}' no está en docs/plans/ del hub`);
+      if (!plans.includes(plan)) throw new ValidationError(`El plan '${plan.slice(0, 120)}' no está en docs/plans/ o project-docs/plans/ del ticket`);
     }
-
-    await this.installBondAppCli(run.container_name);
-    await this.ensureRunPrWatcher(run.id, run.container_name);
-    const skills = await this.dockerClient.exec(run.container_name, ['sh', '-c', LOOP_SKILLS_SCRIPT, 'bond-loop-skills', HUB_DIR], 'runner', 60_000);
-    if (skills.exitCode === 4) {
-      throw new ValidationError('La imagen del run trae un bond sin las skills del loop (loop-lead, loop-member): reconstruye la imagen con un bond que las incluya');
-    }
-    if (skills.exitCode !== 0) throw new Error(`No se pudieron instalar las skills del loop: ${skills.stderr.trim() || skills.stdout.trim()}`);
-    const env = await this.dockerClient.injectStdin(run.container_name, LOOP_ENV_ON_COMMAND, loopEnv(run.id), 'runner');
-    if (env.exitCode !== 0) throw new Error(`No se pudo activar el entorno del loop: ${env.stderr.trim()}`);
-    // The person's set-up at the top of the loop log: gru rereads it every round (it survives
-    // a compaction or a relaunch, unlike the first message).
-    await this.appendLoopLog(run, loopLogStart(new Date().toISOString(), plan, max, instructions));
 
     const loopConfig: LoopConfig = { plan, instructions, max_iterations: max, messages: [] };
+    if (opts.mode !== 'free') {
+      try {
+        loopConfig.supervised = await supervisedPlan(this.loopWorkspace(run, ticket), plan, opts, this.settingsRepo.getLoopTeam());
+        max = loopConfig.max_iterations = null;
+      } catch (error) {
+        throw new ValidationError((error as Error).message);
+      }
+    }
+    if (local) {
+      await this.prepareLocalLoop(run.id);
+    } else if (run.container_name) {
+      await this.installBondAppCli(run.container_name);
+      await this.ensureRunPrWatcher(run.id, run.container_name);
+      if (loopConfig.supervised) {
+        const team = loopConfig.supervised.team;
+        await this.injectCredentials(run.container_name, [...new Set([team.developer.agent!, team.reviewer.agent!])]);
+      } else {
+        const skills = await this.dockerClient.exec(run.container_name, ['sh', '-c', LOOP_SKILLS_SCRIPT, 'bond-loop-skills', HUB_DIR], 'runner', 60_000);
+        if (skills.exitCode === 4) {
+          throw new ValidationError('La imagen del run trae un bond sin las skills del loop (loop-lead, loop-member): reconstruye la imagen con un bond que las incluya');
+        }
+        if (skills.exitCode !== 0) throw new Error(`No se pudieron instalar las skills del loop: ${skills.stderr.trim() || skills.stdout.trim()}`);
+      }
+    }
+    await this.appendLoopLog(run, loopLogStart(new Date().toISOString(), plan, max, instructions, loopConfig.supervised?.team.max_reviews));
+    if (local) {
+      writeHostFile(hostLoopEnv(this.hostLayout(run.id)), loopEnv(run.id));
+    } else if (run.container_name) {
+      const env = await this.dockerClient.injectStdin(run.container_name, LOOP_ENV_ON_COMMAND, loopEnv(run.id), 'runner');
+      if (env.exitCode !== 0) throw new Error(`No se pudo activar el entorno del loop: ${env.stderr.trim()}`);
+    }
+
     this.runRepo.update(run.id, { loop_state: 'running', loop_iteration: 0, loop_stalls: 0, loop_config: loopConfig });
     this.loopAsks.set(run.id, { next: 1, pending: new Map() });
     // A run left waiting by the previous loop (a stall, a negative evaluation) goes on.
@@ -2909,14 +3110,27 @@ export class Orchestrator {
     if (fresh.state === 'waiting' && isLoopWaitReason(fresh.failure_reason) && this.setState(run.id, 'waiting', 'running', null)) {
       this.ticketRepo.updateStatus(fresh.ticket_id, 'running');
     }
-    await this.hcClient.sendText(gru, loopStartMessage(run.id, max, plan, instructions));
-    this.agentEvent(run, 'loop.started', { max_iterations: max, plan, instructions: Boolean(instructions) });
+    try {
+      const scope = ticket.host_path ? 'folder' : ticket.host ? 'clone' : 'hub';
+      const context = plan ? 'Lee ' + plan : [ticket.title, ticket.story, ticket.description, ticket.prompt].filter(Boolean).join(' ').replace(/\s+/g, ' ');
+      await this.hcClient.sendText(gru, loopConfig.supervised
+        ? `[bond-app loop] Loop supervisado. Coordina y responde con bond-app answer. Bond lanza desarrollo y revisión, verifica e integra en ${ticket.target_branch}. No programes, no abras agentes, no publiques ni avances el loop. Ante un bloqueo usa bond-app loop needs-human. Lee las instrucciones y los informes en ${loopLogPath(run.id)}. ${context}`
+        : loopStartMessage(run.id, max, plan, instructions, scope) + (plan ? '' : ' ' + context));
+    } catch (error) {
+      await this.clearLoopEnv(run);
+      this.loopAsks.delete(run.id);
+      this.runRepo.update(run.id, { loop_state: 'stopped' });
+      throw error;
+    }
+    this.agentEvent(run, 'loop.started', { mode: opts.mode ?? 'supervised', max_iterations: max, plan, instructions: Boolean(instructions) });
+    if (loopConfig.supervised) return this.progressLoop(runId);
     return this.runRepo.get(run.id)!;
   }
 
-  /** The plans gru can carry out (docs/plans/*.md of the hub), newest first. */
+  /** The workspace plans gru can carry out, newest first. */
   async listLoopPlans(runId: string): Promise<string[]> {
-    const { run } = this.loopRun(runId);
+    const { run, ticket } = this.loopRun(runId);
+    if (ticket.host_path || ticket.host) return hostLoopPlans(ticket.host_path || this.hostLayout(runId).repo);
     if (!run.container_name) return [];
     const res = await this.dockerClient.exec(run.container_name, ['sh', '-c', LOOP_PLANS_SCRIPT, 'bond-loop-plans', HUB_DIR], 'runner', 30_000);
     return res.exitCode === 0 ? sortPlans(res.stdout) : [];
@@ -2938,16 +3152,21 @@ export class Orchestrator {
     if (!gru) throw new ValidationError('gru no está en marcha: relánzalo antes de mandarle instrucciones');
     const at = new Date().toISOString();
     await this.appendLoopLog(run, loopLogMessage(at, text));
-    const cfg: LoopConfig = run.loop_config ?? { plan: '', instructions: '', max_iterations: null, messages: [] };
+    const cfg: LoopConfig = this.runRepo.get(run.id)?.loop_config ?? { plan: '', instructions: '', max_iterations: null, messages: [] };
     this.runRepo.update(run.id, { loop_config: { ...cfg, messages: [...(cfg.messages ?? []), { at, text }].slice(-50) } });
     await this.hcClient.sendText(gru, loopMessageText(run.id, text));
+    if (cfg.supervised) await this.notifyLoopWorker(runId, loopMessageText(run.id, text));
     this.agentEvent(run, 'loop.message', { text });
     return this.runRepo.get(run.id)!;
   }
 
-  /** Append to the loop log in the hub (as runner). */
+  /** Append to the log in the workspace with the run's permissions. */
   private async appendLoopLog(run: Run, block: string): Promise<void> {
-    const res = await this.dockerClient.injectStdin(run.container_name!, ['sh', '-c', LOOP_LOG_APPEND_SCRIPT, 'bond-loop-log', HUB_DIR, loopLogPath(run.id), run.id], block, 'runner');
+    if (!run.container_name) {
+      const root = this.ticketRepo.get(run.ticket_id)?.host_path || this.hostLayout(run.id).repo;
+      return appendHostLoopLog(root, run.id, block);
+    }
+    const res = await this.dockerClient.injectStdin(run.container_name, ['sh', '-c', LOOP_LOG_APPEND_SCRIPT, 'bond-loop-log', HUB_DIR, loopLogPath(run.id), run.id], block, 'runner');
     if (res.exitCode !== 0) throw new Error(`No se pudo escribir el registro del loop: ${res.stderr.trim()}`);
   }
 
@@ -2957,24 +3176,44 @@ export class Orchestrator {
     return ticket.loop?.max_iterations ?? null;
   }
 
+  private async notifyLoopWorker(runId: string, text: string) {
+    const { run, ticket } = this.loopRun(runId);
+    const s = run.loop_config?.supervised;
+    if (!s) return;
+    const p = s.phases[s.current];
+    if (p.status !== 'developing' && p.status !== 'reviewing') return;
+    const [address, name] = p.status === 'developing' ? [p.developer, p.devName] : [p.reviewer, p.reviewName];
+    const driver = this.phaseDriver(run, ticket);
+    if (address && name && await driver.live(address, name)) await driver.send(address, text).catch(() => {});
+  }
+
   async pauseLoop(runId: string): Promise<Run> {
     const { run } = this.loopRun(runId);
     if (run.loop_state !== 'running' && run.loop_state !== 'finishing') throw new ValidationError('No hay un loop en marcha que pausar');
     this.runRepo.update(run.id, { loop_state: 'paused' });
     await this.tellGru(run, '[bond-app loop] Pausa: termina el paso en curso, no repartas más trabajo y espera.');
+    await this.notifyLoopWorker(runId, '[bond-app loop] En pausa. Conserva el trabajo actual y espera a la persona.');
     this.agentEvent(run, 'loop.paused', { by: 'person' });
     return this.runRepo.get(run.id)!;
   }
 
   async resumeLoop(runId: string): Promise<Run> {
-    const { run } = this.loopRun(runId);
+    const { run, ticket } = this.loopRun(runId);
     if (run.loop_state !== 'paused') throw new ValidationError('El loop no está en pausa');
-    this.runRepo.update(run.id, { loop_state: 'running' });
+    if (this.changingPhase.has(runId)) throw new ValidationError('Hay una transición de fase en curso');
+    if (run.loop_config?.supervised) {
+      delete run.loop_config.supervised.blocked;
+      this.runRepo.update(run.id, { loop_config: run.loop_config });
+    }
+    const max = this.loopMax(run, ticket);
+    const finishing = max !== null && (run.loop_iteration ?? 0) >= max;
+    this.runRepo.update(run.id, { loop_state: finishing ? 'finishing' : 'running' });
     if (!this.loopAsks.has(run.id)) this.loopAsks.set(run.id, { next: 1, pending: new Map() });
     await this.tellGru(run, '[bond-app loop] La persona ha reanudado el loop: sigue donde lo dejaste.');
     this.agentEvent(run, 'loop.resumed', {});
     const fresh = this.runRepo.get(run.id)!;
     if (fresh.state === 'waiting' && this.setState(run.id, 'waiting', 'running', null)) this.ticketRepo.updateStatus(fresh.ticket_id, 'running');
+    if (run.loop_config?.supervised) return this.progressLoop(runId, undefined, true);
     return this.runRepo.get(run.id)!;
   }
 
@@ -2983,9 +3222,10 @@ export class Orchestrator {
     const { run } = this.loopRun(runId);
     if (!run.loop_state || run.loop_state === 'finished' || run.loop_state === 'stopped') throw new ValidationError('No hay un loop que parar');
     this.runRepo.update(run.id, { loop_state: 'stopped' });
-    if (run.container_name) await this.dockerClient.exec(run.container_name, LOOP_ENV_OFF_COMMAND, 'runner').catch(() => undefined);
+    await this.clearLoopEnv(run);
     await this.dropLoopAsks(run.id, 'El loop se ha parado: sigue sin gru y cuéntalo en tu informe.');
     await this.tellGru(run, `[bond-app loop] El loop se ha parado (${reason}): no repartas más trabajo, deja el registro del loop al día y espera a la persona.`);
+    await this.notifyLoopWorker(runId, '[bond-app loop] Detenido. Conserva el trabajo actual y no continúes.');
     this.agentEvent(run, 'loop.stopped', { reason });
     // The person ended the loop: a wait the loop had put the run in is over (a stall sets its own after this).
     const fresh = this.runRepo.get(run.id)!;
@@ -3018,11 +3258,33 @@ export class Orchestrator {
     const text = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, LOOP_TEXT_MAX) : '');
     const max = this.loopMax(run, ticket);
     // The leader's commands: from gru (BOND_AGENT <kind>/gru), or with no identity at all.
-    const isLead = !agent || agent.endsWith('/gru');
+    const isLead = (!agent && !ticket.host_path && !ticket.host) || agent.endsWith('/gru');
     const lead = () => (isLead ? null : { ok: false, message: 'Solo gru, el líder del loop, puede usar este comando.' });
 
+    const supervised = run.loop_config?.supervised;
+    if (supervised && (req.cmd === 'loop-next' || req.cmd === 'loop-finish')) {
+      return { ok: false, message: 'En modo supervisado Bond valida cada revisión y termina el plan.' };
+    }
+    if (req.cmd === 'loop-work') {
+      if (!supervised || state !== 'running') return { ok: false, message: 'No hay una fase activa.' };
+      // A quick worker can answer during hc's startup health check. Let the
+      // transition save its terminal identity before validating the report.
+      for (let i = 0; i < 50 && this.changingPhase.has(runId); i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      try {
+        await this.progressLoop(runId, { ...req, report: redactSecrets(text(req.report), this.runSecrets(ticket, runId)) });
+        return { ok: true, message: 'Informe registrado. Espera instrucciones.' };
+      } catch (error) {
+        return { ok: false, message: (error as Error).message };
+      }
+    }
     switch (req.cmd) {
       case 'loop-status':
+        if (supervised) {
+          const phase = supervised.phases[supervised.current];
+          return { ok: true, message: `loop: ${state} · ${phase.id} · ${phase.status} · revisión ${phase.round}/${supervised.team.max_reviews}` };
+        }
         return { ok: true, message: `loop: ${state ?? 'sin iniciar'} · iteración ${run.loop_iteration ?? 0}${max === null ? ' (sin límite)' : ` de ${max}`}` };
       case 'ask': {
         if (!active) return { ok: false, message: 'No hay un loop en marcha: no hay líder al que preguntar.' };
@@ -3056,6 +3318,9 @@ export class Orchestrator {
         const denied = lead();
         if (denied) return denied;
         if (!active) return { ok: false, message: `El loop no está en marcha (${state ?? 'sin iniciar'}).` };
+        if (state === 'finishing' || (max !== null && (run.loop_iteration ?? 0) >= max)) {
+          return { ok: false, message: 'Límite de iteraciones alcanzado. Termina con bond-app loop finish.' };
+        }
         const stallLimit = this.settingsRepo.getLoopDefaults().stall_iterations;
         const round = nextRound({ iteration: run.loop_iteration ?? 0, stalls: run.loop_stalls ?? 0 }, req.progress === true, max, stallLimit);
         this.runRepo.update(run.id, { loop_iteration: round.iteration, loop_stalls: round.stalls });
@@ -3079,6 +3344,7 @@ export class Orchestrator {
         const why = text(req.why) || 'sin motivo';
         this.runRepo.update(run.id, { loop_state: 'paused' });
         this.loopWait(run.id, `gru necesita a una persona: ${why}`);
+        await this.notifyLoopWorker(runId, '[bond-app loop] En pausa. Espera la respuesta de la persona.');
         this.agentEvent(run, 'loop.needs_human', { why });
         return { ok: true, message: 'Avisada la persona: espera su respuesta (el loop queda en pausa).' };
       }
@@ -3089,10 +3355,14 @@ export class Orchestrator {
         const result = req.result === 'pass' ? 'pass' : 'fail';
         const report = text(req.report);
         this.runRepo.update(run.id, { loop_state: 'finished' });
-        if (run.container_name) await this.dockerClient.exec(run.container_name, LOOP_ENV_OFF_COMMAND, 'runner').catch(() => undefined);
+        await this.clearLoopEnv(run);
         await this.dropLoopAsks(run.id, 'El loop ha terminado.');
         this.agentEvent(run, 'loop.finished', { result, report, iteration: run.loop_iteration ?? 0 });
         if (result === 'pass') {
+          if (ticket.host_path) {
+            this.loopWait(run.id, `Loop terminado en la carpeta local: revisa ${report || loopLogPath(run.id)} y entrega los cambios desde allí.`);
+            return { ok: true, message: 'Evaluación positiva. La entrega de la carpeta local queda en manos de la persona.' };
+          }
           // D5: a positive evaluation delivers as usual (verification, push, PR).
           void this.deliverRun(run.id).catch(() => {});
           return { ok: true, message: 'Evaluación positiva: bond-app entrega el run (verificación, push y PR).' };
@@ -3146,6 +3416,9 @@ export class Orchestrator {
     if (existing) return existing;
     const run = this.runRepo.get(runId);
     if (!run) throw new NotFoundError(`Run '${runId}' not found`);
+    if (run.loop_config?.supervised && (run.loop_state === 'running' || run.loop_state === 'paused')) {
+      throw new ValidationError('Termina el loop supervisado antes de entregar');
+    }
     if (this.ticketRepo.get(run.ticket_id)?.host_path) {
       throw new ValidationError('Deliver changes from the Dockerless ticket workspace');
     }
@@ -3774,7 +4047,8 @@ export class Orchestrator {
             /* already registered */
           }
         }
-        const address = await this.hcClient.startTerminal(t.machine, inner, t.cwd, name, labels);
+        const command = this.localAgentCommand(runId, { ...t.ticket, agent: toKind }, inner);
+        const address = await this.hcClient.startTerminal(t.machine, command, t.cwd, name, labels);
         this.stuckByRun.delete(runId);
         if (t.run.resume_at) this.runRepo.update(runId, { resume_at: null, resume_agent: null });
         this.runRepo.update(runId, { hc_terminal: address, agent_override: toKind, model_override: runModel });
@@ -5740,6 +6014,7 @@ export class Orchestrator {
       throw new NotFoundError(`Ticket '${ticketId}' not found`);
     }
 
+    this.checkPrerequisites(ticketId);
     // M10: Refuse second active run per ticket
     const activeRuns = this.runRepo.listActive();
     const existingActive = activeRuns.find((r) => r.ticket_id === ticketId);
@@ -5895,6 +6170,9 @@ export class Orchestrator {
 
       let result: Record<string, unknown>;
       try {
+        if (this.runRepo.get(runId)?.loop_config?.supervised) {
+          throw new ValidationError('La publicación de un loop supervisado corresponde a Bond o a la persona.');
+        }
         const delivered = await this.deliverRun(runId);
         const isSuccess = delivered.state === 'finished' && Boolean(delivered.pr_url);
         result = {
@@ -5959,6 +6237,11 @@ export class Orchestrator {
     return { token };
   }
 
+  private checkPrerequisites(ticketId: string): void {
+    const pending = this.ticketRepo.pendingDependencies(ticketId);
+    if (pending.length) throw new ValidationError('Pending prerequisites: ' + pending.join(', '));
+  }
+
   private async internalStartRun(runId: string, options: TestStartRunOptions = {}): Promise<Run> {
     const run = this.runRepo.get(runId);
     if (!run) {
@@ -5969,6 +6252,7 @@ export class Orchestrator {
       throw new NotFoundError(`Ticket '${run.ticket_id}' not found`);
     }
 
+    this.checkPrerequisites(ticket.id);
     if (ticket.host_path) return this.startHostRun(run, ticket);
 
     // L1: Validate input BEFORE creating any resources (network, container, hc machine).
@@ -6617,7 +6901,8 @@ export class Orchestrator {
     }
     assertQueued();
 
-    const hcTerminal = await this.hcClient.startTerminal(hcMachine, await this.resolveAgentCommand(place, ticket), layout.repo);
+    const argv = await this.resolveAgentCommand(place, ticket);
+    const hcTerminal = await this.hcClient.startTerminal(hcMachine, this.localAgentCommand(run.id, ticket, argv), layout.repo);
     this.runRepo.update(run.id, { hc_terminal: hcTerminal });
     await this.hcClient.assertTerminalAlive(hcTerminal);
     assertQueued();
@@ -6680,7 +6965,8 @@ export class Orchestrator {
         || !this.isHostMainTerminal(leader.name, runId)) {
       throw new ValidationError('Gru is no longer active for this run');
     }
-    const terminal = await this.hcClient.startTerminal(null, argv, target.cwd, name, {
+    const command = this.localAgentCommand(runId, { ...target.ticket, agent }, argv, name);
+    const terminal = await this.hcClient.startTerminal(null, command, target.cwd, name, {
       'bond.run': runId, 'bond.agent': agent,
     }, parent);
     try {
@@ -6715,9 +7001,15 @@ export class Orchestrator {
     }
   }
 
+  private localAgentCommand(runId: string, ticket: Ticket, argv: string[], name = 'gru'): string[] {
+    return ticket.loop?.enabled
+      ? hostLoopCommand(this.hostLayout(runId), runId, `${ticket.agent}/${name}`, argv)
+      : argv;
+  }
+
   private startHostTerminal(run: Run, ticket: Ticket, prompt?: string): Promise<string> {
     return this.hcClient.startTerminal(
-      null, this.agentCommandFor(ticket, prompt), ticket.host_path!,
+      null, this.localAgentCommand(run.id, ticket, this.agentCommandFor(ticket, prompt)), ticket.host_path!,
       this.hostTerminalName(), { 'bond.run': run.id }
     );
   }
@@ -6730,6 +7022,7 @@ export class Orchestrator {
     this.startingRuns.add(run.id);
     try {
       await this.transitionRun(run.id, 'queued');
+      if (ticket.loop?.enabled) await this.prepareLocalLoop(run.id);
       const terminal = await this.startHostTerminal(run, ticket);
       if (this.cancellationRequested.has(run.id) || this.inFlightTerminations.has(run.id) ||
           this.runRepo.get(run.id)?.state !== 'queued') {
@@ -6754,6 +7047,7 @@ export class Orchestrator {
   /** Initial prompt text for a ticket, adding PR/branch context when `source_pr_url` is set. */
   private initialPromptFor(ticket: Ticket, promptOverride?: string): string {
     if (promptOverride !== undefined) return promptOverride.trim();
+    if (ticket.loop?.enabled) return 'Eres Gru. Espera a que la persona inicie el loop. No empieces a desarrollar ni abras agentes.';
     const parts: string[] = [];
     if (ticket.source_pr_url) {
       const ref = parseSourceUrl(ticket.source_pr_url);
@@ -6792,7 +7086,7 @@ export class Orchestrator {
     if (ticket.agent === 'pi' && model) {
       return prompt ? ['pi', '--model', model, prompt] : ['pi', '--model', model];
     }
-    return [ticket.agent, ...promptArgs(ticket.agent, prompt ? [prompt] : [])];
+    return [ticket.agent, ...(ticket.loop?.enabled && ticket.model ? ['--model', ticket.model] : []), ...promptArgs(ticket.agent, prompt ? [prompt] : [])];
   }
 
   /**
@@ -6848,7 +7142,7 @@ export class Orchestrator {
       // Unattended in the run's container (LOOP P0: one table for every launch, agent-flags.ts).
       // agy and copilot take the first message after `-i`, and only with one: a bare `-i`
       // makes agy print its usage and exit 2.
-      return [ticket.agent, ...unattendedFlags(ticket.agent).before, ...promptArgs(ticket.agent, promptArgv)];
+      return [ticket.agent, ...unattendedFlags(ticket.agent).before, ...(ticket.loop?.enabled && ticket.model ? ['--model', ticket.model] : []), ...promptArgs(ticket.agent, promptArgv)];
     }
     const defaultModel = ticket.agent === 'pi' && !ticket.host && !ticket.host_path ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
@@ -7041,7 +7335,7 @@ export class Orchestrator {
     const defaultModel = ticket.agent === 'pi' && !ticket.host && !ticket.host_path ? this.settingsRepo?.getSetupSelection?.()?.default_model : null;
     const model = ticket.agent === 'pi' ? (ticket.model || defaultModel) : null;
     if (ticket.agent === 'pi' && model) argv.push('--model', model);
-    argv.push(...unattendedFlags(ticket.agent).before, ...promptArgs(ticket.agent, promptArgv));
+    argv.push(...unattendedFlags(ticket.agent).before, ...(ticket.agent !== 'pi' && ticket.loop?.enabled && ticket.model ? ['--model', ticket.model] : []), ...promptArgs(ticket.agent, promptArgv));
     return argv;
   }
 
@@ -7082,6 +7376,7 @@ export class Orchestrator {
    * periodic sweep retries it.
    */
   async teardownRunResources(runId: string, containerName?: string | null): Promise<void> {
+    this.loopAsks.delete(runId);
     const w = this.runPrWatchers.get(runId);
     if (w) {
       try { w.stop(); } catch {}
@@ -7097,6 +7392,11 @@ export class Orchestrator {
     }
     // Dockerless in an existing folder (host_path): only the agent's terminal goes; the folder stays.
     if (runRow && runTicket?.host_path) {
+      // Remove only Bond's private channel, never the existing checkout.
+      if (runTicket.loop?.enabled) {
+        await this.clearLoopEnv(runRow);
+        fs.rmSync(this.hostLayout(runId).chan, { recursive: true, force: true });
+      }
       // Remove named delegates first, while hc still knows their parent.
       const terminals = await this.ownedHostTerminals(runRow);
       terminals.sort((a, b) => Number(a.address === runRow.hc_terminal) - Number(b.address === runRow.hc_terminal));
@@ -7217,6 +7517,9 @@ export class Orchestrator {
       throw new NotFoundError(`Ticket '${ticketId}' not found`);
     }
 
+    if (this.ticketRepo.blocksDeletion(ticketId)) {
+      throw new ConflictError('Remove pending dependencies before deleting this ticket');
+    }
     const runs = this.runRepo.list({ ticketId });
     const isFinished = ticket.status === 'finished' || ticket.status === 'pr_ready' || runs.some((r) => r.state === 'finished' || r.state === 'pr_ready');
 

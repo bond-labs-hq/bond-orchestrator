@@ -12,7 +12,7 @@
  *
  * Decisions: D1 (bond-app holds the clock), D2 (an iteration is one review round of gru), D3
  * (questions through bond-app ask), D5 (pass delivers, fail waits), D6 (start from the run),
- * D7 (hub only); the environment variables instead of an AGENTS.md block (bond#91).
+ * Dockerless loops also run in a local checkout, with manual delivery for an existing folder; the environment variables instead of an AGENTS.md block (bond#91).
  */
 
 export type LoopState = 'running' | 'paused' | 'finishing' | 'finished' | 'stopped';
@@ -103,7 +103,7 @@ export function nextRound(cur: { iteration: number; stalls: number }, progress: 
 }
 
 /** A plan gru can carry out: a Markdown file right under the hub's docs/plans/. */
-export const PLAN_PATH_RE = /^docs\/plans\/[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.md$/;
+export const PLAN_PATH_RE = /^(?:project-)?docs\/plans\/[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.md$/;
 
 /** The person's free text in one line (it is typed into gru's terminal). */
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -112,11 +112,13 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 export const LOOP_INLINE_MAX = 1200;
 
 /** The first message to gru when the loop starts (one line: it is typed into its terminal). */
-export function loopStartMessage(runId: string, max: number | null, plan = '', instructions = ''): string {
+export function loopStartMessage(runId: string, max: number | null, plan = '', instructions = '', scope: 'hub' | 'folder' | 'clone' = 'hub'): string {
   const limit = max === null ? 'sin límite de iteraciones' : `máximo ${max} iteraciones`;
   const log = loopLogPath(runId);
   const what = plan ? `el plan ${plan}` : 'el plan de la historia del ticket (si no está en docs/plans/, escríbelo ahí primero con plan-create)';
-  const base = `[bond-app loop] Arranca el modo loop (${limit}). Usa la skill loop-lead: ejecuta ${what} con el equipo, una vuelta de revisión por iteración; registro del loop en ${log}; cierra cada vuelta con bond-app loop next --progress yes|no "<resumen>" y termina con bond-app loop finish.`;
+  const base = scope !== 'hub'
+    ? `[bond-app loop] Arranca el loop local (${limit}). Eres gru. Lee la guía loop-lead en "$BOND_APP_RUN_DIR/../loop-lead.md" y ejecuta ${plan ? 'el plan ' + plan : 'la historia del ticket'}. Registro: ${log}. ${scope === 'folder' ? 'Carpeta compartida: entrega manual, sin push ni PR.' : 'Bond entrega el clon tras la evaluación positiva.'}`
+    : `[bond-app loop] Arranca el modo loop (${limit}). Usa la skill loop-lead: ejecuta ${what} con el equipo, una vuelta de revisión por iteración; registro del loop en ${log}; cierra cada vuelta con bond-app loop next --progress yes|no "<resumen>" y termina con bond-app loop finish.`;
   const text = oneLine(instructions);
   if (!text) return base;
   const inline = text.length > LOOP_INLINE_MAX ? `${text.slice(0, LOOP_INLINE_MAX)}… (sigue en el registro)` : text;
@@ -129,13 +131,14 @@ export function loopMessageText(runId: string, text: string): string {
 }
 
 /** The block bond-app writes at the top of the loop log when the loop starts. */
-export function loopLogStart(at: string, plan: string, max: number | null, instructions: string): string {
+export function loopLogStart(at: string, plan: string, max: number | null, instructions: string, reviews?: number): string {
   const text = instructions.trim();
   return [
     `## Inicio del loop (${at})`,
     '',
     plan ? `- Plan: \`${plan}\`` : '- Plan: el de la historia del ticket (sin fichero en docs/plans/ al empezar)',
-    `- Iteraciones: ${max === null ? 'sin límite' : `máximo ${max}`}`,
+    reviews ? `- Loop supervisado · máximo de revisiones por fase · ${reviews}`
+      : `- Iteraciones: ${max === null ? 'sin límite' : `máximo ${max}`}`,
     '',
     '### Instrucciones de la persona',
     '',
@@ -162,7 +165,7 @@ export const LOOP_LOG_APPEND_SCRIPT = [
 ].join('\n');
 
 /** As runner, in the hub ($1): the plans gru can carry out, one path per line. */
-export const LOOP_PLANS_SCRIPT = 'cd "$1" && for f in docs/plans/*.md; do [ -f "$f" ] && printf \'%s\\n\' "$f"; done; true';
+export const LOOP_PLANS_SCRIPT = 'cd "$1" && for f in docs/plans/*.md project-docs/plans/*.md; do [ ! -L "${f%%/*}" ] && [ ! -L "${f%/*}" ] && [ ! -L "$f" ] && [ -f "$f" ] && printf \'%s\\n\' "$f"; done; true';
 
 /** The plans, newest first (their names start with the date). */
 export function sortPlans(lines: string): string[] {
@@ -191,7 +194,7 @@ const crypto = require('crypto');
 const MAX = ${LOOP_TEXT_MAX};
 const [cmd, ...args] = process.argv.slice(2);
 const die = (m, code = 1) => { process.stderr.write('bond-app: ' + m + '\n'); process.exit(code); };
-const usage = 'uso: bond-app ask "<pregunta>" | bond-app answer <n> "<respuesta>" | bond-app loop next --progress yes|no "<resumen>" | bond-app loop needs-human "<motivo>" | bond-app loop finish --result pass|fail --report <ruta> | bond-app loop status';
+const usage = 'uso: bond-app ask "<pregunta>" | bond-app answer <n> "<respuesta>" | bond-app loop submit <sha> "<pruebas>" | bond-app loop review approve|changes <sha> "<informe>" | bond-app loop next --progress yes|no "<resumen>" | bond-app loop needs-human "<motivo>" | bond-app loop finish --result pass|fail --report <ruta> | bond-app loop status';
 const text = (s) => { const t = String(s || '').trim(); if (!t) die(usage); return t.slice(0, MAX); };
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const rest = () => args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--'))).slice(1).join(' ');
@@ -203,7 +206,11 @@ else if (cmd === 'answer') {
   req = { cmd: 'answer', n, text: text(args.slice(1).join(' ')) };
 } else if (cmd === 'loop') {
   const sub = args[0];
-  if (sub === 'next') {
+  if (sub === 'submit' || sub === 'review') {
+    const verdict = sub === 'review' ? args[1] : 'submit';
+    const offset = sub === 'review' ? 2 : 1;
+    req = { cmd: 'loop-work', verdict, sha: args[offset], report: text(args.slice(offset + 1).join(' ')), terminal: process.env.HC_TERMINAL_ID };
+  } else if (sub === 'next') {
     const p = opt('--progress');
     if (p !== 'yes' && p !== 'no') die(usage);
     req = { cmd: 'loop-next', progress: p === 'yes', summary: text(rest()) };
@@ -225,7 +232,7 @@ if (!fs.existsSync(fifo)) die('canal de bond-app no disponible (' + fifo + ')');
 const id = Date.now() + '-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
 const res = dir + '/pr-' + id + '.json';
 fs.writeFileSync(fifo, token + ' ' + id + ' ' + Buffer.from(JSON.stringify(req)).toString('base64') + '\n');
-const limit = Date.now() + (cmd === 'ask' ? Number(process.env.BOND_APP_ASK_TIMEOUT_S || 3600) : 120) * 1000;
+const limit = Date.now() + (cmd === 'ask' ? Number(process.env.BOND_APP_ASK_TIMEOUT_S || 3600) : req.cmd === 'loop-work' ? 3600 : 120) * 1000;
 const tick = () => {
   if (fs.existsSync(res)) {
     let out = {};

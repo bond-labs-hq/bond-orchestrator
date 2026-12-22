@@ -57,7 +57,7 @@ describe('localize', () => {
     assert.strictEqual(localize('es', 'Image ready'), 'Imagen lista');
     assert.strictEqual(localize('es', "Run 'abc' not found"), "No existe el run 'abc'");
     assert.strictEqual(localize('en', "No existe el run 'abc'"), "Run 'abc' not found");
-    assert.strictEqual(localize('en', 'El modo loop solo está disponible en tickets de hub'), 'Loop mode is only available on hub tickets');
+    assert.strictEqual(localize('en', 'El modo loop solo está disponible en tickets de hub o sin contenedor'), 'Loop mode is only available on hub tickets or Dockerless tickets');
     assert.strictEqual(localize('es', "Invalid agent 'x'. Supported agents are: pi, claude"), "Agente no válido 'x'. Los agentes admitidos son: pi, claude");
   });
 

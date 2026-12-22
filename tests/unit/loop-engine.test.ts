@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { BOND_APP_LOOP_CLI, LOOP_SKILLS_SCRIPT, askMessage, loopEnv, loopStartMessage, nextRound } from '../../src/core/loop.ts';
+import { appendHostLoopLog, hostLoopPlans } from '../../src/core/host-loop.ts';
 import { initDatabase } from '../../src/db/database.ts';
 import { TicketRepository } from '../../src/db/ticket-repo.ts';
 import { RunRepository } from '../../src/db/run-repo.ts';
@@ -29,6 +30,23 @@ const tmp = (prefix: string) => {
 };
 
 describe('loop rounds and environment', () => {
+  it('never follows workspace links when listing plans or appending loop logs', { skip: process.platform === 'win32' }, () => {
+    const root = tmp('loop-checkout-');
+    const outside = tmp('loop-outside-');
+    const file = path.join(outside, 'secret.md');
+    fs.writeFileSync(file, 'original');
+    fs.mkdirSync(path.join(root, 'docs'));
+    fs.symlinkSync(outside, path.join(root, 'docs', 'plans'));
+    fs.symlinkSync(outside, path.join(root, 'docs', 'loops'));
+    assert.deepEqual(hostLoopPlans(root), []);
+    assert.throws(() => appendHostLoopLog(root, 'secret', 'new'));
+    fs.unlinkSync(path.join(root, 'docs', 'loops'));
+    fs.mkdirSync(path.join(root, 'docs', 'loops'));
+    fs.symlinkSync(file, path.join(root, 'docs', 'loops', 'secret.md'));
+    assert.throws(() => appendHostLoopLog(root, 'secret', 'new'));
+    assert.equal(fs.readFileSync(file, 'utf8'), 'original');
+  });
+
   it('counts rounds and stalls; stall before maximum; null = no limit', () => {
     assert.deepStrictEqual(nextRound({ iteration: 0, stalls: 0 }, true, 3, 3), { iteration: 1, stalls: 0, action: 'continue' });
     assert.deepStrictEqual(nextRound({ iteration: 2, stalls: 0 }, true, 3, 3), { iteration: 3, stalls: 0, action: 'finish' });
@@ -184,7 +202,7 @@ const events = (o: Orchestrator, runId: string) =>
 describe('the loop engine (LOOP P3)', () => {
   it('«Iniciar loop»: installs the commands and skills, turns BOND_LOOP on, tells gru', async () => {
     const { o, docker, hc, runId, gru } = await setup();
-    const run = await o.startLoop(runId);
+    const run = await o.startLoop(runId, { mode: 'free' });
     assert.strictEqual(run.loop_state, 'running');
     assert.strictEqual(run.loop_iteration, 0);
     assert.ok(docker.stdinCalls.some((c) => c.command.join(' ').includes('/usr/local/lib/bond-app-loop.js') && c.user === 'root'));
@@ -194,17 +212,17 @@ describe('the loop engine (LOOP P3)', () => {
     assert.match(env.command[2], /agent-env\.sh/);
     assert.match(hc.sent.at(-1)!.text, /^\[bond-app loop\] Arranca el modo loop \(máximo 3 iteraciones\)/);
     assert.strictEqual(hc.sent.at(-1)!.address, gru);
-    await assert.rejects(() => o.startLoop(runId), /ya está en marcha/);
+    await assert.rejects(() => o.startLoop(runId, { mode: 'free' }), /ya está en marcha/);
   });
 
   it('«Iniciar loop» with the person’s plan, instructions and iterations: in the log, in gru’s message and on the run', async () => {
     const { o, docker, hc, runId } = await setup();
     assert.deepStrictEqual(await o.listLoopPlans(runId), ['docs/plans/2026-11-25-caso.md', 'docs/plans/2026-11-20-viejo.md'], 'newest first, only .md');
-    await assert.rejects(() => o.startLoop(runId, { plan: 'docs/plans/otro.md' }), /no está en docs\/plans/);
-    await assert.rejects(() => o.startLoop(runId, { plan: '../../etc/passwd' }), /no está en docs\/plans/);
-    await assert.rejects(() => o.startLoop(runId, { max_iterations: 0 }), /de 1 a 1000/);
-    await assert.rejects(() => o.startLoop(runId, { instructions: 'x'.repeat(2001) }), /pasan de 2000/);
-    const run = await o.startLoop(runId, { plan: 'docs/plans/2026-11-20-viejo.md', instructions: 'Solo P0 y P1.\nNo grabes el caso BDD.', max_iterations: null });
+    await assert.rejects(() => o.startLoop(runId, { mode: 'free', plan: 'docs/plans/otro.md' }), /no está en docs\/plans/);
+    await assert.rejects(() => o.startLoop(runId, { mode: 'free', plan: '../../etc/passwd' }), /no está en docs\/plans/);
+    await assert.rejects(() => o.startLoop(runId, { mode: 'free', max_iterations: 0 }), /de 1 a 1000/);
+    await assert.rejects(() => o.startLoop(runId, { mode: 'free', instructions: 'x'.repeat(2001) }), /pasan de 2000/);
+    const run = await o.startLoop(runId, { mode: 'free', plan: 'docs/plans/2026-11-20-viejo.md', instructions: 'Solo P0 y P1.\nNo grabes el caso BDD.', max_iterations: null });
     assert.deepStrictEqual(run.loop_config, { plan: 'docs/plans/2026-11-20-viejo.md', instructions: 'Solo P0 y P1.\nNo grabes el caso BDD.', max_iterations: null, messages: [] });
     const log = docker.stdinCalls.find((c) => c.command[3] === 'bond-loop-log')!;
     assert.strictEqual(log.user, 'runner');
@@ -224,7 +242,7 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('without a plan file, the plan is the ticket’s story', async () => {
     const { o, docker, hc, runId } = await setup();
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     assert.strictEqual(o.runRepo.get(runId)!.loop_config!.plan, '');
     assert.match(hc.sent.at(-1)!.text, /ejecuta el plan de la historia del ticket \(si no está en docs\/plans\/, escríbelo ahí primero/);
     assert.doesNotMatch(hc.sent.at(-1)!.text, /Instrucciones de la persona/);
@@ -235,7 +253,7 @@ describe('the loop engine (LOOP P3)', () => {
   it('«Mensaje a gru»: only with the loop on; it goes to the log, the run and gru', async () => {
     const { o, docker, hc, runId, gru } = await setup();
     await assert.rejects(() => o.messageLoop(runId, 'hola'), /No hay un loop en marcha/);
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     await assert.rejects(() => o.messageLoop(runId, '  '), /vacío/);
     const run = await o.messageLoop(runId, 'Prioriza A7:\nningún USES a tests.');
     assert.strictEqual(run.loop_config!.messages.length, 1);
@@ -251,7 +269,7 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('gru’s needs-human keeps the run waiting while gru works on; «Reanudar» or «Parar» end it', async () => {
     const { o, runId } = await setup();
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     await o.handleLoopRequest(runId, { cmd: 'loop-needs-human', agent: 'claude/gru', why: '¿abro las PRs?' }, async () => {});
     assert.strictEqual(o.runRepo.get(runId)!.state, 'waiting');
     // The agents' screens say nobody waits (gru goes on writing its log): the wait stays.
@@ -272,7 +290,7 @@ describe('the loop engine (LOOP P3)', () => {
     await assert.rejects(() => off.o.startLoop(off.runId), /no tiene el modo loop/);
     const noSkills = await setup();
     noSkills.docker.skillsExit = 4;
-    await assert.rejects(() => noSkills.o.startLoop(noSkills.runId), /sin las skills del loop/);
+    await assert.rejects(() => noSkills.o.startLoop(noSkills.runId, { mode: 'free' }), /sin las skills del loop/);
     assert.strictEqual(noSkills.o.runRepo.get(noSkills.runId)!.loop_state, undefined, 'nothing started');
     const noGru = await setup();
     noGru.hc.terminalStates.set(noGru.gru, { state: 'finished', name: 'gru' });
@@ -281,7 +299,7 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('a member’s question reaches gru and gru’s answer goes back to that member', async () => {
     const { o, hc, runId, gru } = await setup();
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     const replies: Array<Record<string, unknown>> = [];
     const pending = await o.handleLoopRequest(runId, { cmd: 'ask', agent: 'pi/kevin', question: '¿API v1 o v2?' }, async (r) => { replies.push(r); });
     assert.strictEqual(pending, null, 'the member waits');
@@ -298,11 +316,13 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('rounds: continue, then at the maximum gru is told to finish; finish pass delivers', async () => {
     const { o, runId } = await setup({ enabled: true, max_iterations: 2 });
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     const next = (progress: boolean) => o.handleLoopRequest(runId, { cmd: 'loop-next', agent: 'claude/gru', progress, summary: 'fase hecha' }, async () => {});
     assert.match(String((await next(true))!.message), /Vuelta 1 de 2 registrada/);
     assert.match(String((await next(true))!.message), /Límite de 2 iteraciones alcanzado/);
     assert.strictEqual(o.runRepo.get(runId)!.loop_state, 'finishing');
+    assert.equal((await next(true))!.ok, false);
+    assert.equal(o.runRepo.get(runId)?.loop_iteration, 2);
     let delivered = false;
     (o as unknown as { deliverRun: (id: string) => Promise<unknown> }).deliverRun = async () => { delivered = true; return o.runRepo.get(runId); };
     const fin = await o.handleLoopRequest(runId, { cmd: 'loop-finish', agent: 'claude/gru', result: 'pass', report: 'docs/loops/x.md' }, async () => {});
@@ -314,7 +334,7 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('rounds without progress stop the loop and the run waits for the person', async () => {
     const { o, docker, runId } = await setup({ enabled: true, max_iterations: null });
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     for (let i = 0; i < 2; i++) await o.handleLoopRequest(runId, { cmd: 'loop-next', agent: 'claude/gru', progress: false, summary: 'nada' }, async () => {});
     const third = await o.handleLoopRequest(runId, { cmd: 'loop-next', agent: 'claude/gru', progress: false, summary: 'nada' }, async () => {});
     assert.match(String(third!.message), /Loop parado: 3 vueltas seguidas sin avance/);
@@ -327,7 +347,7 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('gru asks the person; a negative evaluation waits; members cannot drive the loop', async () => {
     const { o, runId } = await setup();
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     assert.match(String((await o.handleLoopRequest(runId, { cmd: 'loop-next', agent: 'pi/kevin', progress: true, summary: 'x' }, async () => {}))!.message), /Solo gru/);
     await o.handleLoopRequest(runId, { cmd: 'loop-needs-human', agent: 'claude/gru', why: '¿borramos la tabla vieja?' }, async () => {});
     let run = o.runRepo.get(runId)!;
@@ -345,14 +365,14 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('a finished loop starts again while the run lives (ticket ea927101)', async () => {
     const { o, hc, runId } = await setup();
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     await o.handleLoopRequest(runId, { cmd: 'loop-next', agent: 'claude/gru', progress: true, summary: 'vuelta' }, async () => {});
     await o.handleLoopRequest(runId, { cmd: 'loop-finish', agent: 'claude/gru', result: 'fail', report: 'docs/loops/r.md' }, async () => {});
     let run = o.runRepo.get(runId)!;
     assert.strictEqual(run.loop_state, 'finished');
     assert.strictEqual(run.state, 'waiting');
     // The person starts another loop: it restarts from iteration 0 and the run goes on.
-    run = await o.startLoop(runId, { instructions: 'otra vez' });
+    run = await o.startLoop(runId, { mode: 'free', instructions: 'otra vez' });
     assert.strictEqual(run.loop_state, 'running');
     assert.strictEqual(run.loop_iteration, 0);
     assert.strictEqual(run.state, 'running');
@@ -362,7 +382,7 @@ describe('the loop engine (LOOP P3)', () => {
 
   it('the person pauses and stops; a question waiting when the loop stops gets an answer that says so', async () => {
     const { o, hc, runId } = await setup();
-    await o.startLoop(runId);
+    await o.startLoop(runId, { mode: 'free' });
     assert.strictEqual((await o.pauseLoop(runId)).loop_state, 'paused');
     assert.match(hc.sent.at(-1)!.text, /Pausa/);
     await o.resumeLoop(runId);

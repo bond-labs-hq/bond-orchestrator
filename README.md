@@ -242,6 +242,88 @@ una vez a `~/.pi/agent/trust.json`. pi usa sus propios modelos y su modelo por d
 `default_model` de Ajustes, que es de los proveedores del contenedor, no se aplica. **Sin aislamiento:** un agente de estos runs puede leer y
 cambiar lo mismo que la persona.
 
+### Loop supervisado
+
+Marca «Modo loop» al crear un ticket de hub o sin contenedor. En la API se habilita
+con `"loop": {"enabled": true}`. El agente del ticket, Gru, espera a que elijas
+«Iniciar loop» en Agentes. El modo predeterminado es supervisado. El Supervisor
+general de Bond es independiente del coordinador del ticket.
+
+**Equipo local.** En Ajustes → Loop elige agente y modelo por rol. «Del ticket»
+usa el agente y el modelo del ticket. Si eliges un agente y dejas su modelo en blanco,
+usa su configuración predeterminada. Se admiten pi, Claude, Codex y Copilot con
+identificador de modelo, y agy con su modelo nativo. Los agentes necesitan estar
+instalados y configurados en el entorno de ejecución. Bond no instala modelos.
+
+Las preferencias viven en la base local del orquestador. `GET` y `PUT` en
+`/api/v1/settings/loop/team` leen y actualizan los roles. Para volver a heredar
+un rol, guarda `{"agent":null,"model":null}`. Ejemplo para una instalación que
+dispone de pi y Codex.
+
+```json
+{
+  "lead": {"agent": null, "model": null},
+  "developer": {"agent": "pi", "model": null},
+  "reviewer": {"agent": "codex", "model": null},
+  "max_reviews": 3
+}
+```
+
+Elige Gru al crear el ticket. Al iniciar puedes cambiar desarrollo, revisión y el
+límite de rondas para ese loop. Los ajustes posteriores se aplican al siguiente.
+`POST /api/v1/runs/<id>/loop/start` acepta `{}` para ejecutar la historia en una
+fase. Un plan de `docs/plans/` o `project-docs/plans/` puede tener títulos
+`### P1 · Importación`, `## Phase P2` o `## Stage S30`. Escribe las dependencias
+como `- Dependencies: P1, P2.` o `- Dependencias: P1.`. En un hub cada fase
+trabaja en un repositorio, indicado con `- Owning repository: nombre`. Sin
+repositorio explícito se trabaja en la raíz del hub. Una tabla de progreso
+puede marcar las fases ya implementadas, verificadas y aprobadas. Una fase
+`pending (HUMAN)` espera confirmación al reanudar.
+
+```json
+{
+  "mode": "supervised",
+  "plan": "project-docs/plans/feature.md",
+  "team": {"max_reviews": 3},
+  "verify": "npm test",
+  "auto_integrate": true,
+  "publish": false
+}
+```
+
+1. Se requiere Git con un commit inicial y una rama de destino propia del ticket.
+   En carpetas existentes debe estar libre en todos los worktrees. Bond parte de
+   esa rama o del último commit del checkout. Los cambios sin confirmar del usuario
+   quedan fuera del trabajo del equipo.
+2. Bond inicia desarrollo en un worktree y abre una terminal y un worktree nuevos
+   para cada revisión. Verifica quién informa y el SHA exacto. Los cambios pedidos
+   vuelven a desarrollo. Tras tres revisiones negativas por defecto (ajustable de
+   1 a 10), reanudar autoriza otra ronda.
+3. Bond prepara el merge en un worktree temporal y ejecuta `git diff --check`,
+   los comandos de verificación del ticket y el comando adicional si lo indicas.
+   Sin comandos de prueba configurados, la única comprobación automática del diff
+   es la de Git. El comando adicional se ejecuta en cada fase con los permisos
+   del entorno. Las instrucciones del plan no se ejecutan como órdenes de shell.
+   Con `auto_integrate: false`, reanudar confirma la integración de cada fase.
+4. Si falla la verificación, la rama de destino sigue intacta. Revisa el motivo,
+   corrige el entorno y reanuda para repetir la comprobación. Si necesitas cambiar
+   el código aprobado o el plan, detén el loop y empieza otro. El estado se guarda
+   en el run y las evidencias en `docs/loops/<run>.md`. El Markdown del plan es
+   de solo lectura. Tras una interrupción, reanuda desde el mismo run.
+5. «Aceptar resultado» (`POST /api/v1/runs/<id>/loop/accept`) registra la revisión
+   humana del loop. La entrega del ticket y la aceptación de sus dependencias son
+   acciones separadas. Publicar es opcional en clones gestionados y hubs. Una
+   carpeta local siempre requiere entrega manual.
+
+**Modo libre.** Elige «Libre» o envía `{"mode":"free","max_iterations":10}`.
+Conserva el contador de vueltas y la política de entrega anterior. Un resultado
+positivo puede iniciar la entrega del clon gestionado. Las ejecuciones antiguas
+sin estado supervisado continúan en modo libre.
+
+Sin contenedor se necesitan sh, Bash, Node y FIFO. El canal de cada ejecución
+vive en `runs/<run>/.bond-app/`. Los agentes usan las cuentas locales. El modo
+libre con `bond team` requiere una CLI compatible con el lanzador Dockerless.
+
 **Asistente de configuración (W-P2):** al cargar el tablero, si `GET /setup` dice
 `!complete && !setup_done`, `bond-board` abre una vez por sesión el overlay del asistente en
 `bond-settings`, que es el mismo diálogo de Ajustes recorrido en cuatro pasos: **Agentes**
@@ -322,6 +404,30 @@ Un ticket puede vincular una issue de Jira Cloud (`https://<sitio>.atlassian.net
 2. **Alta de ticket (`bond-board`):** en «Qué», el origen «Jira». Desde allí se pueden consultar las issues asignadas abiertas (`assignee = currentUser() AND statusCategory != Done`) y buscar por texto o clave de proyecto. Al seleccionar una issue se autocompletan la URL, el título, el identificador (`jira-<sitio>-<key>`, p. ej. `jira-corp-core-123`), la rama `feat/jira-<sitio>-<key>` y la historia combinando el resumen y la descripción (convertida automáticamente de Atlassian Document Format a texto plano).
 3. **Lectura al arrancar:** si el ticket tiene `issue_url` de Jira pero su historia está vacía (`null` o `undefined`), el orquestador consulta el issue al arrancar el run para inyectar su resumen y descripción. Si la URL es inválida o la credencial no está configurada, el run se bloquea con `invalid_issue_url` o `issue_inaccessible`.
 4. **Credenciales para los agentes (`agent-env.d`):** con el interruptor «Disponible para los agentes» activado (por defecto), el orquestador genera las variables `JIRA_URL`, `JIRA_USERNAME` y `JIRA_API_TOKEN` en `~/.config/bond-app/agent-env.d/jira.env` (0600) dentro del contenedor por stdin, accesibles para los agentes del run, MCPs y skills.
+
+### Dependencias y revisión de entregas
+
+Cada ticket incluye `depends_on` (identificadores de sus requisitos directos) y
+`delivery_accepted` (entrega revisada). El tablero muestra un ticket `ready`
+con requisitos pendientes en **En espera**. La relación sobrevive a los
+cambios de terminal. Solo se puede crear y arrancar un run si todos sus
+requisitos tienen una entrega aceptada, también en una carpeta local.
+
+- `POST /api/v1/tickets` admite el campo opcional `depends_on`. Los requisitos
+  tienen que existir. Si el alta falla, no se guarda ninguna parte del ticket.
+- `PUT /api/v1/ticket-dependencies` sustituye los requisitos de uno o varios
+  tickets. Por ejemplo, `{"changes":[{"ticket_id":"app","expected":[],"depends_on":["api"]}]}`
+  indica que **app** espera a **api**. Cada `expected` debe coincidir con
+  la lista leída antes de editar. El lote se revierte entero si hay un ciclo,
+  un duplicado, un ID desconocido o dos hubs explícitos distintos en la misma
+  cadena. Los tickets de repos o carpetas sin hub pueden enlazarse entre sí.
+  Solo un ticket `ready` o `failed` admite requisitos nuevos.
+- `POST /api/v1/tickets/:id/accept-delivery` recibe `updated_at` de la versión
+  revisada. Requiere el estado `finished` o `pr_ready` y los requisitos
+  satisfechos. La confirmación habilita el lanzamiento manual. Volver a un
+  estado de trabajo invalida la aceptación sin interrumpir runs en curso.
+- Para eliminar un requisito pendiente hay que desvincularlo primero, incluso
+  con `force=true`. Al borrar una entrega aceptada se retiran sus enlaces.
 
 ### Correspondencia entre estados del run y columnas del tablero (P7)
 

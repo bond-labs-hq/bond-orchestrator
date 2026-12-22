@@ -1,3 +1,4 @@
+import { teamSettings } from '../core/loop-plan.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -548,6 +549,17 @@ export class SettingsRepository {
   // selection and the setup_done flag live here; credentials stay in their own tables.
 
   /** LOOP P1 (issue #2): the loop defaults of Ajustes (a new ticket's iterations; stall rounds). */
+  getLoopTeam() {
+    const stored = this.getSetting('loop_team');
+    return teamSettings(stored ? JSON.parse(stored) : {});
+  }
+
+  saveLoopTeam(input: unknown) {
+    const team = teamSettings(input, this.getLoopTeam());
+    this.setSetting('loop_team', JSON.stringify(team));
+    return team;
+  }
+
   getLoopDefaults(): { max_iterations: number; stall_iterations: number } {
     const num = (key: string, fallback: number) => {
       const v = Number(this.getSetting(key));

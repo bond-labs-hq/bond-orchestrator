@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { atomic, replaceDependencies, ticketSelect } from './ticket-dependencies.ts';
+import { teamSettings } from '../core/loop-plan.ts';
 import { REPO_NAME_RE } from '../core/hub.ts';
 import { azureRepoUrl, parseAzureRepoUrl } from '../core/repo-host.ts';
 import { parseSourceUrl, prTicketId } from '../core/pr-source.ts';
@@ -203,6 +205,15 @@ export class TicketRepository {
   }
 
   create(input: CreateTicketInput): Ticket {
+    if (input.depends_on === undefined) return this.insertTicket(input);
+    return atomic(this.db, () => {
+      const ticket = this.insertTicket(input);
+      replaceDependencies(this.db, [{ ticket_id: ticket.id, expected: [], depends_on: input.depends_on }]);
+      return this.get(ticket.id)!;
+    });
+  }
+
+  private insertTicket(input: CreateTicketInput): Ticket {
     if (!input.title || typeof input.title !== 'string' || !input.title.trim()) {
       throw new Error("Ticket 'title' is required");
     }
@@ -300,7 +311,8 @@ export class TicketRepository {
     }
     validateAzureFields(input);
     validateHostFields(input, Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
-    const loop = this.normalizeLoop(input.loop, Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
+    const loop = this.normalizeLoop(input.loop, Boolean(hostPath || input.host || layout.hub_url) || (layout.repos?.length ?? 0) >= 2);
+    if (loop.enabled && input.model) teamSettings({ lead: { agent, model: input.model } });
     if (layoutBases(layout).includes(targetBranch)) {
       throw new Error('target_branch must differ from base_branch: a run only pushes its own branch (P4)');
     }
@@ -361,15 +373,15 @@ export class TicketRepository {
 
   /**
    * LOOP P1: `{ enabled, max_iterations? }` → TicketLoop. Without max_iterations, the current
-   * one (an update) or Ajustes' default; null = no limit. Enabled only on hub tickets (v1, D7).
+   * one (an update) or Ajustes' default; null = no limit. Available on hubs and Dockerless tickets.
    */
-  private normalizeLoop(raw: unknown, isHub: boolean, current?: TicketLoop): TicketLoop {
+  private normalizeLoop(raw: unknown, allowed: boolean, current?: TicketLoop): TicketLoop {
     if (raw === undefined || raw === null) return current ?? { enabled: false, max_iterations: this.loopDefaultMax() };
     if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error("Field 'loop' must be an object { enabled, max_iterations? }");
     const r = raw as { enabled?: unknown; max_iterations?: unknown };
     if (r.enabled !== undefined && typeof r.enabled !== 'boolean') throw new Error("Field 'loop.enabled' must be a boolean");
     const enabled = r.enabled === true;
-    if (enabled && !isHub) throw new Error('El modo loop solo está disponible en tickets de hub');
+    if (enabled && !allowed) throw new Error('El modo loop solo está disponible en tickets de hub o sin contenedor');
     let max: number | null;
     if (r.max_iterations === undefined) max = current ? current.max_iterations : this.loopDefaultMax();
     else if (r.max_iterations === null) max = null;
@@ -391,16 +403,45 @@ export class TicketRepository {
   }
 
   get(id: string): Ticket | null {
-    const stmt = this.db.prepare('SELECT * FROM tickets WHERE id = ?');
+    const stmt = this.db.prepare(ticketSelect + ' WHERE t.id = ?');
     const row = stmt.get(id) as unknown as Record<string, unknown> | undefined;
     if (!row) return null;
     return this.mapRow(row);
   }
 
   list(): Ticket[] {
-    const stmt = this.db.prepare('SELECT * FROM tickets ORDER BY created_at DESC');
+    const stmt = this.db.prepare(ticketSelect + ' ORDER BY t.created_at DESC');
     const rows = stmt.all() as unknown as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapRow(r));
+  }
+
+  setDependencies(changes: unknown): void {
+    atomic(this.db, () => replaceDependencies(this.db, changes));
+  }
+
+  pendingDependencies(id: string): string[] {
+    return this.db.prepare(`SELECT prerequisite_id FROM ticket_dependencies d
+      LEFT JOIN ticket_deliveries a ON a.ticket_id = d.prerequisite_id
+      WHERE d.ticket_id = ? AND a.ticket_id IS NULL`).all(id).map(row => String(row.prerequisite_id));
+  }
+
+  blocksDeletion(id: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM ticket_dependencies d
+      LEFT JOIN ticket_deliveries a ON a.ticket_id = d.prerequisite_id
+      WHERE d.prerequisite_id = ? AND a.ticket_id IS NULL LIMIT 1`).get(id));
+  }
+
+  acceptDelivery(id: string, version: unknown): Ticket {
+    return atomic(this.db, () => {
+      const ticket = this.get(id);
+      if (!ticket || ticket.updated_at !== version || !['finished', 'pr_ready'].includes(ticket.status)) {
+        throw new Error('Review the latest finished delivery before accepting');
+      }
+      if (this.pendingDependencies(id).length) throw new Error('Pending prerequisites');
+      this.db.prepare('INSERT OR IGNORE INTO ticket_deliveries (ticket_id, accepted_at) VALUES (?, ?)')
+        .run(id, new Date().toISOString());
+      return this.get(id)!;
+    });
   }
 
   updateStatus(id: string, status: RunState): void {
@@ -412,6 +453,14 @@ export class TicketRepository {
   update(id: string, updates: Partial<Omit<Ticket, 'loop'>> & Partial<LayoutInput> & { loop?: CreateTicketInput['loop'] | TicketLoop }): Ticket | null {
     const existing = this.get(id);
     if (!existing) return null;
+
+    if (updates.depends_on !== undefined || updates.delivery_accepted !== undefined) {
+      throw new Error('Use the dependency or delivery endpoint');
+    }
+    if (LAYOUT_KEYS.some(key => updates[key] !== undefined) && (existing.depends_on?.length ||
+        existing.delivery_accepted || this.blocksDeletion(id))) {
+      throw new Error('Cannot move a linked ticket');
+    }
 
     // P5: changing where the ticket works replaces its whole layout (repo, list or hub);
     // a lone base_branch change keeps the single repo.
@@ -508,10 +557,10 @@ export class TicketRepository {
     validateAzureFields(updates);
     const isHub = Boolean(layout.hub_url) || (layout.repos?.length ?? 0) >= 2;
     validateHostFields({ ...existing, ...updates }, isHub);
-    // A ticket that stops being a hub loses its loop (v1: hub only); otherwise it keeps it.
+    const allowed = isHub || Boolean(existing.host_path || (updates.host ?? existing.host));
     const loop = updates.loop !== undefined
-      ? this.normalizeLoop(updates.loop, isHub, existing.loop)
-      : isHub ? (existing.loop ?? { enabled: false, max_iterations: LOOP_DEFAULT_MAX_ITERATIONS }) : { enabled: false, max_iterations: existing.loop?.max_iterations ?? null };
+      ? this.normalizeLoop(updates.loop, allowed, existing.loop)
+      : allowed ? (existing.loop ?? { enabled: false, max_iterations: LOOP_DEFAULT_MAX_ITERATIONS }) : { enabled: false, max_iterations: existing.loop?.max_iterations ?? null };
 
     // Preserve status: status is managed via run lifecycle, not arbitrary ticket patch
     const merged = { ...existing, ...updates, loop, status: existing.status, updated_at: new Date().toISOString() };
@@ -565,6 +614,7 @@ export class TicketRepository {
   }
 
   delete(id: string): boolean {
+    if (this.blocksDeletion(id)) throw new Error('Remove pending dependencies before deleting this ticket');
     const stmt = this.db.prepare('DELETE FROM tickets WHERE id = ?');
     const res = stmt.run(id);
     return res.changes > 0;
@@ -579,6 +629,8 @@ export class TicketRepository {
     const mode: TicketMode = hubUrl || repos.length >= 2 ? 'hub' : 'single';
     return {
       id: String(row.id),
+      depends_on: JSON.parse(String(row.depends_on)),
+      delivery_accepted: Boolean(row.delivery_accepted),
       title: String(row.title),
       description: row.description ? String(row.description) : undefined,
       issue_url: row.issue_url ? String(row.issue_url) : null,

@@ -66,6 +66,17 @@ export function initDatabase(dbPath: string): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS ticket_dependencies (
+      ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+      prerequisite_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+      PRIMARY KEY (ticket_id, prerequisite_id),
+      CHECK (ticket_id <> prerequisite_id)
+    );
+    CREATE INDEX IF NOT EXISTS by_prerequisite ON ticket_dependencies(prerequisite_id);
+    CREATE TABLE IF NOT EXISTS ticket_deliveries (
+      ticket_id TEXT PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+      accepted_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS runs (
       id TEXT PRIMARY KEY,
       ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
@@ -240,6 +251,15 @@ export function initDatabase(dbPath: string): DatabaseSync {
   if (!colNames.has('active_ms')) db.exec('ALTER TABLE runs ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0;');
   if (!colNames.has('last_active_at')) db.exec('ALTER TABLE runs ADD COLUMN last_active_at TEXT;');
   const ticketCols = db.prepare('PRAGMA table_info(tickets)').all() as unknown as Array<{ name: string }>;
+  // Some early databases predate ticket status. Referencing NEW.status in
+  // a trigger there would prevent even unrelated ALTER TABLE migrations.
+  if (ticketCols.some(c => c.name === 'status')) {
+    db.exec(`CREATE TRIGGER IF NOT EXISTS invalidate_delivery AFTER UPDATE OF status ON tickets
+    WHEN NEW.status NOT IN ('finished', 'pr_ready')
+    BEGIN
+      DELETE FROM ticket_deliveries WHERE ticket_id = NEW.id;
+    END;`);
+  }
   if (!ticketCols.some((c) => c.name === 'verify_commands')) {
     db.exec('ALTER TABLE tickets ADD COLUMN verify_commands TEXT;');
   }

@@ -1,5 +1,5 @@
 // LOOP P1 (issue #2): the ticket's «Modo loop» end to end, without behaviour yet: stored and
-// validated (hub only, D7), the Ajustes defaults, the API and the new-ticket form.
+// validated for hubs and Dockerless tickets, the Ajustes defaults, the API and the new-ticket form.
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import path from 'node:path';
@@ -37,6 +37,19 @@ describe('the ticket’s loop (LOOP P1)', () => {
     }
     // Off on a single-repo ticket is fine.
     assert.strictEqual(tickets.create({ ...SINGLE, loop: { enabled: false } }).loop!.enabled, false);
+  });
+
+  it('keeps a local loop through edits and clears it when switching to a single container', () => {
+    const { tickets } = repos();
+    const loop = { enabled: true, max_iterations: 4 };
+    const folder = tickets.create({ title: 'Folder', host_path: path.resolve('.'), loop });
+    assert.deepEqual(tickets.update(folder.id, { title: 'Edited' })?.loop, loop);
+    assert.deepEqual(tickets.update(folder.id, { loop: { enabled: true, max_iterations: null } })?.loop, { enabled: true, max_iterations: null });
+    if (process.platform !== 'win32') {
+      const clone = tickets.create({ ...SINGLE, host: true, loop });
+      assert.deepEqual(tickets.update(clone.id, { title: 'Clone' })?.loop, loop);
+      assert.equal(tickets.update(clone.id, { host: false })?.loop?.enabled, false);
+    }
   });
 
   it('updates keep what is not given, and a ticket that stops being a hub loses its loop', () => {
